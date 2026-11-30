@@ -5,11 +5,24 @@ What go-s7comm does not do, or does only partly. API behaviour is in [API.md](AP
 ## Scope not implemented
 
 - **Classic S7comm only**, with no TLS and no password handling ([SECURITY.md](SECURITY.md)).
-- **The server is for tests**: package `server` answers only Setup Communication, Read Var and Write Var on DBs, inputs, outputs, markers, timers and counters, and DBREAD items (read only). It has no PLC program (timers and counters do not run), SZL, blocks, clock, access protection or password; those requests get error `0x8104` (service not implemented). A host that serves other data takes part through `Config.CheckRead` (refuse a read item with a code) and `Config.OnWrite` (accept or refuse a client's write item before it is applied). The hooks run on the connection's goroutine and are not recovered (a panic ends the program); a hook that stops the server calls `go Close()`, since `Close` waits for it.
+- **The server is for tests**: package `server` answers only Setup Communication, Read Var and Write Var on DBs, inputs, outputs, markers, timers and counters, and DBREAD items (read only). It has no PLC program (timers and counters do not run), SZL, blocks, clock, access protection or password; those requests get error `0x8104` (service not implemented). A host that serves other data takes part through `Config.CheckRead` (refuse a read item with a code) and `Config.OnWrite` (accept or refuse a client's write item before it is applied), and decides connections with `Config.Admit`. The hooks run on the connection's goroutine; a hook that panics refuses (an item: `0x01`; a connection: closed), and a hook that stops the server calls `go Close()`, since `Close` waits for it.
 - **DBREAD with a refused range**: the recordings hold only successful ranges, so how a CPU marks one refused range is not known; the server refuses the whole item.
 - **Timer and counter addresses**: the client sends and the server reads the S7ANY address of a timer or counter as its element number. The recordings address only T0 and C0, which cannot tell a number from another reading; Snap7's server uses another mapping (`Start >> 1`).
 - **Block download and PLC start/stop**: `wire` names these function codes, but `client` has no operation for them. Blocks can be listed, inspected and uploaded.
 - **`Discover`** is IPv4 only and rejects ranges larger than `/12`.
+
+## Decision points: what has none
+
+The decision points are in [SECURITY.md](SECURITY.md#decision-points-and-facts). These classes of operation have none, and why:
+
+- **Server: Setup Communication.** It grants the smaller of the client's request and `MaxPDUSize`, and of the request and 2 parallel jobs: a bound the configuration sets, with nothing to refuse beyond it. It is reported (`OutcomeSetup`). A client may send jobs before Setup and may send Setup again; the server answers both, as the PDU size then in force allows.
+- **Server: every other job and all user data** (PLC control and stop, download, upload, delete block, SZL, block list and info, clock, password and protection level, cyclic data, messages): the server carries none of them out and answers each with `0x8104`, whoever asks. No hook is asked; `OutcomeNotServed` reports them. S7comm-plus is not implemented.
+- **Server: the host-side `Read` and `Write`** are the application's own calls, not a peer's.
+- **Server: identity.** S7 communication has no authentication the server could verify: the remote address and the TSAPs are all it knows, and the TSAPs are what the client claims. There is no password protection level, so nothing is compared.
+- **Server: a write job with `OnWrite` set is not one step.** Each item is asked and applied in order; a later refused item does not undo an earlier one.
+- **Client: what a PLC sends.** The client executes nothing a PLC starts; it accepts answers to its own requests only, each checked against its request (reference, type, length, PDU size; [SECURITY.md](SECURITY.md#limits-on-what-a-peer-can-send)).
+- **Client: the scan helpers** (`Discover`, `ProbeRackSlots`, `CompareRead`) take no `WithAllowedJobs` table. They send Setup Communication, SZL reads and (`CompareRead`) Read Var; restrict their destinations with their dialers.
+- **Lower layer.** go-cotp's selector policy (`LocalSelector`) and its `OnConnect` decision are not offered as such: `Config.Admit` takes their place, on the decoded TSAPs. The class check of go-cotp's default policy is kept before `Admit`.
 
 ## Behaviour to plan for
 

@@ -39,6 +39,9 @@ func (c *Client) ReadMulti(ctx context.Context, addrs []model.Address) ([]*ReadR
 			return nil, &ValidationError{Message: fmt.Sprintf("address %d: %v", i, err)}
 		}
 	}
+	if err := c.opts.allowedJob(wire.FuncReadVar); err != nil {
+		return nil, err
+	}
 	out := make([]*ReadResult, len(addrs))
 	if len(addrs) == 0 {
 		return out, nil

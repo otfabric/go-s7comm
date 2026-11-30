@@ -1,5 +1,46 @@
 # go-s7comm Releases
 
+## v0.19.0
+
+**Date:** 2026-11-30
+**Previous release:** v0.18.0
+
+Minor release for otfabric/engineering policy 1.7 (review rules SEC-R02, application-defined enforcement, and OBS-R02, security-relevant facts). The server gets an admission decision and typed facts, and its read and write hooks refuse when they fail; the client gets tables of what it may send. Additions only to the exported API (gorelease against v0.18.0: compatible). Three behaviours of the hooks change, under "Breaking". A server and a client without the new fields and options answer and send as before.
+
+### Added
+
+- **`server.Config.Admit`** and **`server.Peer`**: a decision per connection after the COTP connection request was read, before the connection confirm, on the peer's connection number, remote address, calling and called TSAPs, connection type, rack and slot. Nil admits; an error refuses with a COTP disconnect request, reason 3 (address unknown) for an error matching **`server.ErrAddressUnknown`** and 0 otherwise. Its context is bounded by `HandshakeTimeout` and ended by `Close`; a decision that panics, or admits after its context ended, refuses and the connection is closed without a disconnect request. The class 0 check of go-cotp's default policy runs before it. Nothing in `Peer` is authenticated: the TSAPs are what the client claims.
+- **`server.Config.OnConnection`** (**`ConnectionEvent`**, **`ConnState`**: refused, opened, closed with the reason) and **`server.Config.OnRequest`** (**`RequestEvent`**, **`Outcome`**: Setup Communication granted, a job or user data not served `0x8104`, malformed `0x8104`, too large `0x8500`, an item the server refused, an item a hook allowed, denied, failed or decided after `Close`). Typed facts keyed by the connection number and the PDU's sequence number on it, each naming the stage it reports (decided; none says that an answer reached the client). Synchronous on the connection's goroutine; a panic in them is recovered and logged, and their argument is a copy.
+- **`server.Item.Conn`** and **`server.Item.Seq`**, so a hook's own record joins its fact.
+- Reasons of a connection fact: **`server.ErrNotAdmitted`**, **`ErrDecisionFailed`**, **`ErrConnectionLimit`**, **`ErrMalformedPDU`**, **`ErrCallbackExited`**.
+- **`client.WithAllowedJobs`** and **`client.WithAllowedUserdata`**: tables of the job function codes and user data function groups a connected client may send, checked at the one point every request passes, before anything is sent. A request outside them returns a **`*client.NotAllowedError`**, which matches **`client.ErrNotAllowed`**; the session is unchanged. `WithAllowedJobs(wire.FuncReadVar)` is a client that cannot write. `UploadBlock` needs all three upload codes.
+
+### Breaking
+
+- **A `CheckRead` or `OnWrite` that panics refuses the item** with `0x01` (hardware fault), logged at Error, and the connection goes on; before, a panic ended the program, as the doc comment said. A write is not applied.
+- **An allow after `Close` refuses.** An `OnWrite` that returns `0xFF` after its context ended, and a `CheckRead` that allows once `Close` has begun, refuse the item with `0x01`: nothing is applied or read. Before, such a write was applied after `Close`. After `Close`, neither hook is asked.
+- **A hook that ends its goroutine** (`runtime.Goexit`) closes its connection, which is released and reported (`ErrCallbackExited`). This was so before, and is now documented and tested.
+
+Who notices: a host whose hook panics on purpose to stop the program, or that allows writes after `Close`. s7commctl does not use package `server`; the go-s7comm adapter of snap7-interop sets no hook. Neither is affected.
+
+### Fixed
+
+- A write that `OnWrite` allowed after `Close` had ended its context was applied to memory.
+
+### Documentation
+
+- SECURITY.md: the decision points (goroutine and what it holds, context, input, wire refusal, failure, grant), the identity the server has (network address and claimed TSAPs, no password protection level), the request in flight at `Close`, the client tables, audit before execution. OBSERVABILITY.md: the facts, keys, stages and delivery, and the new log lines. LIMITATIONS.md: the classes of operation without a decision point (Setup Communication, every job and user data the server does not serve, S7comm-plus, the scan helpers, what a PLC sends to the client) and the lower layer's selector policy. ERRORS.md: the reasons of a connection fact and `ErrNotAllowed`. API.md, ARCHITECTURE.md, TESTING.md, docs/FEATURE-STATUS.md, docs/api (regenerated), the package and `Config` doc comments.
+- Policy pin 1.7 (`.otfabric/policy.yaml`, the `policy-version` of docs.yml v1.7.0, AGENTS.md).
+
+### Tests
+
+- `server/security_internal_test.go`: `TestRefuseAllSweep` refuses every decision and sends all 256 job function codes, every message type other than job and user data, all user data function groups and subfunctions (16 × 256), a read and a write of each of the six areas and a DBREAD item: memory is unchanged, the hooks are asked by Read Var and Write Var only, every other request gets its documented answer. `Admit` refusing every kind of called TSAP, the class check before it, a panic and an allow after the context ended. Hooks not asked after `Close`; a hook that ends its goroutine holding no lock; facts of malformed, too-large and refused requests and of refused writes with and without `OnWrite`; `peerOf`; the `String` methods. `TestUnsetRequestPathAllocations`: a Read Var job allocates 6 times and a Write Var job 4 with nothing set, as at v0.18.0 (go1.27.4; one more for the read under the race detector).
+- `server/security_test.go`, through this module's client on loopback: `Admit` sees the peer and refuses with either disconnect reason; an `Admit` that panics, ends its goroutine or admits after its handshake timeout refuses and frees the connection's place (`MaxConnections` 1); an `Admit` that admits after `Close` opens nothing; `CheckRead` and `OnWrite` that panic refuse with `0x01` and the connection goes on; that end their goroutine release the connection with nothing applied; an `OnWrite` allow after `Close` is not applied and the next item is not asked; a `CheckRead` allow after `Close` is refused; the facts of a real exchange with their keys (setup, allowed, denied, refused, not served, the limit, opened and closed); observers that panic or change their argument change nothing.
+- `client/allowed_test.go`: every operation of a client whose tables allow nothing returns `ErrNotAllowed` and the server receives nothing after Setup Communication; listed requests pass, the session stays open. `client/allowed_internal_test.go`: the table on requests too short to name their function.
+- `e2e/security_test.go`: an application's policy over loopback through the real COTP and TPKT stack: admission by rack and slot, a read refused by DB, a write refused by area, four concurrent clients, a read-only client, every decision keyed to an opened connection.
+
+---
+
 ## v0.18.0
 
 **Date:** 2026-11-19

@@ -181,6 +181,12 @@ func (c *Client) UploadBlock(ctx context.Context, bt model.BlockType, num int) (
 	if num < 0 || num > 0xFFFF {
 		return nil, &ValidationError{Message: fmt.Sprintf("block number %d out of range (0..65535)", num)}
 	}
+	// An upload that starts must be able to end: all three codes, or none is sent.
+	for _, fn := range []byte{wire.FuncUploadStart, wire.FuncUpload, wire.FuncUploadEnd} {
+		if err := c.opts.allowedJob(fn); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.beginCall(ctx); err != nil {
 		return nil, err
 	}

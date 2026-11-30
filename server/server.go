@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-cotp"
@@ -43,13 +44,28 @@ type Config struct {
 	IdleTimeout time.Duration
 	// Logger receives connection and request diagnostics. Nil discards them.
 	Logger *slog.Logger
+	// Admit, when set, decides each connection once its COTP connection
+	// request has been read, before the connection confirm is sent: nil
+	// admits it, any other error refuses it with a COTP disconnect request,
+	// reason 3 (address unknown) when the error matches ErrAddressUnknown and
+	// 0 (not specified) otherwise. Nothing in Peer is authenticated: the
+	// TSAPs are what the client claims. It runs on the connection's
+	// goroutine, which holds one of MaxConnections while it runs, with a
+	// context that HandshakeTimeout bounds and Close ends. A decision that
+	// panics, or that admits after that context ended, refuses: the
+	// connection is closed without a disconnect request. Unset, any TSAP is
+	// admitted. Admit grants the connection, until it closes: it is not asked
+	// again, and a connection is ended by Close only.
+	Admit func(ctx context.Context, p Peer) error
 	// CheckRead, when set, is asked for each read item that addresses a
 	// registered area within its bounds (each range of a DBREAD item),
 	// before its bytes are answered: a code other than wire.RetCodeSuccess
 	// is the item's answer instead of the data (a DBREAD item takes the
 	// first refused range's code). It runs while the areas are locked for
 	// reading: it must return quickly and must not call Read, Write or
-	// Close of the server.
+	// Close of the server. A CheckRead that panics, or that allows once
+	// Close has begun, refuses the item with wire.RetCodeHWFault; after
+	// Close it is not asked.
 	CheckRead func(it Item) byte
 	// OnWrite, when set, is asked for each write item the server would
 	// apply (a registered, writable area, within its bounds, data of the
@@ -65,19 +81,38 @@ type Config struct {
 	// It may call Read and Write of the server. Close waits for the
 	// connection that runs it, so a hook that stops the server calls
 	// go Close(): Close ends ctx and completes once the hook returns. A hook
-	// that ignores ctx holds Close until it returns.
+	// that ignores ctx holds Close until it returns. An OnWrite that panics,
+	// or that allows after ctx ended, refuses the item with
+	// wire.RetCodeHWFault and the area is left as it was; once ctx has
+	// ended it is not asked.
 	//
-	// The hooks run on the connection's goroutine and are not recovered: a
-	// hook that panics ends the program.
+	// The hooks run on the connection's goroutine. A hook that ends it with
+	// runtime.Goexit closes that connection only, with nothing applied.
 	OnWrite func(ctx context.Context, it Item, data []byte) byte
+	// OnConnection, when set, is told each connection refused, opened and
+	// closed (ConnectionEvent). OnRequest, when set, is told the outcome of
+	// each PDU the server refuses or negotiates and of each item it refuses
+	// or a hook decides (RequestEvent). Both run synchronously on the
+	// connection's goroutine (a refusal at the connection limit: on the
+	// goroutine of Serve, which accepts no connection meanwhile) and must
+	// return at once. A panic in them is recovered and logged; neither their
+	// return nor a change to their argument changes what the server does.
+	OnConnection func(ConnectionEvent)
+	OnRequest    func(RequestEvent)
 }
 
 // Item is one item of a client's job on a registered area, as
-// Config.CheckRead and Config.OnWrite are asked about it.
+// Config.CheckRead and Config.OnWrite are asked about it. It is a
+// description: changing it changes nothing the server does.
 type Item struct {
-	// Client is the remote address of the connection the job came on.
+	// Client is the remote address of the connection the job came on: a
+	// network address, not an authenticated identity.
 	Client net.Addr
-	Area   Area
+	// Conn and Seq key the job: the connection (Peer.Conn) and the PDU's
+	// number on it (RequestEvent.Seq).
+	Conn uint64
+	Seq  uint64
+	Area Area
 	// DB is the data block number on AreaDB and 0 elsewhere.
 	DB int
 	// Start is the first byte addressed; on timers and counters 2n for
@@ -117,7 +152,8 @@ func (c Config) withDefaults() (Config, error) {
 // Server answers S7 communication on ISO-on-TCP (RFC 1006) from memory it
 // holds: Setup Communication, Read Var and Write Var on the registered areas.
 // Other jobs and user data (SZL, blocks, control) get header error 0x8104
-// (service not implemented). It accepts any rack, slot and TSAP.
+// (service not implemented). It accepts any rack, slot and TSAP unless
+// Config.Admit decides otherwise.
 type Server struct {
 	cfg Config
 	mem *memory
@@ -131,6 +167,8 @@ type Server struct {
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 	hooks    context.Context
 	endHooks context.CancelFunc
+
+	nextConn atomic.Uint64
 
 	afterAddConn func()
 }
@@ -222,6 +260,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		default:
 			s.cfg.Logger.Warn("s7 connection refused: limit reached", "remote", raw.RemoteAddr().String(), "limit", s.cfg.MaxConnections)
 			_ = raw.Close()
+			s.observeConn(ConnectionEvent{State: ConnRefused, Peer: peerOf(0, raw.RemoteAddr(), nil), Err: ErrConnectionLimit})
 			continue
 		}
 		if !s.addConn(raw) {
@@ -234,11 +273,12 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		if s.afterAddConn != nil {
 			s.afterAddConn()
 		}
+		c := &connection{peer: peerOf(s.nextConn.Add(1), raw.RemoteAddr(), nil)}
 		go func() {
 			defer s.wg.Done() // counted by addConn
 			defer func() { <-s.slots }()
 			defer s.removeConn(raw)
-			s.serveConn(raw)
+			s.serveConn(raw, c)
 		}()
 	}
 }
@@ -314,34 +354,70 @@ func (s *Server) removeConn(c net.Conn) {
 	_ = c.Close()
 }
 
+// connection is what serveConn knows of a connection: the peer, once its
+// connection request was read, and why Admit refused it.
+type connection struct {
+	peer    Peer
+	refusal error
+	opened  bool
+}
+
 // serveConn runs the COTP handshake and answers jobs until the peer leaves,
-// sends a malformed PDU, or the server closes.
-func (s *Server) serveConn(raw net.Conn) {
-	log := s.cfg.Logger.With("remote", raw.RemoteAddr().String())
-	hctx, cancel := context.WithTimeout(context.Background(), s.cfg.HandshakeTimeout)
+// sends a malformed PDU, or the server closes. A callback that ends the
+// goroutine (runtime.Goexit) skips the rest; the deferred report says so,
+// and the caller's deferred cleanup releases the connection.
+func (s *Server) serveConn(raw net.Conn, c *connection) {
+	exited := true
+	defer func() {
+		if !exited {
+			return
+		}
+		s.cfg.Logger.Warn("s7 connection closed: a callback ended its goroutine", "remote", raw.RemoteAddr().String())
+		state := ConnRefused
+		if c.opened {
+			state = ConnClosed
+		}
+		s.observeConn(ConnectionEvent{State: state, Peer: c.peer, Err: ErrCallbackExited})
+	}()
+	s.serveConnBody(raw, c)
+	exited = false
+}
+
+func (s *Server) serveConnBody(raw net.Conn, c *connection) {
+	log := s.cfg.Logger.With("remote", raw.RemoteAddr().String(), "conn", c.peer.Conn)
+	hctx, cancel := context.WithTimeout(s.hooks, s.cfg.HandshakeTimeout)
 	conn, err := cotp.Accept(hctx, raw, cotp.ServerConfig{
 		MaxTPDULength: defaultMaxTPDULen,
 		MaxTSDULength: s.cfg.MaxPDUSize,
+		OnConnect:     s.admitter(c),
 	})
 	cancel()
 	if err != nil {
-		log.Debug("s7 connection: COTP handshake failed", "error", err)
+		if c.refusal != nil {
+			err = c.refusal
+		}
+		log.Debug("s7 connection: COTP handshake failed or refused", "error", err)
+		s.observeConn(ConnectionEvent{State: ConnRefused, Peer: c.peer, Err: err})
 		return
 	}
 	defer func() { _ = conn.Close() }()
+	c.opened = true
 	log.Info("s7 connection open")
-	sess := &session{srv: s, pduSize: s.cfg.MaxPDUSize, log: log, client: raw.RemoteAddr()}
+	s.observeConn(ConnectionEvent{State: ConnOpened, Peer: c.peer})
+	sess := &session{srv: s, pduSize: s.cfg.MaxPDUSize, log: log, client: raw.RemoteAddr(), id: c.peer.Conn}
 	for {
 		ctx, cancel := s.requestContext()
 		req, err := conn.ReadTSDU(ctx)
 		cancel()
 		if err != nil {
 			log.Info("s7 connection closed", "reason", err)
+			s.reportClosed(c, err)
 			return
 		}
 		out, keep := sess.handle(req)
 		if !keep {
 			log.Warn("s7 connection dropped: malformed PDU", "length", len(req))
+			s.observeConn(ConnectionEvent{State: ConnClosed, Peer: c.peer, Err: ErrMalformedPDU})
 			return
 		}
 		if out == nil {
@@ -352,9 +428,19 @@ func (s *Server) serveConn(raw net.Conn) {
 		wcancel()
 		if err != nil {
 			log.Info("s7 connection closed", "reason", err)
+			s.reportClosed(c, err)
 			return
 		}
 	}
+}
+
+// reportClosed reports the end of an opened connection: ErrServerClosed after
+// Close, the transport's error otherwise.
+func (s *Server) reportClosed(c *connection, err error) {
+	if s.isClosed() {
+		err = ErrServerClosed
+	}
+	s.observeConn(ConnectionEvent{State: ConnClosed, Peer: c.peer, Err: err})
 }
 
 func (s *Server) requestContext() (context.Context, context.CancelFunc) {

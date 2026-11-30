@@ -12,9 +12,14 @@
 // data type inconsistent, 0x03 accessing the object not allowed (read-only
 // area, timers, counters); header error 0x8500 for an answer past the PDU and 0x8104 (service
 // not implemented) for other jobs and user data. It accepts any rack, slot
-// and TSAP. A PDU whose header cannot be read closes the connection. It is
-// test infrastructure, not a PLC: there is no program, timers and counters
-// do not run, and there is no access protection and no TLS. For every
+// and TSAP unless Config.Admit refuses the connection. A PDU whose header
+// cannot be read closes the connection. It is test infrastructure, not a
+// PLC: there is no program, timers and counters do not run, and there is no
+// password protection and no TLS. Config.Admit, Config.CheckRead and
+// Config.OnWrite are the application's decision points (admission, each
+// read item, each write item), and Config.OnConnection and Config.OnRequest
+// report its decisions and refusals as typed facts; SECURITY.md documents
+// them. For every
 // Setup Communication, Read Var and Write Var job recorded from real
 // S7-300, S7-400 and S7-1200 CPUs (testdata/captures) it gives the CPU's answer
 // byte for byte.

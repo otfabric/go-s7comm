@@ -8,7 +8,7 @@ import "github.com/otfabric/go-s7comm/server"
 
 Package server is an S7 communication server for tests: it holds data blocks, inputs, outputs, markers, timers and counters in memory and answers classic S7 clients on ISO-on-TCP (RFC 1006, COTP TP0 through go-cotp).
 
-It answers Setup Communication, Read Var and Write Var (S7ANY items, and DBREAD items as S7-400 CPUs take them, read only) with the item return codes, header errors and data transport sizes Siemens defines (STEP 7, Use of FETCH/WRITE; Wireshark's s7comm dissector names them the same way): 0x0A object does not exist, 0x05 invalid address, 0x06 data type not supported, 0x07 data type inconsistent, 0x03 accessing the object not allowed (read-only area, timers, counters); header error 0x8500 for an answer past the PDU and 0x8104 (service not implemented) for other jobs and user data. It accepts any rack, slot and TSAP. A PDU whose header cannot be read closes the connection. It is test infrastructure, not a PLC: there is no program, timers and counters do not run, and there is no access protection and no TLS. For every Setup Communication, Read Var and Write Var job recorded from real S7-300, S7-400 and S7-1200 CPUs (testdata/captures) it gives the CPU's answer byte for byte.
+It answers Setup Communication, Read Var and Write Var (S7ANY items, and DBREAD items as S7-400 CPUs take them, read only) with the item return codes, header errors and data transport sizes Siemens defines (STEP 7, Use of FETCH/WRITE; Wireshark's s7comm dissector names them the same way): 0x0A object does not exist, 0x05 invalid address, 0x06 data type not supported, 0x07 data type inconsistent, 0x03 accessing the object not allowed (read-only area, timers, counters); header error 0x8500 for an answer past the PDU and 0x8104 (service not implemented) for other jobs and user data. It accepts any rack, slot and TSAP unless Config.Admit refuses the connection. A PDU whose header cannot be read closes the connection. It is test infrastructure, not a PLC: there is no program, timers and counters do not run, and there is no password protection and no TLS. Config.Admit, Config.CheckRead and Config.OnWrite are the application's decision points (admission, each read item, each write item), and Config.OnConnection and Config.OnRequest report its decisions and refusals as typed facts; SECURITY.md documents them. For every Setup Communication, Read Var and Write Var job recorded from real S7-300, S7-400 and S7-1200 CPUs (testdata/captures) it gives the CPU's answer byte for byte.
 
 	srv, err := server.New(server.Config{})
 	if err != nil { ... }
@@ -50,6 +50,32 @@ var (
 ```
 
 Errors of the host-side memory API.
+
+```go
+var (
+	// ErrAddressUnknown, returned (or wrapped) by Config.Admit, refuses the
+	// connection with COTP disconnect reason 3 (address unknown) instead of
+	// reason 0 (not specified): the answer for a TSAP the host does not serve.
+	ErrAddressUnknown = errors.New("s7 server: TSAP not served")
+	// ErrNotAdmitted is the reason of a connection that Config.Admit
+	// refused; the error Admit returned is joined to it.
+	ErrNotAdmitted = errors.New("s7 server: connection not admitted")
+	// ErrConnectionLimit is the reason of a connection closed on accept
+	// because MaxConnections clients were being served.
+	ErrConnectionLimit = errors.New("s7 server: connection limit reached")
+	// ErrMalformedPDU is the reason of a connection dropped for a PDU whose
+	// S7 header cannot be read.
+	ErrMalformedPDU = errors.New("s7 server: malformed PDU")
+	// ErrCallbackExited is the reason of a connection whose goroutine a
+	// callback ended with runtime.Goexit; the connection is released.
+	ErrCallbackExited = errors.New("s7 server: callback ended its goroutine")
+	// ErrDecisionFailed is the reason of a connection refused because
+	// Config.Admit panicked or allowed after its context ended.
+	ErrDecisionFailed = errors.New("s7 server: decision failed")
+)
+```
+
+Errors the server reports in ConnectionEvent.Err, and that Config.Admit can return to choose its refusal.
 
 ```go
 var ErrServerClosed = errors.New("s7 server: closed")
@@ -122,13 +148,28 @@ type Config struct {
 	IdleTimeout time.Duration
 	// Logger receives connection and request diagnostics. Nil discards them.
 	Logger *slog.Logger
+	// Admit, when set, decides each connection once its COTP connection
+	// request has been read, before the connection confirm is sent: nil
+	// admits it, any other error refuses it with a COTP disconnect request,
+	// reason 3 (address unknown) when the error matches ErrAddressUnknown and
+	// 0 (not specified) otherwise. Nothing in Peer is authenticated: the
+	// TSAPs are what the client claims. It runs on the connection's
+	// goroutine, which holds one of MaxConnections while it runs, with a
+	// context that HandshakeTimeout bounds and Close ends. A decision that
+	// panics, or that admits after that context ended, refuses: the
+	// connection is closed without a disconnect request. Unset, any TSAP is
+	// admitted. Admit grants the connection, until it closes: it is not asked
+	// again, and a connection is ended by Close only.
+	Admit func(ctx context.Context, p Peer) error
 	// CheckRead, when set, is asked for each read item that addresses a
 	// registered area within its bounds (each range of a DBREAD item),
 	// before its bytes are answered: a code other than wire.RetCodeSuccess
 	// is the item's answer instead of the data (a DBREAD item takes the
 	// first refused range's code). It runs while the areas are locked for
 	// reading: it must return quickly and must not call Read, Write or
-	// Close of the server.
+	// Close of the server. A CheckRead that panics, or that allows once
+	// Close has begun, refuses the item with wire.RetCodeHWFault; after
+	// Close it is not asked.
 	CheckRead func(it Item) byte
 	// OnWrite, when set, is asked for each write item the server would
 	// apply (a registered, writable area, within its bounds, data of the
@@ -144,23 +185,90 @@ type Config struct {
 	// It may call Read and Write of the server. Close waits for the
 	// connection that runs it, so a hook that stops the server calls
 	// go Close(): Close ends ctx and completes once the hook returns. A hook
-	// that ignores ctx holds Close until it returns.
+	// that ignores ctx holds Close until it returns. An OnWrite that panics,
+	// or that allows after ctx ended, refuses the item with
+	// wire.RetCodeHWFault and the area is left as it was; once ctx has
+	// ended it is not asked.
 	//
-	// The hooks run on the connection's goroutine and are not recovered: a
-	// hook that panics ends the program.
+	// The hooks run on the connection's goroutine. A hook that ends it with
+	// runtime.Goexit closes that connection only, with nothing applied.
 	OnWrite func(ctx context.Context, it Item, data []byte) byte
+	// OnConnection, when set, is told each connection refused, opened and
+	// closed (ConnectionEvent). OnRequest, when set, is told the outcome of
+	// each PDU the server refuses or negotiates and of each item it refuses
+	// or a hook decides (RequestEvent). Both run synchronously on the
+	// connection's goroutine (a refusal at the connection limit: on the
+	// goroutine of Serve, which accepts no connection meanwhile) and must
+	// return at once. A panic in them is recovered and logged; neither their
+	// return nor a change to their argument changes what the server does.
+	OnConnection func(ConnectionEvent)
+	OnRequest    func(RequestEvent)
 }
 ```
 
 Config configures a Server. The zero value is valid.
 
+### type ConnState
+
+```go
+type ConnState uint8
+```
+
+ConnState is the transition a ConnectionEvent reports.
+
+```go
+const (
+	// ConnRefused: the connection was closed before it was admitted: at the
+	// limit, by Config.Admit, or because the COTP handshake failed. Err says
+	// which. Stage: the refusal was decided; the COTP disconnect request, if
+	// one was due, was handed to the transport.
+	ConnRefused ConnState = iota + 1
+	// ConnOpened: the COTP connection was accepted (the CC was written).
+	ConnOpened
+	// ConnClosed: an opened connection ended; Err is the reason.
+	ConnClosed
+)
+```
+
+Connection transitions.
+
+#### func (ConnState) String
+
+```go
+func (s ConnState) String() string
+```
+
+String returns the name of the transition.
+
+### type ConnectionEvent
+
+```go
+type ConnectionEvent struct {
+	State ConnState
+	Peer  Peer
+	// Err is the reason of a refused or closed connection: ErrConnectionLimit,
+	// ErrNotAdmitted (joined to the error of Config.Admit), ErrDecisionFailed,
+	// ErrMalformedPDU, ErrCallbackExited, ErrServerClosed, or the error of
+	// the transport or the COTP handshake (an ended IdleTimeout matches
+	// context.DeadlineExceeded). Nil for ConnOpened.
+	Err error
+}
+```
+
+ConnectionEvent is a fact about a connection, reported to Config.OnConnection.
+
 ### type Item
 
 ```go
 type Item struct {
-	// Client is the remote address of the connection the job came on.
+	// Client is the remote address of the connection the job came on: a
+	// network address, not an authenticated identity.
 	Client net.Addr
-	Area   Area
+	// Conn and Seq key the job: the connection (Peer.Conn) and the PDU's
+	// number on it (RequestEvent.Seq).
+	Conn uint64
+	Seq  uint64
+	Area Area
 	// DB is the data block number on AreaDB and 0 elsewhere.
 	DB int
 	// Start is the first byte addressed; on timers and counters 2n for
@@ -173,7 +281,114 @@ type Item struct {
 }
 ```
 
-Item is one item of a client's job on a registered area, as Config.CheckRead and Config.OnWrite are asked about it.
+Item is one item of a client's job on a registered area, as Config.CheckRead and Config.OnWrite are asked about it. It is a description: changing it changes nothing the server does.
+
+### type Outcome
+
+```go
+type Outcome uint8
+```
+
+Outcome is what a RequestEvent reports.
+
+```go
+const (
+	// OutcomeSetup: Setup Communication granted PDUSize.
+	OutcomeSetup Outcome = iota + 1
+	// OutcomeNotServed: a job or user data request the server does not
+	// serve, answered with header error 0x8104 (user data: parameter error
+	// 0x8104, item code 0x0A).
+	OutcomeNotServed
+	// OutcomeMalformed: a job whose parameter or data does not decode,
+	// answered with header error 0x8104.
+	OutcomeMalformed
+	// OutcomeTooLarge: a Read Var job whose answer would exceed the PDU
+	// size, answered with header error 0x8500.
+	OutcomeTooLarge
+	// OutcomeItemRefused: the server refused an item itself, before any
+	// hook (an area it does not hold, an address past the end, a read-only
+	// area, timers or counters written): Code.
+	OutcomeItemRefused
+	// OutcomeItemAllowed: CheckRead or OnWrite answered wire.RetCodeSuccess.
+	OutcomeItemAllowed
+	// OutcomeItemDenied: CheckRead or OnWrite answered Code.
+	OutcomeItemDenied
+	// OutcomeItemFailed: CheckRead or OnWrite panicked; the item is refused
+	// with Code wire.RetCodeHWFault.
+	OutcomeItemFailed
+	// OutcomeItemLate: CheckRead or OnWrite allowed after Close, or was not
+	// asked because Close had ended the hooks' context; the item is refused
+	// with Code wire.RetCodeHWFault.
+	OutcomeItemLate
+)
+```
+
+Request outcomes. Each is decided before the answer is written; no event reports that an answer reached the client, or that an allowed write was applied (it is applied right after the event, unless Close ended the connection's hooks first: then OutcomeItemLate is reported instead).
+
+#### func (Outcome) String
+
+```go
+func (o Outcome) String() string
+```
+
+String returns the name of the outcome.
+
+### type Peer
+
+```go
+type Peer struct {
+	// Conn identifies the connection within its Server: 1 for the first
+	// connection accepted, then counting up; 0 for a connection refused at
+	// the limit, before it was given one.
+	Conn uint64
+	// Remote is the address of the TCP connection, as the network gives it.
+	Remote net.Addr
+	// CallingTSAP and CalledTSAP are the CR's source and destination TSAPs
+	// (nil when absent), copies the callback may keep. Empty before the
+	// connection request was read.
+	CallingTSAP, CalledTSAP []byte
+	// ConnectionType is the first octet of a two-octet called TSAP (1 PG,
+	// 2 OP, 3 S7 basic), -1 for a called TSAP of another length.
+	ConnectionType int
+	// Rack and Slot are the second octet of a two-octet called TSAP,
+	// rack*32+slot; -1 for a called TSAP of another length.
+	Rack, Slot int
+}
+```
+
+Peer is a client connection as Config.Admit decides it and as the facts name it. Nothing in it is authenticated: classic S7 communication has no authentication. Remote is a network address; the TSAPs and what is derived from them are what the client claims in its COTP connection request.
+
+### type RequestEvent
+
+```go
+type RequestEvent struct {
+	Outcome Outcome
+	// Conn and Remote are those of the connection (Peer.Conn, Peer.Remote).
+	Conn   uint64
+	Remote net.Addr
+	// Seq counts the PDUs received on the connection, from 1: Conn and Seq
+	// key a job. PDURef is the reference the client chose, which it may reuse.
+	Seq    uint64
+	PDURef uint16
+	// Userdata is true for a user data request: Group and Subfunction are
+	// its function group and subfunction, Function is 0. For a job,
+	// Function is its function code (0 for a job without parameter).
+	Userdata    bool
+	Function    byte
+	Group       byte
+	Subfunction byte
+	// Index is the item's position in the job, from 0, and Item the item as
+	// the hooks see it, for the item outcomes; Index is -1 otherwise.
+	Index int
+	Item  Item
+	// Code is the item's return code for the item outcomes.
+	Code byte
+	// PDUSize is the size granted, for OutcomeSetup.
+	PDUSize int
+}
+```
+
+RequestEvent is a fact about one PDU of a connection, or one item of its job, reported to Config.OnRequest.
 
 ### type Server
 
@@ -185,7 +400,7 @@ type Server struct {
 }
 ```
 
-Server answers S7 communication on ISO-on-TCP (RFC 1006) from memory it holds: Setup Communication, Read Var and Write Var on the registered areas. Other jobs and user data (SZL, blocks, control) get header error 0x8104 (service not implemented). It accepts any rack, slot and TSAP.
+Server answers S7 communication on ISO-on-TCP (RFC 1006) from memory it holds: Setup Communication, Read Var and Write Var on the registered areas. Other jobs and user data (SZL, blocks, control) get header error 0x8104 (service not implemented). It accepts any rack, slot and TSAP unless Config.Admit decides otherwise.
 
 #### func New
 

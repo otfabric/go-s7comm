@@ -1,6 +1,6 @@
 # Feature status
 
-What go-s7comm implements and how far each part has been verified. Status: v0.18.0.
+What go-s7comm implements and how far each part has been verified. Status: v0.19.0.
 
 None of this is a conformance claim: nothing is certified, no Siemens test has been run, and this repository holds no test against a physical PLC ([LIMITATIONS.md](../LIMITATIONS.md)).
 
@@ -8,7 +8,8 @@ None of this is a conformance claim: nothing is certified, no Siemens test has b
 
 | go-s7comm | Go | snap7-interop | Supported |
 |---|---|---|---|
-| v0.18.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | latest release ([SECURITY.md](../SECURITY.md)) |
+| v0.19.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | latest release ([SECURITY.md](../SECURITY.md)) |
+| v0.18.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | no |
 | v0.17.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | no |
 | v0.16.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | no |
 | v0.15.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | no |
@@ -59,6 +60,8 @@ The module is pure Go; go-cotp and go-tpkt are its only dependencies, apart from
 | Block download, PLC start and stop | — | — | n/a | n/a |
 | Test server: setup, Read Var, Write Var on DB, I, Q, M, T, C; DBREAD | `server.New`, `RegisterDB`, `RegisterArea`, `Serve` | ◐ for tests; no SZL, blocks; timers and counters do not run | this module's client (`server/`); every recorded job of real CPUs, byte for byte | snap7-interop's probe, all 15 fixtures in its Own stack workflow, the read-only code `0x03` (as a recorded S7-1200 sends it) an intentional difference from the Snap7 references' `0x0A` ([LIMITATIONS.md](../LIMITATIONS.md#verification)) |
 | Server read check and write hook (an item refused with the host's code; a write applied only when the host accepts it) | `server.Config.CheckRead`, `server.Config.OnWrite`, `server.Item` | ✅ | this module's client (`server/hooks_test.go`: bytes, bits, multi-item jobs, DBREAD ranges, refusals, `Close` ending a hook); lifecycle rows L9 to L11; concurrent clients and host access; chaos with hooks | no |
+| Server decision points (admission by TSAP, read and write items: a panic, a Goexit and an allow after `Close` refuse) and typed facts (connections refused, opened, closed; requests refused, negotiated and decided) | `server.Config.Admit`, `CheckRead`, `OnWrite`, `OnConnection`, `OnRequest`, `server.Peer`, `ConnectionEvent`, `RequestEvent` | ✅ | this module's client on loopback (`server/security_test.go`, `e2e/security_test.go`); the refuse-all sweep over every function code, message type, user data group and subfunction and area; allocation budget unset | no |
+| Client request tables (job function codes, user data function groups), checked before anything is sent | `client.WithAllowedJobs`, `WithAllowedUserdata`, `ErrNotAllowed`, `NotAllowedError` | ✅ | every operation of a client that allows nothing (`client/allowed_test.go`); e2e read-only client | no |
 | TLS, password handling | — | — | n/a | n/a |
 
 Wire decoders in `wire/` have fuzz targets; see [TESTING.md](../TESTING.md#fuzzing).
