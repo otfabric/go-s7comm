@@ -29,6 +29,10 @@ type options struct {
 	maxAmqCalling  int
 	maxAmqCalled   int
 	dialer         Dialer
+	// allowedJobs and allowedUserdata are the tables of WithAllowedJobs and
+	// WithAllowedUserdata; nil allows everything.
+	allowedJobs     *[256]bool
+	allowedUserdata *[256]bool
 }
 
 // Logger is an optional printf-style sink for client diagnostics.

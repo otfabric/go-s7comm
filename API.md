@@ -480,7 +480,16 @@ func WithRateLimit(d time.Duration) Option
 func WithLogger(l Logger) Option
 func WithDialer(d Dialer) Option
 func WithMaxPDU(size int) Option
+func WithAllowedJobs(codes ...byte) Option       // job function codes this client may send after Setup; none listed = none
+func WithAllowedUserdata(groups ...byte) Option  // user data function groups this client may send; none listed = none
 func NewSlogLogger(h slog.Handler) Logger
+
+var ErrNotAllowed error              // matched by a request the tables refuse; nothing sent, session unchanged
+type NotAllowedError struct {        // the refused request
+    Userdata bool
+    Function byte                    // job function code
+    Group    byte                    // user data function group
+}
 ```
 
 Defaults:
@@ -492,6 +501,7 @@ Defaults:
 - max PDU request: 480
 - max AMQ calling/called: 1
 - logger: nil (silent)
+- allowed jobs and user data: no restriction. `WithAllowedJobs(wire.FuncReadVar)` makes a client that cannot write; `WithAllowedUserdata(wire.UserdataGroupCPU)` allows SZL reads only. The tables are checked at the one point every request of a connected client passes, before anything is sent; `UploadBlock` needs all three upload codes. Setup Communication of `Connect` and the scan helpers (`Discover`, `ProbeRackSlots`, `CompareRead`) are outside them
 - dialer: nil (`net.Dialer` with the timeout); a custom `Dialer` gets network `"tcp"`, `host:port` and a context carrying the timeout, and returns a non-nil connection exactly when the error is nil. The scan helpers have their own dialer: `WithDiscoverDialer`, `RackSlotProbeRequest.Dialer` and `CompareReadRequest.Dialer` (nil = `net.Dialer`)
 
 `Logger` is printf-style and optional; callbacks run synchronously on the goroutine
@@ -798,11 +808,41 @@ type Config struct {
     HandshakeTimeout time.Duration // COTP connect, default 5s
     IdleTimeout      time.Duration // close a connection with no request, or that takes no answer, for this long; 0 = none
     Logger           *slog.Logger  // nil = silent
-    CheckRead        func(it Item) byte                                        // nil = none; asked per read item / DBREAD range on a registered area, under the read lock; not RetCodeSuccess = that code instead of the data
-    OnWrite          func(ctx context.Context, it Item, data []byte) byte     // nil = none; asked per write item the server would apply, no lock held; RetCodeSuccess applies data (which it may change), another code is the item's answer; ctx ends at Close; may call Read/Write; stop the server with go Close(); not recovered
+    Admit            func(ctx context.Context, p Peer) error                   // nil = any TSAP; asked once per connection after the COTP CR, before the CC; non-nil refuses with a COTP DR (reason 3 for ErrAddressUnknown, else 0); ctx: HandshakeTimeout, ended by Close; panic or allow after ctx = refused, no DR
+    CheckRead        func(it Item) byte                                        // nil = none; asked per read item / DBREAD range on a registered area, under the read lock; not RetCodeSuccess = that code instead of the data; panic or allow after Close = 0x01
+    OnWrite          func(ctx context.Context, it Item, data []byte) byte     // nil = none; asked per write item the server would apply, no lock held; RetCodeSuccess applies data (which it may change), another code is the item's answer; ctx ends at Close; may call Read/Write; stop the server with go Close(); panic or allow after ctx = 0x01, nothing applied
+    OnConnection     func(ConnectionEvent)                                     // nil = none; refused, opened, closed with the reason; synchronous, recovered
+    OnRequest        func(RequestEvent)                                        // nil = none; per PDU refused or negotiated and per item refused or decided; synchronous, recovered
+}
+type Peer struct {
+    Conn                    uint64   // 1, 2, … per Server; 0 for a connection refused at the limit
+    Remote                  net.Addr // network address, not authenticated
+    CallingTSAP, CalledTSAP []byte   // as the client claims them (copies)
+    ConnectionType          int      // first octet of a two-octet called TSAP (1 PG, 2 OP, 3 S7 basic), else -1
+    Rack, Slot              int      // second octet of a two-octet called TSAP, else -1
+}
+type ConnectionEvent struct {
+    State ConnState // ConnRefused, ConnOpened, ConnClosed
+    Peer  Peer
+    Err   error     // ErrConnectionLimit, ErrNotAdmitted, ErrDecisionFailed, ErrMalformedPDU, ErrCallbackExited, ErrServerClosed, or the transport's
+}
+type RequestEvent struct {
+    Outcome                    Outcome  // OutcomeSetup, OutcomeNotServed, OutcomeMalformed, OutcomeTooLarge, OutcomeItemRefused, OutcomeItemAllowed, OutcomeItemDenied, OutcomeItemFailed, OutcomeItemLate
+    Conn                       uint64   // Peer.Conn
+    Remote                     net.Addr
+    Seq                        uint64   // PDUs received on the connection, from 1
+    PDURef                     uint16   // the client's reference
+    Userdata                   bool
+    Function, Group, Subfunction byte
+    Index                      int      // item index, -1 for a PDU outcome
+    Item                       Item
+    Code                       byte     // item return code
+    PDUSize                    int      // OutcomeSetup
 }
 type Item struct {
-    Client net.Addr // the connection's remote address
+    Client net.Addr // the connection's remote address: not authenticated
+    Conn   uint64   // Peer.Conn
+    Seq    uint64   // RequestEvent.Seq of the job
     Area   Area
     DB     int      // AreaDB only
     Start  int      // first byte; 2n for timer or counter element n
@@ -812,7 +852,7 @@ type Item struct {
 type AreaOptions struct{ ReadOnly bool }
 type Area byte // AreaInputs, AreaOutputs, AreaMerkers, AreaDB, AreaTimers, AreaCounters (2 bytes per element; element n at byte 2n)
 // Constants: MinPDUSize, MaxPDUSize, DefaultPDUSize, DefaultMaxConns, DefaultHandshake, MaxAreaSize
-// Errors: ErrServerClosed, ErrUnknownArea, ErrAreaExists, ErrOutOfRange (see ERRORS.md)
+// Errors: ErrServerClosed, ErrUnknownArea, ErrAreaExists, ErrOutOfRange; facts and Admit: ErrAddressUnknown, ErrNotAdmitted, ErrConnectionLimit, ErrMalformedPDU, ErrCallbackExited, ErrDecisionFailed (see ERRORS.md)
 ```
 
 Protocol behaviour follows the codes Siemens defines, as Wireshark's s7comm dissector (`packet-s7comm.c`) lists them, and not the quirks of one implementation. For every Setup Communication, Read Var and Write Var job recorded from real S7-300, S7-400 and S7-1200 CPUs in [testdata/captures](testdata/captures/README.md) it gives the CPU's answer byte for byte (`server/capture_test.go`):
@@ -823,13 +863,13 @@ Protocol behaviour follows the codes Siemens defines, as Wireshark's s7comm diss
 | Read Var | One result per item. Data transport sizes: BIT `0x03` (length 1 bit), BYTE/WORD/DWORD `0x04` (bits), INTEGER `0x05` (bits), DINTEGER `0x06` (bytes), REAL `0x07` (bytes), OCTET STRING `0x09` for CHAR, TIMER and COUNTER (bytes). An answer that would exceed the negotiated PDU: header error `0x8500` ("wrong frames"), no items |
 | Timers, counters | S7ANY with transport size TIMER `0x1D` on area T or COUNTER `0x1C` on area C, addressed by element number, 2 bytes per element. A write is refused with `0x03`, as a recorded CPU 315-2 PN/DP refuses it; the host-side `Write` sets them |
 | DBREAD items (syntax `0xB0`, S7-400) | Read only. One OCTET STRING item holding, per range, `0xFF` and the bytes read, without padding, as a recorded S7-400 answers WinCC. A range of a DB not held refuses the whole item with `0x0A`, past the end or of no bytes with `0x05` (the recordings hold no refused range). In a Write Var job: `0x05` |
-| Write Var | One return code per item. With `OnWrite` set, each item that passes the checks above is offered to it in order and applied only when it answers `0xFF` |
+| Write Var | One return code per item. With `OnWrite` set, each item that passes the checks above is offered to it in order and applied only when it answers `0xFF` before `Close`; a panic or an allow after `Close` is answered `0x01` and nothing is applied |
 | Item return codes | `0x0A` object does not exist (area or DB not held); `0x05` invalid address (item neither S7ANY nor DBREAD, zero count, more than one bit, a byte item not starting on a byte, a span past the end, a TIMER or COUNTER transport size outside its area or another transport size on timers or counters); `0x06` data type not supported (transport size not taken, e.g. DATE_AND_TIME); `0x07` data type inconsistent (write data length unequal to the addressed size); `0x03` accessing the object not allowed (write to a read-only area, a timer or a counter; Siemens 03H "Object access is not allowed", [ERRORS.md](ERRORS.md#refused-access-item-codes-and-header-errors)). Snap7-based servers send `0x0A` here instead |
 | Other jobs (block transfer, PLC control, …), a PDU that is not a job, a malformed job | Ack-Data with header error `0x8104` ("service not implemented on the module or a frame error"), the function code as parameter |
 | User data (SZL, clock, block info, …) | User data response, same function group, subfunction and sequence number, parameter error `0x8104`, return code `0x0A` |
 | PDU whose header cannot be read (protocol ID, lengths) | Connection closed |
 
-Any rack, slot and TSAP is accepted.
+Any rack, slot and TSAP is accepted unless `Admit` refuses the connection; a COTP class other than 0 is refused with disconnect reason 130 before `Admit` is asked. The decision points, their goroutines, contexts and grants, and the facts are in [SECURITY.md](SECURITY.md#decision-points-and-facts) and [OBSERVABILITY.md](OBSERVABILITY.md#security-relevant-facts).
 
 Server-side codec in `wire`: `ParseSetupCommRequest`, `EncodeSetupCommResponse`, `ParseReadVarRequest`, `ParseReadVarDBRead` (`DBReadArea`), `ParseWriteVarRequest` (`VarSpec`, `WriteVarData`), `EncodeReadVarResponse` (`ReadVarResult`, `ReadVarResultSize`), `EncodeWriteVarResponse`, `EncodeAckData`, `ErrMalformedRequest`, `AckDataHeaderSize` and the data transport sizes `DataTransportSizeByte`, `DataTransportSizeInt`, `DataTransportSizeDInt`, `DataTransportSizeReal`, `DataTransportSizeOctet`.
 

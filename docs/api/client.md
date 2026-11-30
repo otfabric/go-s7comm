@@ -102,6 +102,12 @@ var ErrNilReadResult = errors.New("read result is nil")
 ErrNilReadResult is returned by ReadResult.Err() when the receiver is nil.
 
 ```go
+var ErrNotAllowed = errors.New("request not allowed by the client's configuration")
+```
+
+ErrNotAllowed is matched by the error of a call whose request the client's own configuration does not allow (WithAllowedJobs, WithAllowedUserdata). Nothing was sent and the session is unchanged.
+
+```go
 var ErrNotConnected = errors.New("not connected")
 ```
 
@@ -602,6 +608,34 @@ func NewSlogLogger(h slog.Handler) Logger
 
 NewSlogLogger wraps a slog.Handler so it satisfies Logger. Messages use printf-style formatting (fmt.Sprintf) to match Logger call sites. A nil handler returns a no-op logger.
 
+### type NotAllowedError
+
+```go
+type NotAllowedError struct {
+	// Userdata is true for a user data request: Group is its function
+	// group. For a job, Function is its function code.
+	Userdata bool
+	Function byte
+	Group    byte
+}
+```
+
+NotAllowedError names the request that WithAllowedJobs or WithAllowedUserdata refused. It matches ErrNotAllowed.
+
+#### func (NotAllowedError) Error
+
+```go
+func (e *NotAllowedError) Error() string
+```
+
+#### func (NotAllowedError) Unwrap
+
+```go
+func (e *NotAllowedError) Unwrap() error
+```
+
+Unwrap returns ErrNotAllowed.
+
 ### type Option
 
 ```go
@@ -609,6 +643,22 @@ type Option func(*options)
 ```
 
 Option configures the S7 client. Options are immutable after construction.
+
+#### func WithAllowedJobs
+
+```go
+func WithAllowedJobs(codes ...byte) Option
+```
+
+WithAllowedJobs restricts the jobs a connected client sends to the listed function codes (wire.FuncReadVar, wire.FuncWriteVar, wire.FuncUploadStart, wire.FuncUpload, wire.FuncUploadEnd). A call whose request is a job outside the list returns a \*NotAllowedError before anything is sent; the session stays open. Setup Communication, which Connect sends, is not restricted. Without this option every job is allowed; with it and no codes, none is. UploadBlock needs all three upload codes and is refused before Start Upload unless they are allowed. The table applies to this client only: the scan helpers (Discover, ProbeRackSlots, CompareRead) take none.
+
+#### func WithAllowedUserdata
+
+```go
+func WithAllowedUserdata(groups ...byte) Option
+```
+
+WithAllowedUserdata restricts the user data requests a connected client sends to the listed function groups (wire.UserdataGroupCPU for SZL reads, wire.UserdataGroupBlock for the block list and block information), with the same semantics as WithAllowedJobs.
 
 #### func WithAutoRackSlot
 

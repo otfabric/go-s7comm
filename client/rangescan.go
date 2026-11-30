@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-s7comm/model"
+	"github.com/otfabric/go-s7comm/wire"
 )
 
 // RangeProbeRequest configures a read-range scan over an area.
@@ -76,6 +77,9 @@ type RangeProbeResult struct {
 // returns a ValidationError before anything is sent.
 func (c *Client) ProbeReadableRanges(ctx context.Context, req RangeProbeRequest) (*RangeProbeResult, error) {
 	if err := validateRangeProbeRequest(req); err != nil {
+		return nil, err
+	}
+	if err := c.opts.allowedJob(wire.FuncReadVar); err != nil {
 		return nil, err
 	}
 	step := req.Step

@@ -399,8 +399,14 @@ func (c *Client) endSession(conn *cotp.Conn, err error) error {
 // type or content) leaves the session open: the stream is still aligned.
 //
 // The exchange is bounded by WithRequestTimeout, when set, and by ctx; the
-// earlier deadline wins. A call that Close ended returns ErrClosed.
+// earlier deadline wins. A call that Close ended returns ErrClosed. A request
+// that WithAllowedJobs or WithAllowedUserdata does not allow returns a
+// *NotAllowedError before anything else: every request of a connected client
+// passes here, so the tables cannot be passed by.
 func (c *Client) sendReceive(ctx context.Context, req []byte, expectedPDURef uint16) ([]byte, []byte, error) {
+	if err := c.opts.allowed(req); err != nil {
+		return nil, nil, err
+	}
 	c.mu.RLock()
 	conn := c.conn
 	pduSize := c.pduSize

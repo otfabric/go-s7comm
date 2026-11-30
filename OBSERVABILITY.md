@@ -39,13 +39,35 @@ See [API.md](API.md) (Client options) for `WithLogger` / `NewSlogLogger`.
 
 ## Server logging
 
-`server.Config.Logger` takes a `*slog.Logger`; nil discards everything. Attributes are low-cardinality (`remote`, `pduRef`, `function`); memory contents are never logged.
+`server.Config.Logger` takes a `*slog.Logger`; nil discards everything. Attributes are low-cardinality (`remote`, `conn`, `pduRef`, `function`); memory contents are never logged.
 
 | Level | Event |
 |---|---|
 | Info | listening; connection open; connection closed (with the reason) |
-| Warn | connection refused at `MaxConnections`; connection dropped on a PDU whose header cannot be read |
-| Debug | failed COTP handshake; setup communication (requested and granted PDU); job or user data not implemented (answered `0x8104`); malformed job |
+| Warn | connection refused at `MaxConnections`; connection dropped on a PDU whose header cannot be read; connection closed because a callback ended its goroutine |
+| Error | a hook (`CheckRead`, `OnWrite`) panicked and the item was refused; an observer (`OnConnection`, `OnRequest`) panicked |
+| Debug | failed or refused COTP handshake; setup communication (requested and granted PDU); job or user data not implemented (answered `0x8104`); malformed job |
+
+## Security-relevant facts
+
+Package `server` reports facts as typed values to two optional callbacks of `Config`. Unset, nothing is reported and the request path allocates nothing more (`TestUnsetRequestPathAllocations` pins a Read Var job at 6 allocations and a Write Var job at 4, as at v0.18.0, with go1.27.4; one more for the read under the race detector).
+
+| Callback | Fact | Key | Stage |
+|---|---|---|---|
+| `OnConnection(ConnectionEvent)` | `ConnRefused`: at the limit (`ErrConnectionLimit`), by `Admit` (`ErrNotAdmitted`), a failed decision (`ErrDecisionFailed`), a failed COTP handshake (its error), a callback that ended the goroutine (`ErrCallbackExited`) | `Peer.Conn` (0 at the limit), `Peer.Remote`, the TSAPs when read | the refusal decided; the disconnect request, when one is due, handed to the transport |
+| | `ConnOpened` | `Peer.Conn` | the connection confirm written |
+| | `ConnClosed`, with the reason (`ErrServerClosed`, `ErrMalformedPDU`, `ErrCallbackExited`, the transport's error) | `Peer.Conn` | the connection is being closed |
+| `OnRequest(RequestEvent)` | `OutcomeSetup` (granted `PDUSize`), `OutcomeNotServed` (`0x8104`, with the function code or user data group and subfunction), `OutcomeMalformed` (`0x8104`), `OutcomeTooLarge` (`0x8500`) | `Conn`, `Seq` (PDUs received on the connection, from 1), `PDURef` (the client's, may repeat) | the answer decided |
+| | `OutcomeItemRefused` (the server's own check, with `Code`), `OutcomeItemAllowed`, `OutcomeItemDenied` (the hook's `Code`), `OutcomeItemFailed` (the hook panicked: `0x01`), `OutcomeItemLate` (an allow after `Close`, or not asked after it: `0x01`) | `Conn`, `Seq`, `Index` (the item's position); `Item.Conn` and `Item.Seq` are the same, so a hook's own record joins its fact | the item decided; an allowed write is applied right after, a read copied into the answer |
+
+No fact says that an answer reached the client or that a device acted: the server reports the stages it decides. A Read Var or Write Var item with no hook set and no refusal is served without a fact.
+
+- **Delivery.** Synchronously, on the connection's goroutine; a refusal at the connection limit on the goroutine of `Serve`, which accepts nothing meanwhile. The callback must return at once: the connection (or `Serve`) waits for it. The library owns no queue; an application that forwards facts elsewhere owns its queue and its drop count.
+- **It cannot change an outcome.** A panic in a callback is recovered and logged at Error; the server goes on as if it had returned. Its argument is a copy (the TSAP slices too).
+- **Configured means active.** The callbacks are fields of `Config`, found by no type assertion: set is in use.
+- **Identifiers.** `Peer.Conn` counts the connections of one `Server` from 1 and lives as long as the connection; `Seq` counts its PDUs. Neither is a metric label: they have as many values as connections and PDUs.
+
+The client reports no facts: it decides nothing a PLC starts, and a request its tables refuse is the call's own error (`ErrNotAllowed`).
 
 ## Context and cancellation
 

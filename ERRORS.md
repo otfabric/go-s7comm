@@ -127,11 +127,13 @@ func (r *ReadResult) Err() error    // nil | ErrNilReadResult | *ReadOutcomeErro
 | `ErrRequestExceedsPDU` | sentinel | Request size > negotiated PDU |
 | `ErrProtocolFailure` | sentinel | Advanced/diagnostic; often wrapped on handshake/`sendReceive`/bit decode failures |
 | `ErrNilReadResult` | sentinel | `(*ReadResult)(nil).Err()` |
+| `ErrNotAllowed` | sentinel | The request is outside the client's own tables (`WithAllowedJobs`, `WithAllowedUserdata`). Nothing was sent; the session is unchanged. `ReadArea`, `ReadMulti` and `ProbeReadableRanges` return it as their error, with no result |
+| `NotAllowedError` | typed | The refused request: `Function` (a job) or `Group` (user data, `Userdata` true); matches `ErrNotAllowed` |
 | `ValidationError` | typed | Invalid caller input; `errors.As` |
 | `PDURefMismatchError` | typed | Response PDU ref ≠ expected; setup may return bare; request path often `errors.Join(ErrProtocolFailure, …)` |
 | `ReadOutcomeError` | typed | From `ReadResult.Err()`; `Unwrap()` → `Cause` |
 
-Stable and documented for application code: `ErrNotConnected`, `ErrClosed`, `ErrRequestExceedsPDU`, `PDURefMismatchError`, `ValidationError`, and `ReadStatus` values. Prefer classifying reads by `Status` over matching every wrapped cause.
+Stable and documented for application code: `ErrNotConnected`, `ErrClosed`, `ErrRequestExceedsPDU`, `ErrNotAllowed`, `NotAllowedError`, `PDURefMismatchError`, `ValidationError`, and `ReadStatus` values. Prefer classifying reads by `Status` over matching every wrapped cause.
 
 ## Wire errors
 
@@ -199,6 +201,20 @@ Package `server` (the in-memory test server) returns plain errors that wrap thes
 | `server.ErrUnknownArea` | `RegisterArea`, `RegisterDB`, `Read`, `Write` | The area or DB number is not registered, or not one the server holds; `RegisterArea(AreaDB, …)` also returns it (use `RegisterDB`) |
 | `server.ErrAreaExists` | `RegisterArea`, `RegisterDB` | The area or DB number is already registered |
 | `server.ErrOutOfRange` | `RegisterArea`, `RegisterDB`, `Read`, `Write` | The area size is not in 1..`MaxAreaSize`, or the span is not inside the area |
+
+The reasons of a `ConnectionEvent` (`Config.OnConnection`), and the error `Config.Admit` returns to choose its refusal:
+
+| Sentinel | Where | Meaning |
+|----------|-------|---------|
+| `server.ErrAddressUnknown` | returned (or wrapped) by `Admit` | Refuse with COTP disconnect reason 3 (address unknown) instead of 0 (not specified) |
+| `server.ErrNotAdmitted` | `ConnRefused` | `Admit` refused; joined to the error it returned |
+| `server.ErrDecisionFailed` | `ConnRefused` | `Admit` panicked, or admitted after its context ended (handshake timeout, `Close`); closed without a disconnect request |
+| `server.ErrConnectionLimit` | `ConnRefused` | `MaxConnections` clients were being served; closed on accept, before COTP |
+| `server.ErrMalformedPDU` | `ConnClosed` | A PDU whose S7 header cannot be read |
+| `server.ErrCallbackExited` | `ConnRefused`, `ConnClosed` | A callback ended the connection's goroutine (`runtime.Goexit`); the connection was released |
+| `server.ErrServerClosed` | `ConnClosed` | `Close` ended the connection |
+
+Any other reason is the error of the transport or of the COTP handshake (an ended `IdleTimeout` matches `context.DeadlineExceeded`). An item a hook refuses carries the hook's code; a hook that panics, or that allows after `Close`, is answered `0x01` (hardware fault) and nothing is applied.
 
 ## Detection patterns
 

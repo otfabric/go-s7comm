@@ -74,6 +74,9 @@ func (c *Client) ReadArea(ctx context.Context, addr model.Address) (*ReadResult,
 	if err := validateRangeEnd(addr.Start, addr.Size); err != nil {
 		return nil, err
 	}
+	if err := c.opts.allowedJob(wire.FuncReadVar); err != nil {
+		return nil, err
+	}
 	if err := c.beginCall(ctx); err != nil {
 		return newFailedReadResult(max(addr.Size, 0)*unitBytes(addr.Area), err), nil
 	}

@@ -25,12 +25,16 @@ const (
 // arrive; recorded S7-300 and S7-400 CPUs grant two (testdata/captures).
 const maxAmQ = 2
 
-// session is the per-connection state: the negotiated PDU size.
+// session is the per-connection state: the negotiated PDU size, and the
+// keys of the facts it reports (the connection, the PDU in hand).
 type session struct {
 	srv     *Server
 	pduSize int
 	log     *slog.Logger
 	client  net.Addr
+	id      uint64
+	seq     uint64
+	ref     uint16
 }
 
 // handle answers one S7 PDU. keep is false when the header itself cannot
@@ -43,6 +47,8 @@ func (s *session) handle(req []byte) (out []byte, keep bool) {
 	}
 	rosctr := wire.ROSCTR(req[1])
 	ref := binary.BigEndian.Uint16(req[4:6])
+	s.seq++
+	s.ref = ref
 	paramLen := int(binary.BigEndian.Uint16(req[6:8]))
 	dataLen := int(binary.BigEndian.Uint16(req[8:10]))
 	if wire.S7HeaderSize+paramLen+dataLen != len(req) {
@@ -52,10 +58,12 @@ func (s *session) handle(req []byte) (out []byte, keep bool) {
 	data := req[wire.S7HeaderSize+paramLen:]
 	if rosctr.IsUserdata() {
 		s.log.Debug("s7 user data not implemented", "pduRef", ref)
+		s.observeJob(OutcomeNotServed, param, true, 0)
 		return s.userdataNotImplemented(ref, param), true
 	}
 	if !rosctr.IsJob() || paramLen == 0 {
 		s.log.Debug("s7 PDU is not a job", "pduRef", ref, "rosctr", byte(rosctr))
+		s.observeJob(OutcomeNotServed, param, false, 0)
 		return s.notImplemented(ref, param), true
 	}
 	var err error
@@ -68,10 +76,12 @@ func (s *session) handle(req []byte) (out []byte, keep bool) {
 		out, err = s.write(ref, param, data)
 	default:
 		s.log.Debug("s7 job not implemented", "pduRef", ref, "function", wire.FunctionCodeString(param[0]))
+		s.observeJob(OutcomeNotServed, param, false, 0)
 		return s.notImplemented(ref, param), true
 	}
 	if err != nil {
 		s.log.Debug("s7 job malformed", "pduRef", ref, "error", err)
+		s.observeJob(OutcomeMalformed, param, false, 0)
 		return s.notImplemented(ref, param), true
 	}
 	return out, true
@@ -115,6 +125,7 @@ func (s *session) setup(ref uint16, param []byte) ([]byte, error) {
 	size := min(req.PDUSize, s.srv.cfg.MaxPDUSize)
 	s.pduSize = size
 	s.log.Debug("s7 setup communication", "requested", req.PDUSize, "granted", size)
+	s.observeJob(OutcomeSetup, param, false, size)
 	return wire.EncodeSetupCommResponse(ref, max(1, min(req.MaxAmqCalling, maxAmQ)), max(1, min(req.MaxAmqCalled, maxAmQ)), size)
 }
 
@@ -253,20 +264,22 @@ func (s *session) read(ref uint16, param []byte) ([]byte, error) {
 	results := make([]wire.ReadVarResult, len(specs))
 	for i, spec := range specs {
 		if spec.Syntax == wire.SyntaxIDDBRead {
-			r := s.dbRead(ranges[i])
+			r := s.dbRead(i, ranges[i])
 			used += 4 + len(r.Data)
 			if i < len(specs)-1 && len(r.Data)%2 != 0 {
 				used++
 			}
 			if used > s.pduSize {
-				return wire.EncodeAckData(ref, errClassSupplies, errCodeFrames, param[:1], nil)
+				return s.tooLarge(ref, param)
 			}
 			results[i] = r
 			continue
 		}
 		t, code := s.resolve(spec)
-		if code == wire.RetCodeSuccess {
-			code = s.checkRead(s.item(t))
+		if code != wire.RetCodeSuccess {
+			s.observeItem(OutcomeItemRefused, wire.FuncReadVar, i, s.specItem(spec), code)
+		} else {
+			code = s.decideRead(i, s.item(t))
 		}
 		if code != wire.RetCodeSuccess {
 			results[i] = wire.ReadVarResult{ReturnCode: code}
@@ -282,12 +295,12 @@ func (s *session) read(ref uint16, param []byte) ([]byte, error) {
 		}
 		used += need
 		if used > s.pduSize {
-			return wire.EncodeAckData(ref, errClassSupplies, errCodeFrames, param[:1], nil)
+			return s.tooLarge(ref, param)
 		}
 		results[i] = readResult(t)
 	}
 	if used > s.pduSize {
-		return wire.EncodeAckData(ref, errClassSupplies, errCodeFrames, param[:1], nil)
+		return s.tooLarge(ref, param)
 	}
 	return wire.EncodeReadVarResponse(ref, results)
 }
@@ -298,18 +311,20 @@ func (s *session) read(ref uint16, param []byte) ([]byte, error) {
 // (0x0A) or past its end (0x05), or of no bytes (0x05), refuses the whole
 // item with that code: the recorded CPU refused no range, so how a CPU
 // marks one refused range is not known.
-func (s *session) dbRead(ranges []wire.DBReadArea) wire.ReadVarResult {
+func (s *session) dbRead(index int, ranges []wire.DBReadArea) wire.ReadVarResult {
 	var data []byte
 	for _, r := range ranges {
 		reg, ok := s.srv.mem.regions[areaKey{area: AreaDB, db: r.DBNumber}]
+		start, n := int(r.Start), int(r.Length)
 		if !ok || r.DBNumber == 0 {
+			s.observeItem(OutcomeItemRefused, wire.FuncReadVar, index, s.rangeItem(r), wire.RetCodeNotAvailable)
 			return wire.ReadVarResult{ReturnCode: wire.RetCodeNotAvailable}
 		}
-		start, n := int(r.Start), int(r.Length)
 		if n == 0 || start+n > len(reg.data) {
+			s.observeItem(OutcomeItemRefused, wire.FuncReadVar, index, s.rangeItem(r), wire.RetCodeAddressFault)
 			return wire.ReadVarResult{ReturnCode: wire.RetCodeAddressFault}
 		}
-		if code := s.checkRead(Item{Client: s.client, Area: AreaDB, DB: int(r.DBNumber), Start: start, Size: n, Bit: -1}); code != wire.RetCodeSuccess {
+		if code := s.decideRead(index, s.rangeItem(r)); code != wire.RetCodeSuccess {
 			return wire.ReadVarResult{ReturnCode: code}
 		}
 		data = append(append(data, wire.RetCodeSuccess), reg.data[start:start+n]...)
@@ -335,6 +350,8 @@ func (s *session) write(ref uint16, param, data []byte) ([]byte, error) {
 			t, code := s.writable(spec, items[i])
 			if code == wire.RetCodeSuccess {
 				apply(t, items[i].Data)
+			} else {
+				s.observeItem(OutcomeItemRefused, wire.FuncWriteVar, i, s.specItem(spec), code)
 			}
 			codes[i] = code
 		}
@@ -344,10 +361,13 @@ func (s *session) write(ref uint16, param, data []byte) ([]byte, error) {
 		s.srv.mem.mu.RLock()
 		t, code := s.writable(spec, items[i])
 		s.srv.mem.mu.RUnlock()
-		data := append([]byte(nil), items[i].Data...)
-		if code == wire.RetCodeSuccess {
-			code = s.srv.cfg.OnWrite(s.srv.hooks, s.item(t), data)
+		if code != wire.RetCodeSuccess {
+			s.observeItem(OutcomeItemRefused, wire.FuncWriteVar, i, s.specItem(spec), code)
+			codes[i] = code
+			continue
 		}
+		data := append([]byte(nil), items[i].Data...)
+		code = s.decideWrite(i, s.item(t), data)
 		if code == wire.RetCodeSuccess {
 			s.srv.mem.mu.Lock()
 			apply(t, data)
@@ -391,17 +411,27 @@ func apply(t target, data []byte) {
 
 // item is a resolved target as the hooks see it.
 func (s *session) item(t target) Item {
-	it := Item{Client: s.client, Area: t.area, DB: t.db, Start: t.start, Size: t.size, Bit: -1}
+	it := Item{Client: s.client, Conn: s.id, Seq: s.seq, Area: t.area, DB: t.db, Start: t.start, Size: t.size, Bit: -1}
 	if t.isBit {
 		it.Bit = t.bit
 	}
 	return it
 }
 
-// checkRead asks Config.CheckRead about an item, when it is set.
-func (s *session) checkRead(it Item) byte {
-	if s.srv.cfg.CheckRead == nil {
-		return wire.RetCodeSuccess
-	}
-	return s.srv.cfg.CheckRead(it)
+// specItem describes an item the server refused before resolving it, for
+// a fact: the address as the client sent it (Start in bytes, Size 0).
+func (s *session) specItem(spec wire.VarSpec) Item {
+	return Item{Client: s.client, Conn: s.id, Seq: s.seq, Area: Area(spec.Area), DB: int(spec.DBNumber), Start: int(spec.StartBit >> 3), Bit: -1}
+}
+
+// rangeItem is one range of a DBREAD item as the hooks see it.
+func (s *session) rangeItem(r wire.DBReadArea) Item {
+	return Item{Client: s.client, Conn: s.id, Seq: s.seq, Area: AreaDB, DB: int(r.DBNumber), Start: int(r.Start), Size: int(r.Length), Bit: -1}
+}
+
+// tooLarge refuses a Read Var job whose answer would exceed the PDU size
+// with header error 0x8500.
+func (s *session) tooLarge(ref uint16, param []byte) ([]byte, error) {
+	s.observeJob(OutcomeTooLarge, param, false, 0)
+	return wire.EncodeAckData(ref, errClassSupplies, errCodeFrames, param[:1], nil)
 }
