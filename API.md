@@ -804,12 +804,12 @@ func (s *Server) Close() error                                                //
 
 type Config struct {
     MaxPDUSize       int           // 240..4096, default 480: the largest PDU Setup Communication grants
-    MaxConnections   int           // default 32; more are closed on accept
+    MaxConnections   int           // default 32 admitted clients; one more is refused after Admit (COTP reason 1); connections in their handshake: as many (at least 4), half per IP address, more closed on accept
     HandshakeTimeout time.Duration // COTP connect, default 5s
     IdleTimeout      time.Duration // close a connection with no request, or that takes no answer, for this long; 0 = none
     Logger           *slog.Logger  // nil = silent
     Admit            func(ctx context.Context, p Peer) error                   // nil = any TSAP; asked once per connection after the COTP CR, before the CC; non-nil refuses with a COTP DR (reason 3 for ErrAddressUnknown, else 0); ctx: HandshakeTimeout, ended by Close; panic or allow after ctx = refused, no DR
-    CheckRead        func(it Item) byte                                        // nil = none; asked per read item / DBREAD range on a registered area, under the read lock; not RetCodeSuccess = that code instead of the data; panic or allow after Close = 0x01
+    CheckRead        func(it Item) byte                                        // nil = none; asked per read item / DBREAD range on a registered area, no lock held; may call Read/Write; the allowed items' bytes are read after all are asked, as one step; not RetCodeSuccess = that code instead of the data; panic or allow after Close = 0x01
     OnWrite          func(ctx context.Context, it Item, data []byte) byte     // nil = none; asked per write item the server would apply, no lock held; RetCodeSuccess applies data (which it may change), another code is the item's answer; ctx ends at Close; may call Read/Write; stop the server with go Close(); panic or allow after ctx = 0x01, nothing applied
     OnConnection     func(ConnectionEvent)                                     // nil = none; refused, opened, closed with the reason; synchronous, recovered
     OnRequest        func(RequestEvent)                                        // nil = none; per PDU refused or negotiated and per item refused or decided; synchronous, recovered

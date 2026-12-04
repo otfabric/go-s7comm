@@ -93,10 +93,10 @@ func requireClosed(t *testing.T, srv *Server, serveResult <-chan error) {
 		t.Error("Serve has not returned after Close")
 	}
 	srv.mu.Lock()
-	conns := len(srv.conns)
+	conns, pending, sources := len(srv.conns), srv.pending, len(srv.pendingBy)
 	srv.mu.Unlock()
-	if conns != 0 || len(srv.slots) != 0 {
-		t.Errorf("after Close: %d connections registered, %d slots held", conns, len(srv.slots))
+	if conns != 0 || len(srv.sessions) != 0 || pending != 0 || sources != 0 {
+		t.Errorf("after Close: %d connections registered, %d sessions held, %d in their handshake from %d sources", conns, len(srv.sessions), pending, sources)
 	}
 }
 
