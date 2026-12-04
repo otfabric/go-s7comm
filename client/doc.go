@@ -13,7 +13,9 @@
 // The client is “connected” after Connect() returns nil. Then the client holds
 // an active TCP + COTP + S7 setup session. ReadArea, WriteArea, Identify, and
 // other operations require the client to be connected; otherwise they return
-// ErrNotConnected. A second Connect() replaces the session only after the new handshake succeeds. Use Close() to disconnect.
+// ErrNotConnected. A second Connect() replaces the session only after the new
+// handshake succeeds; operations issued while it runs use the previously
+// established session. Use Close() to disconnect.
 //
 // # Read outcomes and “success”
 //
@@ -104,22 +106,41 @@
 //
 // # Concurrency
 //
-// Concurrent use is safe, but all protocol operations are serialized per client instance.
-// Only one request or connection transition is in flight at a time; long operations
-// (e.g. UploadBlock) block other reads and writes on that client. A call that
-// waits for its turn returns its context's error when that context ends. Typical use:
-// Connect once, perform operations, then Close. Calling methods after Close
-// returns ErrNotConnected. Close is safe to call more than once and from
-// multiple goroutines; it ends the call in flight, and a call waiting for its
-// turn, with ErrClosed, and does not wait for them. A Dialer runs while its
-// Connect holds the client's turn: it may call ConnectionInfo, PDUSize and
-// Close, and must not call an operation or Connect of the same client. A
-// Logger runs on the goroutine of the call that logs, with the turn given
-// back: it may call any method of the client.
+// Concurrent use is safe, but the protocol operations of a client are
+// serialized: one request is in flight at a time, and long operations (e.g.
+// UploadBlock) block other reads and writes on that client. A call that
+// waits for its turn returns its context's error when that context ends.
+// Typical use: Connect once, perform operations, then Close. Calling methods
+// after Close returns ErrNotConnected.
+//
+// Connect does not hold the turn while it dials, completes the COTP
+// handshake and sets up the session, for every candidate of auto rack/slot:
+// operations go on over the previously established session meanwhile, and
+// one called when no session is in place returns ErrNotConnected at once.
+// Connect takes the turn only to install the new session, once the
+// operation in flight has ended. Connects run one at a time; one that waits
+// for another returns ErrConnectInProgress after the bound of WithTimeout.
+//
+// Close is safe to call more than once and from multiple goroutines; it
+// ends the call in flight, a call waiting for its turn and a Connect in
+// progress with ErrClosed, and does not wait for them. It waits at most the
+// bound of WithTimeout for the Close of a connection a Dialer returned.
+//
+// A Dialer runs on a goroutine of the client, without the turn. It may call
+// any method of its client: an operation runs on the session in place,
+// Close ends the Connect that runs the Dialer, and Connect returns
+// ErrInDialer (with the Dialer's context) or ErrConnectInProgress. A Dialer
+// that does not return keeps the client's connect slot, so the client never
+// runs two Dialers at once; the Connect that called it returns when its
+// context ends or Close is called. A Logger runs on the goroutine of the
+// call that logs, with the turn given back: it may call any method of the
+// client.
 //
 // # Time bounds
 //
-// WithTimeout bounds Connect. WithRequestTimeout (default 0: none) bounds
+// WithTimeout bounds each step of Connect: the dial, the COTP handshake and
+// the setup of each candidate, and the wait to install the session.
+// WithRequestTimeout (default 0: none) bounds
 // each request after Connect, and the context of a call bounds the call; the
 // earlier deadline wins. Without either, a call to a peer that stops
 // answering without closing the connection waits until the connection fails
@@ -131,6 +152,12 @@
 // Connect(ctx) again. The client does not auto-reconnect. A transport failure,
 // and a call whose context ends after its request was sent, end the session
 // (see Connect): calls then return ErrNotConnected until Connect succeeds.
+// A Connect that replaces a session in place lets the calls issued while it
+// runs use that previously established session, which reaches the peer of
+// the old connection. The new connection need not reach the same device:
+// the host may resolve to another address, a Dialer may route it another
+// way, and auto rack/slot may find another rack and slot. ConnectionInfo
+// describes the session in place.
 //
 // # Negotiated PDU size
 //

@@ -32,6 +32,8 @@ Current release: **v0.7.5** (see [RELEASE.md](RELEASE.md)).
 | A call given up after its request was sent (context ended, request timeout, transport failed) | The context or transport error; the session ends and later calls return `client.ErrNotConnected` |
 | A call in flight when `Close` is called (also one waiting for its turn, and `Connect`) | Wraps `client.ErrClosed` (on reads: `ReadStatusTransportErr`); later calls return `client.ErrNotConnected` |
 | A call whose context ends while it waits for its turn behind another call | The context error (on reads: `ReadStatusTimeout` for a deadline); nothing is sent and the session stays open |
+| An operation called while no session is in place, also during a first `Connect` | `client.ErrNotConnected` at once; it does not wait for the `Connect` |
+| A `Connect` that waits for another `Connect` of the client beyond the bound of `WithTimeout` | `client.ErrConnectInProgress`; the session in place is unchanged |
 | PLC header / item reject | `*wire.S7Error` (on reads: `ReadStatusRejected` + `ReturnCode`) |
 
 Prefer:
@@ -124,6 +126,8 @@ func (r *ReadResult) Err() error    // nil | ErrNilReadResult | *ReadOutcomeErro
 |--------|------|--------|
 | `ErrNotConnected` | sentinel | No active session: before `Connect`, after `Close`, and after a call that ended the session (see [Context, reconnect, and concurrency](#context-reconnect-and-concurrency)) |
 | `ErrClosed` | sentinel | The call was in flight when `Close` was called (running, waiting for its turn, or `Connect`); a call made after `Close` returns `ErrNotConnected` instead. A call that was waiting for the peer also matches go-cotp's `cotp.ErrClosed` |
+| `ErrConnectInProgress` | sentinel | `Connect` waited for another `Connect` of the client (possibly one whose `Dialer` has not returned) for the bound of `WithTimeout` (5 s when 0) and gave up; nothing was dialled and the session in place is unchanged |
+| `ErrInDialer` | sentinel | `Connect` was called from the `Dialer` of the client's `Connect` in progress, with the Dialer's context; best-effort (with another context: `ErrConnectInProgress`) |
 | `ErrRequestExceedsPDU` | sentinel | Request size > negotiated PDU |
 | `ErrProtocolFailure` | sentinel | Advanced/diagnostic; often wrapped on handshake/`sendReceive`/bit decode failures |
 | `ErrNilReadResult` | sentinel | `(*ReadResult)(nil).Err()` |
@@ -272,8 +276,9 @@ For CLIs (e.g. s7commctl) that must map library outcomes to exit codes:
 
 ## Context, reconnect, and concurrency
 
-- **Cancel without deadline** is effective on TCP dial (with a custom `Dialer`,
-  only if it honors `ctx`) and go-cotp `WriteTSDU` /
+- **Cancel without deadline** ends a `Connect` in its dial (a custom `Dialer`
+  stops only if it honors `ctx`; one that does not runs on, and keeps the
+  client's connect slot until it returns) and go-cotp `WriteTSDU` /
   `ReadTSDU` (go-cotp arms a watcher that forces a past deadline on `ctx.Done`).
 - **A call that is given up after its request was sent ends the session.** When
   the context of a call ends (cancel or deadline) once the request has been
@@ -323,7 +328,17 @@ For CLIs (e.g. s7commctl) that must map library outcomes to exit codes:
   upload; the request is not repeated, because the CPU answers each request
   with the next segment.
 - A second `Connect()` replaces the session only after the new handshake succeeds;
-  a failed reconnect does not drop a healthy session.
+  a failed reconnect does not drop a healthy session. Its dial, handshake and
+  setup (every candidate of auto rack/slot) do not hold the client's turn:
+  operations issued meanwhile run on the previously established session, or
+  return `ErrNotConnected` at once when there is none. `Connect` takes the
+  turn only to install the new session, once the operation in flight has
+  ended; when that operation does not end within `WithTimeout`, `Connect`
+  fails and the session in place is kept. The new connection need not reach
+  the same device as the old one.
+- `Connect`s of one client run one at a time. One that waits for another
+  returns its context's error, `ErrClosed`, or `ErrConnectInProgress` after
+  the bound of `WithTimeout` (5 s when it is 0), whichever comes first.
 - The client does not auto-reconnect; after `Close`, a call that ended the
   session or a transport failure, call `Connect` again.
 - Concurrent use is safe, but protocol ops are serialized per client (`reqLock`);
@@ -339,15 +354,22 @@ For CLIs (e.g. s7commctl) that must map library outcomes to exit codes:
   returns at once too, and sends nothing more. A `Connect` that `Close`
   ended leaves no session, also when it was to replace one. Calls made after
   `Close` return `ErrNotConnected` until `Connect` succeeds again.
-- A `Dialer` runs on the goroutine of its `Connect`, while that `Connect`
-  holds the client's turn. It may call `ConnectionInfo`, `PDUSize` and
-  `Close`; `Close` ends that `Connect` as any call in flight. An operation or
-  `Connect` of the same client called from it waits for that `Connect`, so
-  it returns only when its own context ends, with that context's error, or
-  `Close` is called, with `ErrClosed`. A `Close` ends every call waiting for
-  its turn at once, also behind a `Dialer` that does not return.
+- A `Dialer` runs on a goroutine of the client, without the client's turn.
+  It may call any method of its client. An operation runs on the session in
+  place, or returns `ErrNotConnected` at once when there is none. `Close`
+  ends the `Connect` that runs the `Dialer` (`ErrClosed`). `Connect` returns
+  `ErrInDialer` at once when called with the Dialer's context, or one derived
+  from it; with another context the call is not recognised and returns
+  `ErrConnectInProgress` after the bound of `WithTimeout`.
+- A `Dialer`, or the connection it returned during the setup, that panics or
+  calls `runtime.Goexit` fails its `Connect` with an error (`application
+  code panicked: …`, `application code ended its goroutine …`); the session
+  in place is kept and the next `Connect` dials again.
+- With a custom `Dialer`, `Close` and the end of a session wait at most the
+  bound of `WithTimeout` for the connection's `Close`; `Close` then returns
+  an error that matches `context.DeadlineExceeded`.
 - A `Logger` runs on the goroutine of the call that logs, after that call
   has given the client's turn back: it may call any method of the client.
-- A callback that does not return normally is not recovered by the client:
+  A `Logger` that does not return normally is not recovered by the client:
   the unwinding reaches the caller of the call, which gives the client's
   turn back; the session in place is kept.

@@ -136,15 +136,26 @@ func WithLogger(l Logger) Option {
 // network "tcp". Like net.Dialer, it returns a non-nil connection exactly when
 // the error is nil.
 //
-// The Dialer of WithDialer runs on the goroutine of Connect, while Connect
-// holds the client's turn. It may call ConnectionInfo, PDUSize and Close of
-// that client; Close ends the Connect that runs the Dialer, which then
-// returns an error that matches ErrClosed. It must not call an operation or
-// Connect of that client: such a call waits for the Connect that runs the
-// Dialer, so it returns only when its own context ends, with that context's
-// error, or Close is called, with ErrClosed. A Dialer that does not return normally is not recovered by the
-// client: the unwinding reaches the caller of Connect, the session in place
-// (if any) is kept, and the client's turn is given back.
+// The Dialer of WithDialer runs on a goroutine of the client, not on the
+// goroutine of Connect, and without the client's turn: while it runs, the
+// operations of the client use the session in place. It may call any method
+// of that client:
+//   - an operation runs on the session in place, or returns ErrNotConnected
+//     at once when there is none;
+//   - Close ends the Connect that runs the Dialer, which then returns an
+//     error that matches ErrClosed;
+//   - Connect returns ErrInDialer when it is called with the Dialer's
+//     context, or one derived from it, and otherwise ErrConnectInProgress
+//     after the bound of WithTimeout (5 s when WithTimeout is 0).
+//
+// Connect returns when its context ends or Close is called, also while the
+// Dialer has not returned. The Dialer keeps the client's connect slot until
+// it returns, so the client never runs two Dialers at once; a connection it
+// returns after its Connect returned is closed, never installed. A Dialer,
+// or the connection it returned during the setup, that panics or calls
+// runtime.Goexit fails its Connect with an error; the session in place, if
+// any, is kept. Close waits at most the bound of WithTimeout for the Close
+// of a connection the Dialer returned.
 type Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // WithDialer sets the function that opens the TCP connection of Connect, for

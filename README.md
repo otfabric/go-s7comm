@@ -48,8 +48,8 @@ The library provides:
 
 Full guide (statuses, sentinels, wire `S7Error`, CLI exit-code contract): **[ERRORS.md](ERRORS.md)**. API signatures: **[API.md](API.md)**.
 
-**Context:** cancel without a deadline **is** effective on TCP dial (with a
-custom `WithDialer`, only if it honours the context) and go-cotp
+**Context:** cancel without a deadline **is** effective on TCP dial (`Connect`
+returns; a custom `WithDialer` stops only if it honours the context) and go-cotp
 TSDU I/O (via go-cotp’s deadline watcher), and while a call waits for its turn
 behind another call on the client. A call whose context ends after its
 request was sent **ends the session**: later calls return `ErrNotConnected`
@@ -63,7 +63,8 @@ the call: `Close` ends the call in flight with `ErrClosed`. `UploadBlock` cleanu
 
 A second `Connect()` on an already-connected client only replaces the session
 after the new handshake succeeds, so a failed reconnect does not drop a healthy
-session. Logging is silent by default; see [OBSERVABILITY.md](OBSERVABILITY.md).
+session. The dial, the handshake and the setup run without the client's turn:
+operations issued meanwhile use the previously established session. Logging is silent by default; see [OBSERVABILITY.md](OBSERVABILITY.md).
 
 ## Install
 

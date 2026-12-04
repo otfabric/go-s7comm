@@ -39,7 +39,7 @@ The module is pure Go; go-cotp and go-tpkt are its only dependencies, apart from
 |---|---|---|---|---|
 | Session setup (TCP, COTP TP0, S7 setup) | `Connect`, `Close`, `WithRackSlot`, `WithTSAP` | ✅ | yes | yes (rack/slot options) |
 | Custom dialer (allowlist, proxy, in-memory transport) | `WithDialer`, `WithDiscoverDialer`, `RackSlotProbeRequest.Dialer`, `CompareReadRequest.Dialer` | ✓ `Connect`, `Discover`, `ProbeRackSlots`, `CompareRead` | yes; e2e faults the connect exchange and each scan helper through it | no |
-| Reconnect | repeated `Connect`, new client | ✅ | failed attempt only | new client after `Close` (`reconnect-state`) |
+| Reconnect | repeated `Connect` (operations use the session in place while it runs), new client | ✅ | failed attempt; held dial and setup (`client/connect_turn_test.go`) | new client after `Close` (`reconnect-state`) |
 | Byte read, DB | `ReadDB`, `ReadArea` | ✅ | yes | yes |
 | Byte read, markers, inputs, outputs | `ReadMerkers`, `ReadInputs`, `ReadOutputs`, `ReadArea` | ✅ | yes | yes |
 | Byte write, DB, markers | `WriteDB`, `WriteArea` | ✅ | yes | yes |

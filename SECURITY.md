@@ -71,7 +71,7 @@ An application that must keep a durable record before a client's write changes m
 
 ### Timeouts
 
-- `WithTimeout` bounds `Connect` (dial and handshake) only. Reads, writes and uploads are bounded by the context you pass and, when set, by `WithRequestTimeout`, which bounds each request; use `context.WithTimeout`, `WithDeadline` or `WithRequestTimeout`, or an unresponsive peer can block a call until the connection fails or `Close` ends it. The scan helpers bound every step by their own timeout, including the read of `CompareRead` and each probe of `ProbeReadableRanges` (`RangeProbeRequest.Timeout`, default 5 s)
+- `WithTimeout` bounds each step of `Connect` (dial, handshake, setup, and the wait to install the session), and the wait of `Close` for the `Close` of a connection a custom `Dialer` returned. A slow endpoint of a new connection does not delay the operations of the client: they run on the session in place meanwhile. Reads, writes and uploads are bounded by the context you pass and, when set, by `WithRequestTimeout`, which bounds each request; use `context.WithTimeout`, `WithDeadline` or `WithRequestTimeout`, or an unresponsive peer can block a call until the connection fails or `Close` ends it. The scan helpers bound every step by their own timeout, including the read of `CompareRead` and each probe of `ProbeReadableRanges` (`RangeProbeRequest.Timeout`, default 5 s)
 
 ### Input Handling
 
