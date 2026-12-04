@@ -29,6 +29,14 @@ const (
 	// minPending is the least number of connections in their handshake
 	// (pendingCapacity).
 
+	// sourceShareDivisor makes the default share of one source an eighth
+	// of the places for connections in their handshake: it takes at least
+	// eight sources to fill them.
+
+	// ipv6SourceBits is the prefix length that groups IPv6 sources:
+	// unicast interface identifiers are 64 bits long (RFC 4291 section
+	// 2.5.1), so a host, and every address it can take, lies in one /64.
+
 )
 ```
 
@@ -66,7 +74,8 @@ var (
 	ErrNotAdmitted = errors.New("s7 server: connection not admitted")
 	// ErrConnectionLimit is the reason of a connection refused at a bound
 	// of Config.MaxConnections: closed on accept when the connections in
-	// their handshake are at their bound, in all or from its IP address, or
+	// their handshake are at their bound, in all or from its source (an
+	// IPv4 address or an IPv6 /64), or
 	// refused after Admit allowed it when MaxConnections admitted clients
 	// are being served.
 	ErrConnectionLimit = errors.New("s7 server: connection limit reached")
@@ -152,13 +161,30 @@ type Config struct {
 	// and reported with ErrConnectionLimit. Zero means DefaultMaxConns.
 	//
 	// Connections in their COTP handshake, not yet admitted, are counted
-	// apart: as many as MaxConnections at once (at least 4), half of them
-	// at most from one IP address. A connection past either bound is closed
-	// on accept and reported with ErrConnectionLimit. HandshakeTimeout
-	// bounds how long one stays in its handshake.
+	// apart: as many as MaxConnections at once (at least 4), at most
+	// MaxHandshakesPerSource of them from one source: an IPv4 address, or
+	// an IPv6 /64, which holds every address one host can take. A
+	// connection past either bound is closed on accept and reported with
+	// ErrConnectionLimit. HandshakeTimeout bounds how long one holds its
+	// place.
 	MaxConnections int
+	// MaxHandshakesPerSource is the number of connections in their COTP
+	// handshake one source (an IPv4 address or an IPv6 /64) may have at
+	// once, lingering ones (HandshakeTimeout) included. Zero means an
+	// eighth of the places for connections in their handshake, at least
+	// 1: 4 with the default MaxConnections, so it takes 8 sources to fill
+	// them. A value above the places is the places. Raise it for a client
+	// that opens many connections at once, at the cost of fewer sources
+	// filling the places. Since v0.21.0.
+	MaxHandshakesPerSource int
 	// HandshakeTimeout bounds the COTP connect of a new client, Admit
-	// included. Zero means DefaultHandshake.
+	// included: at the deadline a connection still in its handshake is
+	// closed and its place given back, even while Admit is still running
+	// on it; what Admit returns then refuses. Its goroutine lingers until
+	// Admit returns and keeps its source's share. As many goroutines may
+	// linger as connections may be in their handshake; while all of them
+	// linger, a further connection at its deadline keeps its place until
+	// its goroutine returns. Zero means DefaultHandshake.
 	HandshakeTimeout time.Duration
 	// IdleTimeout closes a connection that sends no request for this long,
 	// or that does not take a response within this long. Zero means no limit.
@@ -172,8 +198,9 @@ type Config struct {
 	// 0 (not specified) otherwise. Nothing in Peer is authenticated: the
 	// TSAPs are what the client claims. It runs on the connection's
 	// goroutine, which holds a place among the connections in their
-	// handshake (not one of MaxConnections) while it runs, with a context
-	// that HandshakeTimeout bounds and Close ends. A decision that
+	// handshake (not one of MaxConnections) while it runs, for at most
+	// HandshakeTimeout, with a context that HandshakeTimeout bounds and
+	// Close ends. A decision that
 	// panics, or that admits after that context ended, refuses: the
 	// connection is closed without a disconnect request. Unset, any TSAP is
 	// admitted. Admit grants the connection, until it closes: it is not asked
@@ -425,7 +452,9 @@ type Server struct {
 
 	// pending counts the connections in their handshake, in all and by
 	// source (sourceOf), under mu: at most pendingCap, and pendingPerSource
-	// from one source.
+	// from one source. pendingBy also counts lingering connections, whose
+	// handshake ended at its deadline while their goroutine still runs;
+	// lingering counts those, at most pendingCap.
 
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 

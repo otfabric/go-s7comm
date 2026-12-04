@@ -109,9 +109,9 @@ const (
 	otherAddr  = "198.51.100.7"
 )
 
-// C5. Connections from one address that send nothing take at most half of
-// the places for connections in their handshake (16 of 32 by default); the
-// rest are closed on accept. A client from another address is then
+// C5. Connections from one address that send nothing take at most an
+// eighth of the places for connections in their handshake (4 of 32 by
+// default); the rest are closed on accept. A client from another address is then
 // admitted, and Admit is asked about it only.
 func TestHandshakePlacesPerAddress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -122,8 +122,8 @@ func TestHandshakePlacesPerAddress(t *testing.T) {
 			ln.dialFrom(t, deniedAddr)
 		}
 		synctest.Wait()
-		if _, onAccept, _ := f.counts(); onAccept != silent-DefaultMaxConns/2 {
-			t.Errorf("%d of %d connections closed on accept, want %d: one address takes half of the handshake places", onAccept, silent, silent-DefaultMaxConns/2)
+		if _, onAccept, _ := f.counts(); onAccept != silent-defaultShare {
+			t.Errorf("%d of %d connections closed on accept, want %d: one address takes an eighth of the handshake places", onAccept, silent, silent-defaultShare)
 		}
 
 		if _, err := connectFrom(t, ln, otherAddr); err != nil {
@@ -263,8 +263,8 @@ func TestCloseReleasesHandshakesAndSessions(t *testing.T) {
 	})
 }
 
-// sourceOf counts a TCP peer by its IP address and any other address by
-// its host, or as a whole when it has none.
+// sourceOf counts an IPv4 peer by its address, an IPv6 peer by its /64
+// and any other address by its host, or as a whole when it has none.
 func TestSourceOf(t *testing.T) {
 	for _, tc := range []struct {
 		addr net.Addr
@@ -272,8 +272,13 @@ func TestSourceOf(t *testing.T) {
 	}{
 		{nil, ""},
 		{&net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 102}, "192.0.2.1"},
-		{&net.TCPAddr{IP: net.ParseIP("2001:db8::1"), Port: 102}, "2001:db8::1"},
+		{&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.1"), Port: 102}, "192.0.2.1"},
+		{&net.TCPAddr{IP: net.ParseIP("2001:db8::1"), Port: 102}, "2001:db8::/64"},
+		{&net.TCPAddr{IP: net.ParseIP("2001:db8:0:1:aaaa:bbbb:cccc:dddd"), Port: 102}, "2001:db8:0:1::/64"},
+		{&net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 102, Zone: "en0"}, "fe80::/64"},
+		{&net.TCPAddr{Port: 102}, "<nil>"},
 		{&net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 102}, "192.0.2.2"},
+		{&net.UDPAddr{IP: net.ParseIP("2001:db8::2"), Zone: "en0", Port: 102}, "2001:db8::/64"},
 		{pipeAddr{}, "pipe"},
 	} {
 		if got := sourceOf(tc.addr); got != tc.want {

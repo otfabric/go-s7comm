@@ -1,5 +1,47 @@
 # go-s7comm Releases
 
+## v0.21.0
+
+**Date:** 2026-12-04
+**Previous release:** v0.20.0
+
+Minor release: package `server` gives one source an eighth of the places for connections in their handshake by default (new `Config.MaxHandshakesPerSource`), counts IPv6 clients by their /64, and holds a connection's place for at most `HandshakeTimeout`, while `Admit` runs too. One field added to the exported API (gorelease against v0.20.0: compatible); three behaviours change, under "Breaking". This release does not claim policy 1.8 compliance; the pin stays at 1.7.
+
+Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engineering):
+
+- **Closed:** S7-10 (GHSA-cm4v-7qhh-fghh), completed by this release: it takes 8 distinct sources to fill the places for connections in their handshake, an IPv6 host is one source, and an `Admit` that does not return holds a place for at most `HandshakeTimeout`.
+- **Mitigated:** none.
+- **Open:** as after v0.20.0: S7-4 (c), a context for `CheckRead`, S7-2 (`Close` still waits for a connection whose hook does not return, an `Admit` included), S7-3, S7-6, S7-7, S7-8, S7-9; an admitted connection still keeps its place for as long as it is open when `IdleTimeout` is off (its default).
+
+### Breaking
+
+- **One source has an eighth of the places for connections in their handshake.** v0.20.0 gave one source half of them, so two sources filled them. `Config.MaxHandshakesPerSource` now sets the share; zero, the default, is an eighth of the places and at least 1: 4 of the 32 places with the default `MaxConnections`, so it takes 8 distinct sources to fill them. A connection past the share is closed on accept and reported with `ErrConnectionLimit`, as before. Set `MaxHandshakesPerSource` for a client that opens more connections at once, for example a test harness that connects 8 clients from loopback at once (`MaxHandshakesPerSource: 8`); there is no option for half of the places other than setting it to that number.
+- **IPv6 clients share the share of their /64.** v0.20.0 counted each IPv6 address as a source of its own, so one host, which can take any address of its /64, could hold every place. Now an IPv6 address counts under its /64 (RFC 4291 section 2.5.1: interface identifiers are 64 bits long), an IPv4 address (IPv4-mapped IPv6 included) on its own. Link-local clients of one link share fe80::/64.
+- **A connection holds its place for at most `HandshakeTimeout`, `Admit` included.** At the deadline the server closes a connection still in its handshake and gives its place back, even while `Admit` still runs on it; v0.20.0 kept the place until `Admit` returned. What `Admit` returns then refuses, as before (`ErrDecisionFailed`), and is reported when it returns. The goroutine lingers until `Admit` returns and keeps its source's share. As many goroutines may linger as there are places for connections in their handshake: while all linger, a further connection at its deadline keeps its place until its goroutine returns, so goroutines stay bounded. `Close` still waits for every connection goroutine, a lingering one included.
+
+Who notices: a host or test whose clients connect more than 4 at a time from one address or one IPv6 /64 (`TestConcurrentClientsAndReconnect` now sets `MaxHandshakesPerSource: 8`); a host whose `Admit` takes longer than `HandshakeTimeout` (5 s by default): it raises `HandshakeTimeout` or returns sooner. s7commctl does not use package `server`; the go-s7comm adapter of snap7-interop listens on 0.0.0.0 (IPv4), sets no `Admit` and is driven by one client at a time per fixture.
+
+### Added
+
+- `server.Config.MaxHandshakesPerSource`: the connections in their handshake one source may have at once, lingering ones included. Zero is an eighth of the places, at least 1; a value above the places is the places; a negative value fails `New`.
+
+### Documentation
+
+- The comments of `Config.MaxConnections`, `Config.MaxHandshakesPerSource`, `Config.HandshakeTimeout`, `Config.Admit` and `ErrConnectionLimit` (docs/api regenerated); API.md, ARCHITECTURE.md, ERRORS.md, SECURITY.md, LIMITATIONS.md (what a source is, and that it takes 8 sources to fill the places); TESTING.md row L12.
+
+### Tests
+
+- `server/admission_prefix_test.go` (`testing/synctest`, in-memory connections with given remote addresses; time is the bubble's clock), each failing on v0.20.0:
+  - C5: `TestOneSourceTakesAtMostItsShare`: of 32 connections from one address that send nothing, 4 are in their handshake and 28 are closed on accept (also fails at the first revision of this branch, which kept half).
+  - C5: `TestEightSourcesFillThePlaces`: 8 sources that each try 5 connections hold 4 each and fill the 32 places together; a ninth source is refused while they hold them (fails at the first revision of this branch too).
+  - C5: `TestHandshakePlacesPerIPv6Prefix`: 5 addresses of one /64 that send nothing take its 4 places, the next is closed on accept, and a client from another /64 is admitted.
+  - C5, C11: `TestABlockedAdmitGivesBackItsPlaceAtTheDeadline`: with every place held by an `Admit` that ignores its context, `HandshakeTimeout` closes the connections and frees the places, a client is admitted meanwhile, and the four late allows are reported as refused.
+  - C5: `TestLingeringIsBoundedAndKeepsTheSourceShare`: a lingering connection keeps its /64's share; with as many lingering as places, a connection at its deadline keeps its place until `Admit` returns, and a new connection is closed on accept.
+  - C11: `TestAHandshakeCompletedAfterItsDeadlineIsDiscarded`: a connection confirm written after the deadline is discarded and reported as refused with the deadline.
+- `TestMaxHandshakesPerSource`: the default, the minimum of 1, a set share, one above the places, a negative one. `TestHandshakePlacesPerAddress` now expects 4 places for one address. `TestSourceOf`: IPv4-mapped, global and link-local IPv6 addresses, with and without a zone.
+
+---
+
 ## v0.20.0
 
 **Date:** 2026-12-04

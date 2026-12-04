@@ -25,7 +25,8 @@ var (
 	ErrNotAdmitted = errors.New("s7 server: connection not admitted")
 	// ErrConnectionLimit is the reason of a connection refused at a bound
 	// of Config.MaxConnections: closed on accept when the connections in
-	// their handshake are at their bound, in all or from its IP address, or
+	// their handshake are at their bound, in all or from its source (an
+	// IPv4 address or an IPv6 /64), or
 	// refused after Admit allowed it when MaxConnections admitted clients
 	// are being served.
 	ErrConnectionLimit = errors.New("s7 server: connection limit reached")

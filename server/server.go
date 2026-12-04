@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,14 @@ const (
 	// minPending is the least number of connections in their handshake
 	// (pendingCapacity).
 	minPending = 4
+	// sourceShareDivisor makes the default share of one source an eighth
+	// of the places for connections in their handshake: it takes at least
+	// eight sources to fill them.
+	sourceShareDivisor = 8
+	// ipv6SourceBits is the prefix length that groups IPv6 sources:
+	// unicast interface identifiers are 64 bits long (RFC 4291 section
+	// 2.5.1), so a host, and every address it can take, lies in one /64.
+	ipv6SourceBits = 64
 )
 
 // ErrServerClosed is returned by Serve and ListenAndServe after Close.
@@ -44,13 +53,30 @@ type Config struct {
 	// and reported with ErrConnectionLimit. Zero means DefaultMaxConns.
 	//
 	// Connections in their COTP handshake, not yet admitted, are counted
-	// apart: as many as MaxConnections at once (at least 4), half of them
-	// at most from one IP address. A connection past either bound is closed
-	// on accept and reported with ErrConnectionLimit. HandshakeTimeout
-	// bounds how long one stays in its handshake.
+	// apart: as many as MaxConnections at once (at least 4), at most
+	// MaxHandshakesPerSource of them from one source: an IPv4 address, or
+	// an IPv6 /64, which holds every address one host can take. A
+	// connection past either bound is closed on accept and reported with
+	// ErrConnectionLimit. HandshakeTimeout bounds how long one holds its
+	// place.
 	MaxConnections int
+	// MaxHandshakesPerSource is the number of connections in their COTP
+	// handshake one source (an IPv4 address or an IPv6 /64) may have at
+	// once, lingering ones (HandshakeTimeout) included. Zero means an
+	// eighth of the places for connections in their handshake, at least
+	// 1: 4 with the default MaxConnections, so it takes 8 sources to fill
+	// them. A value above the places is the places. Raise it for a client
+	// that opens many connections at once, at the cost of fewer sources
+	// filling the places. Since v0.21.0.
+	MaxHandshakesPerSource int
 	// HandshakeTimeout bounds the COTP connect of a new client, Admit
-	// included. Zero means DefaultHandshake.
+	// included: at the deadline a connection still in its handshake is
+	// closed and its place given back, even while Admit is still running
+	// on it; what Admit returns then refuses. Its goroutine lingers until
+	// Admit returns and keeps its source's share. As many goroutines may
+	// linger as connections may be in their handshake; while all of them
+	// linger, a further connection at its deadline keeps its place until
+	// its goroutine returns. Zero means DefaultHandshake.
 	HandshakeTimeout time.Duration
 	// IdleTimeout closes a connection that sends no request for this long,
 	// or that does not take a response within this long. Zero means no limit.
@@ -64,8 +90,9 @@ type Config struct {
 	// 0 (not specified) otherwise. Nothing in Peer is authenticated: the
 	// TSAPs are what the client claims. It runs on the connection's
 	// goroutine, which holds a place among the connections in their
-	// handshake (not one of MaxConnections) while it runs, with a context
-	// that HandshakeTimeout bounds and Close ends. A decision that
+	// handshake (not one of MaxConnections) while it runs, for at most
+	// HandshakeTimeout, with a context that HandshakeTimeout bounds and
+	// Close ends. A decision that
 	// panics, or that admits after that context ended, refuses: the
 	// connection is closed without a disconnect request. Unset, any TSAP is
 	// admitted. Admit grants the connection, until it closes: it is not asked
@@ -162,6 +189,9 @@ func (c Config) withDefaults() (Config, error) {
 	if c.HandshakeTimeout == 0 {
 		c.HandshakeTimeout = DefaultHandshake
 	}
+	if c.MaxHandshakesPerSource < 0 {
+		return c, fmt.Errorf("s7 server: MaxHandshakesPerSource %d is negative", c.MaxHandshakesPerSource)
+	}
 	if c.HandshakeTimeout < 0 || c.IdleTimeout < 0 {
 		return c, errors.New("s7 server: negative timeout")
 	}
@@ -189,11 +219,14 @@ type Server struct {
 	sessions chan struct{}
 	// pending counts the connections in their handshake, in all and by
 	// source (sourceOf), under mu: at most pendingCap, and pendingPerSource
-	// from one source.
+	// from one source. pendingBy also counts lingering connections, whose
+	// handshake ended at its deadline while their goroutine still runs;
+	// lingering counts those, at most pendingCap.
 	pending          int
 	pendingBy        map[string]int
 	pendingCap       int
 	pendingPerSource int
+	lingering        int
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 	hooks    context.Context
 	endHooks context.CancelFunc
@@ -221,8 +254,18 @@ func New(cfg Config) (*Server, error) {
 		sessions:         make(chan struct{}, cfg.MaxConnections),
 		pendingBy:        make(map[string]int),
 		pendingCap:       pendingCap,
-		pendingPerSource: pendingCap / 2,
+		pendingPerSource: sourceShare(cfg.MaxHandshakesPerSource, pendingCap),
 	}, nil
+}
+
+// sourceShare is the number of connections in their handshake one source
+// may have: n when set, else an eighth of the places, at least 1; at most
+// the places.
+func sourceShare(n, places int) int {
+	if n == 0 {
+		n = max(1, places/sourceShareDivisor)
+	}
+	return min(n, places)
 }
 
 // RegisterDB adds data block number (1..65535) holding a copy of data.
@@ -305,7 +348,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		if s.afterAddConn != nil {
 			s.afterAddConn()
 		}
-		c := &connection{peer: peerOf(s.nextConn.Add(1), raw.RemoteAddr(), nil), source: src, pending: true}
+		c := &connection{peer: peerOf(s.nextConn.Add(1), raw.RemoteAddr(), nil), source: src, place: true, share: true}
 		go func() {
 			defer s.wg.Done() // counted by addConn
 			defer s.release(c)
@@ -395,16 +438,57 @@ func (s *Server) addConn(c net.Conn, src string) int {
 
 // endPending removes a connection from those in their handshake.
 func (s *Server) endPending(c *connection) {
-	if !c.pending {
-		return
-	}
-	c.pending = false
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pending--
-	if s.pendingBy[c.source]--; s.pendingBy[c.source] == 0 {
-		delete(s.pendingBy, c.source)
+	s.endPendingLocked(c)
+}
+
+func (s *Server) endPendingLocked(c *connection) {
+	s.releasePlaceLocked(c)
+	if c.share {
+		c.share = false
+		if s.pendingBy[c.source]--; s.pendingBy[c.source] == 0 {
+			delete(s.pendingBy, c.source)
+		}
 	}
+}
+
+func (s *Server) releasePlaceLocked(c *connection) {
+	if c.place {
+		c.place = false
+		s.pending--
+	}
+}
+
+// endHandshake ends the handshake of c on its goroutine. False: it had
+// expired already, and the connection was closed.
+func (s *Server) endHandshake(c *connection) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.state != handshaking {
+		return false
+	}
+	c.state = handshaken
+	return true
+}
+
+// expire ends the handshake of c at its deadline or at Close if it has not
+// ended, and reports whether it did. Its place is given back at once,
+// while its goroutine may still run Admit, unless pendingCap goroutines
+// linger already; it keeps its source's share until its goroutine ends.
+func (s *Server) expire(c *connection) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.state != handshaking {
+		return false
+	}
+	c.state = expired
+	if s.lingering < s.pendingCap {
+		s.lingering++
+		c.lingering = true
+		s.releasePlaceLocked(c)
+	}
+	return true
 }
 
 // admitSession moves an allowed connection from those in their handshake to
@@ -421,9 +505,17 @@ func (s *Server) admitSession(c *connection) bool {
 }
 
 // release gives back what a connection holds when its goroutine ends: its
-// place in its handshake, or its session.
+// place in its handshake and its source's share, its lingering, or its
+// session.
 func (s *Server) release(c *connection) {
-	s.endPending(c)
+	s.mu.Lock()
+	c.state = handshaken // a callback ended the goroutine in its handshake
+	s.endPendingLocked(c)
+	if c.lingering {
+		c.lingering = false
+		s.lingering--
+	}
+	s.mu.Unlock()
 	if c.session {
 		c.session = false
 		<-s.sessions
@@ -431,19 +523,31 @@ func (s *Server) release(c *connection) {
 }
 
 // sourceOf is the source a connection is counted under among those in
-// their handshake: the IP address of a TCP peer, the host of any other
-// address.
+// their handshake: of an IP address, IPv4 on its own and IPv6 by its /64;
+// of any other address, its host.
 func sourceOf(a net.Addr) string {
+	var host string
 	switch a := a.(type) {
 	case nil:
 		return ""
 	case *net.TCPAddr:
-		return a.IP.String()
+		host = a.IP.String()
+	default:
+		host = a.String()
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
 	}
-	if host, _, err := net.SplitHostPort(a.String()); err == nil {
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
 		return host
 	}
-	return a.String()
+	ip = ip.Unmap().WithZone("")
+	if ip.Is6() {
+		p, _ := ip.Prefix(ipv6SourceBits) // never above ip.BitLen()
+		return p.String()
+	}
+	return ip.String()
 }
 
 func (s *Server) removeConn(c net.Conn) {
@@ -454,17 +558,29 @@ func (s *Server) removeConn(c net.Conn) {
 }
 
 // connection is what serveConn knows of a connection: the peer, once its
-// connection request was read, and why Admit refused it. source, pending
-// and session belong to the connection's goroutine: what it holds (addConn,
-// admitSession).
+// connection request was read, and why Admit refused it. source and
+// session belong to the connection's goroutine; state, place, share and
+// lingering are guarded by the server's mu: what it holds (addConn,
+// admitSession, expire).
 type connection struct {
-	peer    Peer
-	refusal error
-	opened  bool
-	source  string
-	pending bool
-	session bool
+	peer      Peer
+	refusal   error
+	opened    bool
+	source    string
+	session   bool
+	state     handshakeState
+	place     bool // one of the places of the connections in their handshake
+	share     bool // a share of its source in pendingBy
+	lingering bool // counted in lingering
 }
+
+type handshakeState int
+
+const (
+	handshaking handshakeState = iota
+	handshaken                 // the goroutine ended the handshake
+	expired                    // the deadline or Close ended the handshake
+)
 
 // serveConn runs the COTP handshake and answers jobs until the peer leaves,
 // sends a malformed PDU, or the server closes. A callback that ends the
@@ -490,12 +606,32 @@ func (s *Server) serveConn(raw net.Conn, c *connection) {
 func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 	log := s.cfg.Logger.With("remote", raw.RemoteAddr().String(), "conn", c.peer.Conn)
 	hctx, cancel := context.WithTimeout(s.hooks, s.cfg.HandshakeTimeout)
+	defer cancel()
+	// At the deadline or at Close the handshake ends whatever runs on this
+	// goroutine: the connection is closed and its place given back.
+	watched := make(chan struct{})
+	stopWatch := context.AfterFunc(hctx, func() {
+		defer close(watched)
+		if s.expire(c) {
+			_ = raw.Close()
+		}
+	})
 	conn, err := cotp.Accept(hctx, raw, cotp.ServerConfig{
 		MaxTPDULength: defaultMaxTPDULen,
 		MaxTSDULength: s.cfg.MaxPDUSize,
 		OnConnect:     s.admitter(c),
 	})
-	cancel()
+	ended := s.endHandshake(c)
+	if !stopWatch() {
+		<-watched
+	}
+	if !ended {
+		// The result came after the handshake ended: it is discarded.
+		if err == nil {
+			_ = conn.Close()
+			err = fmt.Errorf("s7 server: handshake ended: %w", hctx.Err())
+		}
+	}
 	if err != nil {
 		if c.refusal != nil {
 			err = c.refusal
