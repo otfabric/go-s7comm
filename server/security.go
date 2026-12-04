@@ -23,8 +23,11 @@ var (
 	// ErrNotAdmitted is the reason of a connection that Config.Admit
 	// refused; the error Admit returned is joined to it.
 	ErrNotAdmitted = errors.New("s7 server: connection not admitted")
-	// ErrConnectionLimit is the reason of a connection closed on accept
-	// because MaxConnections clients were being served.
+	// ErrConnectionLimit is the reason of a connection refused at a bound
+	// of Config.MaxConnections: closed on accept when the connections in
+	// their handshake are at their bound, in all or from its IP address, or
+	// refused after Admit allowed it when MaxConnections admitted clients
+	// are being served.
 	ErrConnectionLimit = errors.New("s7 server: connection limit reached")
 	// ErrMalformedPDU is the reason of a connection dropped for a PDU whose
 	// S7 header cannot be read.
@@ -210,6 +213,7 @@ type RequestEvent struct {
 // peer, refuses a class other than 0 as go-cotp's default policy does
 // (disconnect reason 130, negotiation failed), and then asks Config.Admit,
 // when set: the decision point runs after the check the transport mandates.
+// An allowed connection takes one of MaxConnections only then (accept).
 func (s *Server) admitter(c *connection) func(context.Context, cotp.ConnectIndication) (cotp.AcceptDecision, error) {
 	return func(ctx context.Context, ind cotp.ConnectIndication) (cotp.AcceptDecision, error) {
 		c.peer = peerOf(c.peer.Conn, c.peer.Remote, &ind)
@@ -217,7 +221,7 @@ func (s *Server) admitter(c *connection) func(context.Context, cotp.ConnectIndic
 			return cotp.AcceptDecision{Action: cotp.ConnectReject, RejectReason: cotp.ReasonNegotiationFailed}, nil
 		}
 		if s.cfg.Admit == nil {
-			return cotp.AcceptDecision{Action: cotp.ConnectAccept}, nil
+			return s.accept(c), nil
 		}
 		p := c.peer
 		p.CallingTSAP, p.CalledTSAP = bytes.Clone(p.CallingTSAP), bytes.Clone(p.CalledTSAP)
@@ -234,8 +238,18 @@ func (s *Server) admitter(c *connection) func(context.Context, cotp.ConnectIndic
 			}
 			return cotp.AcceptDecision{Action: cotp.ConnectReject, RejectReason: reason}, nil
 		}
-		return cotp.AcceptDecision{Action: cotp.ConnectAccept}, nil
+		return s.accept(c), nil
 	}
+}
+
+// accept takes one of MaxConnections for an allowed connection, or refuses
+// it with reason 1 (congestion at TSAP) when none is free.
+func (s *Server) accept(c *connection) cotp.AcceptDecision {
+	if !s.admitSession(c) {
+		c.refusal = ErrConnectionLimit
+		return cotp.AcceptDecision{Action: cotp.ConnectReject, RejectReason: cotp.ReasonCongestionAtTSAP}
+	}
+	return cotp.AcceptDecision{Action: cotp.ConnectAccept}
 }
 
 // admit asks Config.Admit. failed is set when it panicked, or allowed after

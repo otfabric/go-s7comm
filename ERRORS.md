@@ -209,7 +209,7 @@ The reasons of a `ConnectionEvent` (`Config.OnConnection`), and the error `Confi
 | `server.ErrAddressUnknown` | returned (or wrapped) by `Admit` | Refuse with COTP disconnect reason 3 (address unknown) instead of 0 (not specified) |
 | `server.ErrNotAdmitted` | `ConnRefused` | `Admit` refused; joined to the error it returned |
 | `server.ErrDecisionFailed` | `ConnRefused` | `Admit` panicked, or admitted after its context ended (handshake timeout, `Close`); closed without a disconnect request |
-| `server.ErrConnectionLimit` | `ConnRefused` | `MaxConnections` clients were being served; closed on accept, before COTP |
+| `server.ErrConnectionLimit` | `ConnRefused` | closed on accept, before COTP, when the connections in their handshake are at their bound (in all, or from its IP address); or refused with COTP disconnect reason 1 (congestion at TSAP) after `Admit` allowed it, when `MaxConnections` admitted clients were being served |
 | `server.ErrMalformedPDU` | `ConnClosed` | A PDU whose S7 header cannot be read |
 | `server.ErrCallbackExited` | `ConnRefused`, `ConnClosed` | A callback ended the connection's goroutine (`runtime.Goexit`); the connection was released |
 | `server.ErrServerClosed` | `ConnClosed` | `Close` ended the connection |

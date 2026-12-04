@@ -394,12 +394,13 @@ func TestFactsOfARealExchange(t *testing.T) {
 	if _, err := c.GetCPUState(ctx); err == nil {
 		t.Error("SZL answered")
 	}
-	// The limit refuses a second client.
+	// The limit refuses a second client once its connection request was
+	// read: the fact names the connection and its TSAPs.
 	if err := connectErr(port); err == nil {
 		t.Error("second Connect succeeded at MaxConnections 1")
 	}
 	ref := f.waitConn(t, server.ConnRefused)
-	if !errors.Is(ref.Err, server.ErrConnectionLimit) || ref.Peer.Conn != 0 || ref.Peer.Remote == nil {
+	if !errors.Is(ref.Err, server.ErrConnectionLimit) || ref.Peer.Conn == 0 || ref.Peer.Remote == nil || len(ref.Peer.CalledTSAP) == 0 {
 		t.Errorf("limit fact = %+v", ref)
 	}
 	_ = c.Close()

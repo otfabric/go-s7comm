@@ -1,5 +1,32 @@
 # go-s7comm Releases
 
+## v0.20.0
+
+**Date:** 2026-12-04
+**Previous release:** v0.19.1
+
+Minor release; it follows v0.19.1. Package `server` counts the connections in their COTP handshake apart from the admitted ones: a connection takes one of `MaxConnections` only once `Admit` allowed it. No change to the exported API (gorelease against v0.19.0: compatible); the behaviour of the connection limit changes, under "Breaking". This release does not claim policy 1.8 compliance; the pin stays at 1.7.
+
+Findings: **closed:** S7-10 (GHSA-cm4v-7qhh-fghh). **Mitigated:** none. **Open:** the findings v0.19.1 lists as open; an admitted connection still keeps its place for as long as it is open when `IdleTimeout` is off (its default).
+
+### Breaking
+
+- **`MaxConnections` counts admitted clients.** A connection takes one of them once `Admit` (when set) allowed it, before the connection confirm. A connection allowed when all are taken is refused with a COTP disconnect request, reason 1 (congestion at TSAP), and reported as `ConnRefused` with `ErrConnectionLimit`, its connection number and TSAPs, on the connection's goroutine; `Admit` is asked about it first. Before, it was closed on accept, before COTP, and `Admit` was not asked.
+- **Connections in their handshake are bounded apart:** as many as `MaxConnections` at once (at least 4), half of them at most from one IP address. A connection past either bound is closed on accept and reported as before (`ErrConnectionLimit`, connection number 0, on the goroutine of `Serve`). `HandshakeTimeout` bounds how long one stays there. At most `MaxConnections` plus this bound of connections are served at once (64 by default).
+
+Who notices: a host that counts on `Admit` not being asked at the limit, or on the limit refusing before COTP. s7commctl does not use package `server`; the go-s7comm adapter of snap7-interop sets no `Admit` and opens fewer connections than the bounds.
+
+### Documentation
+
+- The comments of `Config.MaxConnections`, `Config.HandshakeTimeout`, `Config.Admit`, `Config.OnConnection` and `ErrConnectionLimit` (docs/api regenerated); API.md, ARCHITECTURE.md, ERRORS.md, OBSERVABILITY.md, SECURITY.md; TESTING.md row L12.
+
+### Tests
+
+- `server/admission_test.go` (`testing/synctest`, in-memory connections with given remote addresses, no sleeps; time is the bubble's clock): `TestHandshakePlacesPerAddress` (C5: 40 connections from one address that send nothing take 16 handshake places, the rest are closed on accept, and a client from another address is admitted, `Admit` asked about it only); `TestASessionIsTakenOnlyOnceAdmitted` (C5: connections that send nothing take no admitted place; past `MaxConnections` an allowed client gets reason 1 after `Admit`, with its peer in the fact; the place is free again once the admitted client leaves); `TestHandshakesAtTheirBoundLeaveSessionsServed` (C5: handshakes from many addresses at their bound are closed on accept while an admitted client is answered; `HandshakeTimeout` frees their places); `TestCloseReleasesHandshakesAndSessions` (C11: `Close` with handshakes, an `Admit` waiting for its context and an admitted client returns at once, and every place, session and goroutine is released); `TestSourceOf`, `TestAConnectionAcceptedAfterCloseIsNotServed`. The first three fail on v0.19.0.
+- `TestFactsOfARealExchange`: the limit fact now names the connection and its TSAPs.
+
+---
+
 ## v0.19.1
 
 **Date:** 2026-12-04

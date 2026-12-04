@@ -804,7 +804,7 @@ func (s *Server) Close() error                                                //
 
 type Config struct {
     MaxPDUSize       int           // 240..4096, default 480: the largest PDU Setup Communication grants
-    MaxConnections   int           // default 32; more are closed on accept
+    MaxConnections   int           // default 32 admitted clients; one more is refused after Admit (COTP reason 1); connections in their handshake: as many (at least 4), half per IP address, more closed on accept
     HandshakeTimeout time.Duration // COTP connect, default 5s
     IdleTimeout      time.Duration // close a connection with no request, or that takes no answer, for this long; 0 = none
     Logger           *slog.Logger  // nil = silent

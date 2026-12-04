@@ -24,6 +24,9 @@ const (
 	DefaultMaxConns   = 32
 	DefaultHandshake  = 5 * time.Second
 	defaultMaxTPDULen = 1024
+	// minPending is the least number of connections in their handshake
+	// (pendingCapacity).
+	minPending = 4
 )
 
 // ErrServerClosed is returned by Serve and ListenAndServe after Close.
@@ -34,10 +37,20 @@ type Config struct {
 	// MaxPDUSize is the largest PDU size Setup Communication grants,
 	// MinPDUSize..MaxPDUSize. Zero means DefaultPDUSize.
 	MaxPDUSize int
-	// MaxConnections is the number of clients served at once; further
-	// connections are closed on accept. Zero means DefaultMaxConns.
+	// MaxConnections is the number of admitted clients served at once. A
+	// connection takes one of them once Admit (when set) has allowed it,
+	// before the connection confirm; one allowed when all are taken is
+	// refused with a COTP disconnect request, reason 1 (congestion at TSAP),
+	// and reported with ErrConnectionLimit. Zero means DefaultMaxConns.
+	//
+	// Connections in their COTP handshake, not yet admitted, are counted
+	// apart: as many as MaxConnections at once (at least 4), half of them
+	// at most from one IP address. A connection past either bound is closed
+	// on accept and reported with ErrConnectionLimit. HandshakeTimeout
+	// bounds how long one stays in its handshake.
 	MaxConnections int
-	// HandshakeTimeout bounds the COTP connect of a new client. Zero means DefaultHandshake.
+	// HandshakeTimeout bounds the COTP connect of a new client, Admit
+	// included. Zero means DefaultHandshake.
 	HandshakeTimeout time.Duration
 	// IdleTimeout closes a connection that sends no request for this long,
 	// or that does not take a response within this long. Zero means no limit.
@@ -50,8 +63,9 @@ type Config struct {
 	// reason 3 (address unknown) when the error matches ErrAddressUnknown and
 	// 0 (not specified) otherwise. Nothing in Peer is authenticated: the
 	// TSAPs are what the client claims. It runs on the connection's
-	// goroutine, which holds one of MaxConnections while it runs, with a
-	// context that HandshakeTimeout bounds and Close ends. A decision that
+	// goroutine, which holds a place among the connections in their
+	// handshake (not one of MaxConnections) while it runs, with a context
+	// that HandshakeTimeout bounds and Close ends. A decision that
 	// panics, or that admits after that context ended, refuses: the
 	// connection is closed without a disconnect request. Unset, any TSAP is
 	// admitted. Admit grants the connection, until it closes: it is not asked
@@ -97,14 +111,14 @@ type Config struct {
 	// closed (ConnectionEvent). OnRequest, when set, is told the outcome of
 	// each PDU the server refuses or negotiates and of each item it refuses
 	// or a hook decides (RequestEvent). Both run synchronously on the
-	// connection's goroutine (a refusal at the connection limit: on the
-	// goroutine of Serve, which accepts no connection meanwhile) and must
-	// return at once. They run with no lock held: they may call Read and
-	// Write of the server (a hook that stops it calls go Close(), as
-	// above). The facts of a Write Var job without OnWrite are reported
-	// once the job is applied. A panic in them is recovered and logged;
-	// neither their return nor a change to their argument changes what the
-	// server does.
+	// connection's goroutine (a connection closed on accept at the bound of
+	// the handshakes: on the goroutine of Serve, which accepts no
+	// connection meanwhile) and must return at once. They run with no lock
+	// held: they may call Read and Write of the server (a hook that stops
+	// it calls go Close(), as above). The facts of a Write Var job without
+	// OnWrite are reported once the job is applied. A panic in them is
+	// recovered and logged; neither their return nor a change to their
+	// argument changes what the server does.
 	OnConnection func(ConnectionEvent)
 	OnRequest    func(RequestEvent)
 }
@@ -171,7 +185,15 @@ type Server struct {
 	conns     map[net.Conn]struct{}
 	closed    bool
 	wg        sync.WaitGroup
-	slots     chan struct{}
+	// sessions holds one token per admitted connection (MaxConnections).
+	sessions chan struct{}
+	// pending counts the connections in their handshake, in all and by
+	// source (sourceOf), under mu: at most pendingCap, and pendingPerSource
+	// from one source.
+	pending          int
+	pendingBy        map[string]int
+	pendingCap       int
+	pendingPerSource int
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 	hooks    context.Context
 	endHooks context.CancelFunc
@@ -188,14 +210,18 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	hooks, endHooks := context.WithCancel(context.Background())
+	pendingCap := max(cfg.MaxConnections, minPending)
 	return &Server{
-		hooks:     hooks,
-		endHooks:  endHooks,
-		cfg:       cfg,
-		mem:       newMemory(),
-		listeners: make(map[net.Listener]struct{}),
-		conns:     make(map[net.Conn]struct{}),
-		slots:     make(chan struct{}, cfg.MaxConnections),
+		hooks:            hooks,
+		endHooks:         endHooks,
+		cfg:              cfg,
+		mem:              newMemory(),
+		listeners:        make(map[net.Listener]struct{}),
+		conns:            make(map[net.Conn]struct{}),
+		sessions:         make(chan struct{}, cfg.MaxConnections),
+		pendingBy:        make(map[string]int),
+		pendingCap:       pendingCap,
+		pendingPerSource: pendingCap / 2,
 	}, nil
 }
 
@@ -263,16 +289,14 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			return err
 		}
-		select {
-		case s.slots <- struct{}{}:
-		default:
-			s.cfg.Logger.Warn("s7 connection refused: limit reached", "remote", raw.RemoteAddr().String(), "limit", s.cfg.MaxConnections)
+		src := sourceOf(raw.RemoteAddr())
+		switch s.addConn(raw, src) {
+		case connLimit:
+			s.cfg.Logger.Warn("s7 connection refused: handshake limit reached", "remote", raw.RemoteAddr().String(), "limit", s.pendingCap, "perSource", s.pendingPerSource)
 			_ = raw.Close()
 			s.observeConn(ConnectionEvent{State: ConnRefused, Peer: peerOf(0, raw.RemoteAddr(), nil), Err: ErrConnectionLimit})
 			continue
-		}
-		if !s.addConn(raw) {
-			<-s.slots
+		case connClosed:
 			_ = raw.Close()
 			return ErrServerClosed
 		}
@@ -281,10 +305,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		if s.afterAddConn != nil {
 			s.afterAddConn()
 		}
-		c := &connection{peer: peerOf(s.nextConn.Add(1), raw.RemoteAddr(), nil)}
+		c := &connection{peer: peerOf(s.nextConn.Add(1), raw.RemoteAddr(), nil), source: src, pending: true}
 		go func() {
 			defer s.wg.Done() // counted by addConn
-			defer func() { <-s.slots }()
+			defer s.release(c)
 			defer s.removeConn(raw)
 			s.serveConn(raw, c)
 		}()
@@ -340,19 +364,86 @@ func (s *Server) untrack(ln net.Listener) {
 	_ = ln.Close()
 }
 
-// addConn registers c and counts its goroutine in wg, unless the server is
-// closed. The count is taken under mu, which Close holds while it marks the
-// server closed: Close therefore waits for every connection it finds
-// registered, also one whose goroutine has not started yet.
-func (s *Server) addConn(c net.Conn) bool {
+// Outcomes of addConn.
+const (
+	connAdded = iota
+	connLimit
+	connClosed
+)
+
+// addConn registers c as a connection in its handshake from source src and
+// counts its goroutine in wg, unless the server is closed (connClosed) or
+// the connections in their handshake are at their bound, in all or from src
+// (connLimit). The count is taken under mu, which Close holds while it
+// marks the server closed: Close therefore waits for every connection it
+// finds registered, also one whose goroutine has not started yet.
+func (s *Server) addConn(c net.Conn, src string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return false
+		return connClosed
 	}
+	if s.pending >= s.pendingCap || s.pendingBy[src] >= s.pendingPerSource {
+		return connLimit
+	}
+	s.pending++
+	s.pendingBy[src]++
 	s.conns[c] = struct{}{}
 	s.wg.Add(1)
+	return connAdded
+}
+
+// endPending removes a connection from those in their handshake.
+func (s *Server) endPending(c *connection) {
+	if !c.pending {
+		return
+	}
+	c.pending = false
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending--
+	if s.pendingBy[c.source]--; s.pendingBy[c.source] == 0 {
+		delete(s.pendingBy, c.source)
+	}
+}
+
+// admitSession moves an allowed connection from those in their handshake to
+// the admitted ones, when one of MaxConnections is free.
+func (s *Server) admitSession(c *connection) bool {
+	select {
+	case s.sessions <- struct{}{}:
+	default:
+		return false
+	}
+	c.session = true
+	s.endPending(c)
 	return true
+}
+
+// release gives back what a connection holds when its goroutine ends: its
+// place in its handshake, or its session.
+func (s *Server) release(c *connection) {
+	s.endPending(c)
+	if c.session {
+		c.session = false
+		<-s.sessions
+	}
+}
+
+// sourceOf is the source a connection is counted under among those in
+// their handshake: the IP address of a TCP peer, the host of any other
+// address.
+func sourceOf(a net.Addr) string {
+	switch a := a.(type) {
+	case nil:
+		return ""
+	case *net.TCPAddr:
+		return a.IP.String()
+	}
+	if host, _, err := net.SplitHostPort(a.String()); err == nil {
+		return host
+	}
+	return a.String()
 }
 
 func (s *Server) removeConn(c net.Conn) {
@@ -363,11 +454,16 @@ func (s *Server) removeConn(c net.Conn) {
 }
 
 // connection is what serveConn knows of a connection: the peer, once its
-// connection request was read, and why Admit refused it.
+// connection request was read, and why Admit refused it. source, pending
+// and session belong to the connection's goroutine: what it holds (addConn,
+// admitSession).
 type connection struct {
 	peer    Peer
 	refusal error
 	opened  bool
+	source  string
+	pending bool
+	session bool
 }
 
 // serveConn runs the COTP handshake and answers jobs until the peer leaves,
@@ -404,7 +500,11 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 		if c.refusal != nil {
 			err = c.refusal
 		}
-		log.Debug("s7 connection: COTP handshake failed or refused", "error", err)
+		if errors.Is(err, ErrConnectionLimit) {
+			log.Warn("s7 connection refused: limit reached", "limit", s.cfg.MaxConnections)
+		} else {
+			log.Debug("s7 connection: COTP handshake failed or refused", "error", err)
+		}
 		s.observeConn(ConnectionEvent{State: ConnRefused, Peer: c.peer, Err: err})
 		return
 	}
