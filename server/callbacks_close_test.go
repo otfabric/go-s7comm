@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,8 +25,8 @@ import (
 //   - C1: another client is admitted and answered, and the host reads and
 //     writes, while it is held;
 //   - C11: Close returns while it is held, counts it in AbandonedCallbacks,
-//     and once it returns its result changes nothing and every goroutine
-//     ends;
+//     and leaves no goroutine but the held one; once it returns its result
+//     changes nothing and every goroutine ends;
 //   - C4: Close called from it, directly or from a goroutine it waits for,
 //     returns nil and does not wait for it.
 //
@@ -179,6 +180,58 @@ func drive(t *testing.T, ln *pipeListener, ip string, stage appStage) <-chan err
 
 // closeInBackground calls Close in a goroutine and returns its result
 // channel.
+// requireOnlyHeldApplicationCode fails unless every goroutine of the
+// test's synctest bubble, apart from the test itself and the bubble's own,
+// is inside the held application code (strict C11: no goroutine of the
+// library is left, not even one that waits for that code).
+func requireOnlyHeldApplicationCode(t *testing.T, name string) {
+	t.Helper()
+	buf := make([]byte, 1<<16)
+	self := string(buf[:runtime.Stack(buf, false)])
+	selfID, bubble := goroutineHeader(self)
+	if bubble == "" {
+		t.Fatal("requireOnlyHeldApplicationCode outside a synctest bubble")
+	}
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	held := 0
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		id, b := goroutineHeader(g)
+		switch {
+		case b != bubble || id == selfID:
+		case strings.Contains(g, "internal/synctest.Run(") || strings.Contains(g, "testing/synctest.testingSynctestTest("):
+		case strings.Contains(g, ".(*appGate).appHold("):
+			held++
+		default:
+			t.Errorf("after Close with %s held, a goroutine other than the held code is left:\n%s", name, g)
+		}
+	}
+	if held != 1 {
+		t.Errorf("after Close, %d goroutines are inside the held %s, want 1", held, name)
+	}
+}
+
+// goroutineHeader returns the id of the goroutine whose stack is g and
+// the synctest bubble it belongs to ("" outside one).
+func goroutineHeader(g string) (id, bubble string) {
+	header, _, _ := strings.Cut(g, "\n")
+	rest, ok := strings.CutPrefix(header, "goroutine ")
+	if !ok {
+		return "", ""
+	}
+	id, rest, _ = strings.Cut(rest, " ")
+	if _, after, ok := strings.Cut(rest, "synctest bubble "); ok {
+		bubble, _, _ = strings.Cut(after, "]")
+	}
+	return id, bubble
+}
+
 func closeInBackground(srv *Server) <-chan error {
 	done := make(chan error, 1)
 	go func() { done <- srv.Close() }()
@@ -226,6 +279,7 @@ func TestCloseAbandonsHeldApplicationCode(t *testing.T) {
 				if got := srv.AbandonedCallbacks(); got != 1 {
 					t.Errorf("AbandonedCallbacks after Close = %d, want 1: the goroutine held in %s", got, tc.name)
 				}
+				requireOnlyHeldApplicationCode(t, tc.name)
 
 				g.release()
 				synctest.Wait()
