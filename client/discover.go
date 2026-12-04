@@ -179,37 +179,19 @@ func Discover(ctx context.Context, cidr string, opts ...DiscoverOption) ([]Disco
 	out := make(chan indexed, count)
 	var wg sync.WaitGroup
 
-	// A worker runs the application's dialer and connection. When that code
-	// panics or ends the goroutine (runtime.Goexit), the host it was probing
-	// is reported as failed (out holds one place per host, so the send never
-	// blocks) and a new worker takes the old one's place, so the scan goes
-	// on with as many workers. A panic is recovered; a Goexit still ends the
-	// goroutine.
-	var work func()
-	work = func() {
-		var cur *job
-		returned := false
-		defer func() {
-			if returned {
-				return
-			}
-			err := scanCallbackFailure(recover())
-			if cur != nil {
-				out <- indexed{cur.i, DiscoverResult{IP: cur.ip, Port: 102, Error: err.Error()}}
-			}
-			wg.Go(work)
-		}()
+	// A worker probes hosts with Connect, which runs the application's
+	// dialer and connection on a goroutine of its own and returns their
+	// failure (a panic, runtime.Goexit) as an error: the host is then not
+	// S7, and the scan goes on. out holds one place per host, so the send
+	// never blocks.
+	work := func() {
 		for j := range jobs {
-			cur = &j
 			r := probeS7(ctx, j.ip, 102, dOpts)
-			cur = nil
 			if ctx.Err() != nil {
-				returned = true
 				return
 			}
 			out <- indexed{j.i, r} // out has a place for every host
 		}
-		returned = true
 	}
 	for i := 0; i < dOpts.parallel; i++ {
 		wg.Go(work)

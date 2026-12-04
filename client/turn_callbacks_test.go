@@ -5,7 +5,6 @@ package client
 import (
 	"context"
 	"errors"
-	"net"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -21,94 +20,6 @@ import (
 // every goroutine is blocked, and nothing sleeps. When a test ends, the
 // bubble requires every goroutine to have returned: the held callback, once
 // released, and any goroutine of the client.
-
-// C1 and C11. A Dialer that ignores its context blocks the Connect that
-// runs it, which holds the turn. Close does not wait for it: Close returns,
-// and every call that waits for its turn behind that Connect, a second
-// Connect included, returns ErrClosed (a read: status transport-error) at
-// once, without sending anything, while the Dialer is still held. Released
-// afterwards, the Dialer's Connect returns ErrClosed and installs nothing.
-func TestCloseEndsACallWaitingBehindADialer(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		peers, requests := readWritePipePeers(t)
-		gate, held := make(chan struct{}), make(chan struct{})
-		var dials atomic.Int32
-		c := New("plc", WithRackSlot(0, 1), WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if dials.Add(1) == 2 {
-				close(held)
-				<-gate // ignores ctx, which Close ends
-			}
-			return peers.dial(ctx, network, addr)
-		}))
-		if err := c.Connect(context.Background()); err != nil {
-			t.Fatalf("Connect: %v", err)
-		}
-		released := false
-		release := func() {
-			if !released {
-				released = true
-				close(gate)
-			}
-		}
-		t.Cleanup(release)
-
-		reconnect := make(chan error, 1)
-		go func() { reconnect <- c.Connect(context.Background()) }()
-		<-held
-
-		type result struct {
-			name   string
-			status ReadStatus
-			err    error
-		}
-		waiters := make(chan result, len(oneRequestCalls)+1)
-		for _, tc := range oneRequestCalls {
-			go func() {
-				status, err := tc.call(context.Background(), c)
-				waiters <- result{tc.name, status, err}
-			}()
-		}
-		go func() { waiters <- result{"Connect", "", c.Connect(context.Background())} }()
-		synctest.Wait() // every call waits for its turn behind the held Dialer
-		select {
-		case r := <-waiters:
-			t.Fatalf("%s returned %v before Close", r.name, r.err)
-		default:
-		}
-
-		if err := c.Close(); err != nil {
-			t.Errorf("Close: %v", err)
-		}
-		synctest.Wait()
-		for range len(oneRequestCalls) + 1 {
-			select {
-			case r := <-waiters:
-				if !errors.Is(r.err, ErrClosed) {
-					t.Errorf("%s: err = %v, want ErrClosed", r.name, r.err)
-				}
-				if r.status != "" && r.status != ReadStatusTransportErr {
-					t.Errorf("%s: status %s, want transport-error", r.name, r.status)
-				}
-			default:
-				t.Fatal("a call waiting for its turn behind the held Dialer did not return when Close was called")
-			}
-		}
-		select {
-		case err := <-reconnect:
-			t.Fatalf("the Connect that runs the held Dialer returned %v", err)
-		default:
-		}
-
-		release()
-		if err := <-reconnect; !errors.Is(err, ErrClosed) {
-			t.Errorf("Connect of the released Dialer: err = %v, want ErrClosed", err)
-		}
-		if n := requests.Load(); n != 0 {
-			t.Errorf("the peer received %d requests, want 0", n)
-		}
-		requireDisconnected(t, c)
-	})
-}
 
 // Close wakes only the calls that wait for their turn when it is called: a
 // call made after Close returns ErrNotConnected, not ErrClosed, also after a

@@ -118,6 +118,18 @@ func (d *closeCountingDialer) dial(ctx context.Context, network, addr string) (n
 
 // requireDisconnected checks that c holds no session: the negotiated values
 // are zero and an operation returns ErrNotConnected.
+// waitConnectIdle waits until no Connect attempt of c runs: the connect slot
+// is free, so the attempt's goroutine has ended.
+func waitConnectIdle(t *testing.T, c *Client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.connectSlot.lock(ctx, nil); err != nil {
+		t.Fatalf("the Connect attempt did not end: %v", err)
+	}
+	c.connectSlot.unlock()
+}
+
 func requireDisconnected(t *testing.T, c *Client) {
 	t.Helper()
 	if info := c.ConnectionInfo(); info.PDUSize != 0 || info.LocalTSAP != 0 || info.RemoteTSAP != 0 || info.Rack != 0 || info.Slot != 0 || info.MaxAmqCalling != 0 || info.MaxAmqCalled != 0 {
@@ -567,6 +579,7 @@ func TestCloseEndsAConnectInFlight(t *testing.T) {
 			if err := waitFor(t, connectDone, "Connect to return"); !errors.Is(err, ErrClosed) {
 				t.Errorf("Connect = %v, want ErrClosed", err)
 			}
+			waitConnectIdle(t, c) // the abandoned attempt closes its connection
 			if dials, closes := dialer.dials.Load(), dialer.closes.Load(); closes != dials {
 				t.Errorf("%d connections dialled, %d closed; want every one closed", dials, closes)
 			}
@@ -1012,6 +1025,7 @@ func TestCallbacksMayCloseTheClient(t *testing.T) {
 		if err := waitFor(t, done, "Connect to return"); !errors.Is(err, ErrClosed) {
 			t.Errorf("Connect = %v, want ErrClosed", err)
 		}
+		waitConnectIdle(t, c) // the abandoned attempt closes its connection
 		if dials, closes := counting.dials.Load(), counting.closes.Load(); dials != 2 || closes != 2 {
 			t.Errorf("%d connections dialled, %d closed; want 2 and 2", dials, closes)
 		}
@@ -1019,14 +1033,15 @@ func TestCallbacksMayCloseTheClient(t *testing.T) {
 	})
 }
 
-// A Dialer or a Logger that does not return normally is not recovered by the
-// client: the unwinding reaches the caller of Connect. The session in place
-// is kept and the client's turn is given back, so the next call is answered.
+// A Logger that does not return normally is not recovered by the client:
+// the unwinding reaches the caller of Connect. A Dialer runs on a goroutine
+// of the client, which contains it: Connect returns its panic as an error
+// (C10). Either way the session in place is kept and the client's turn and
+// connect slot are given back, so the next call is answered.
 func TestCallbackUnwindingReachesTheCaller(t *testing.T) {
-	connectRecovering := func(c *Client) (recovered any) {
+	connectRecovering := func(c *Client) (recovered any, err error) {
 		defer func() { recovered = recover() }()
-		_ = c.Connect(testContext(t))
-		return nil
+		return nil, c.Connect(testContext(t))
 	}
 	t.Run("Dialer", func(t *testing.T) {
 		port := startScriptedPeer(t, nil, cpuStateRun)
@@ -1043,11 +1058,15 @@ func TestCallbackUnwindingReachesTheCaller(t *testing.T) {
 		if err := c.Connect(testContext(t)); err != nil {
 			t.Fatalf("Connect: %v", err)
 		}
-		if got := connectRecovering(c); got != "dialer" {
-			t.Fatalf("recovered %v, want the value the Dialer raised", got)
+		got, err := connectRecovering(c)
+		if got != nil || err == nil || !strings.Contains(err.Error(), "application code panicked: dialer") {
+			t.Fatalf("Connect = %v (recovered %v), want the Dialer's panic as an error", err, got)
 		}
 		if st, err := c.GetCPUState(testContext(t)); err != nil || st != model.CPUStateRun {
 			t.Errorf("next call = %v, %v; want RUN on the session in place", st, err)
+		}
+		if err := c.Connect(testContext(t)); err != nil {
+			t.Errorf("next Connect: %v; want the connect slot given back", err)
 		}
 	})
 	t.Run("Logger", func(t *testing.T) {
@@ -1063,7 +1082,7 @@ func TestCallbackUnwindingReachesTheCaller(t *testing.T) {
 		if err := c.Connect(testContext(t)); err != nil {
 			t.Fatalf("Connect: %v", err)
 		}
-		if got := connectRecovering(c); got != "logger" {
+		if got, _ := connectRecovering(c); got != "logger" {
 			t.Fatalf("recovered %v, want the value the Logger raised", got)
 		}
 		if st, err := c.GetCPUState(testContext(t)); err != nil || st != model.CPUStateRun {

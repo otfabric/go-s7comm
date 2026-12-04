@@ -65,9 +65,8 @@ func failingDialer(peers *pipePeers, bad string, n int32, fail func()) Dialer {
 	}
 }
 
-// C10. Discover: the host whose Dialer fails is reported with the failure;
-// the other host is found. With one worker, a Goexit is followed by a new
-// worker, so the scan goes on.
+// C10. Discover: the host whose Dialer fails is not S7 (Connect returns the
+// failure as an error); the other host is found by the same worker.
 func TestDiscoverContainsAFailingDialer(t *testing.T) {
 	for _, f := range scanFailures {
 		t.Run(f.name, func(t *testing.T) {
@@ -84,8 +83,8 @@ func TestDiscoverContainsAFailingDialer(t *testing.T) {
 			if len(results) != 2 {
 				t.Fatalf("results = %+v, want 2", results)
 			}
-			if r := results[0]; r.IP != "192.0.2.1" || r.IsS7 || !strings.Contains(r.Error, f.want) {
-				t.Errorf("the failing host: %+v, want not S7 with %q", r, f.want)
+			if r := results[0]; r.IP != "192.0.2.1" || r.IsS7 || r.Error == "" {
+				t.Errorf("the failing host: %+v, want not S7 with an error", r)
 			}
 			if r := results[1]; r.IP != "192.0.2.2" || !r.IsS7 {
 				t.Errorf("the other host: %+v, want S7", r)
@@ -174,29 +173,29 @@ func TestCompareReadContainsAFailingDialer(t *testing.T) {
 	}
 }
 
-// C10. A connection from the Dialer that panics during Connect's S7 setup
-// is closed: the panic reaches the caller of Connect, and no connection is
-// left open.
+// C10. A connection from the Dialer that panics or ends its goroutine
+// during Connect's S7 setup is closed: Connect returns the failure as an
+// error, and no connection is left open.
 func TestConnectClosesAConnectionThatPanicsInSetup(t *testing.T) {
-	peers := &pipePeers{}
-	t.Cleanup(peers.wait)
-	c := New("plc", WithRackSlot(0, 1), WithDialer(failingDialer(peers, "plc:102", 2, func() { panic("conn failed") })))
-	func() {
-		defer func() {
-			if r := recover(); r != "conn failed" {
-				t.Errorf("Connect: recovered %v, want the connection's panic", r)
+	for _, f := range scanFailures {
+		t.Run(f.name, func(t *testing.T) {
+			peers := &pipePeers{}
+			t.Cleanup(peers.wait)
+			c := New("plc", WithRackSlot(0, 1), WithDialer(failingDialer(peers, "plc:102", 2, f.fail)))
+			if err := c.Connect(context.Background()); err == nil || !strings.Contains(err.Error(), f.want) {
+				t.Errorf("Connect = %v, want the connection's failure %q", err, f.want)
 			}
-		}()
-		_ = c.Connect(context.Background())
-	}()
-	ended := make(chan struct{})
-	go func() { peers.wg.Wait(); close(ended) }()
-	select {
-	case <-ended:
-	case <-time.After(2 * time.Second):
-		t.Error("the connection whose setup panicked was left open: its peer still serves it")
+			waitConnectIdle(t, c)
+			ended := make(chan struct{})
+			go func() { peers.wg.Wait(); close(ended) }()
+			select {
+			case <-ended:
+			case <-time.After(2 * time.Second):
+				t.Error("the connection whose setup failed was left open: its peer still serves it")
+			}
+			requireDisconnected(t, c)
+		})
 	}
-	requireDisconnected(t, c)
 }
 
 // A candidate that connects but whose read is refused before it is sent (a

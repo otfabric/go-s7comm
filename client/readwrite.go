@@ -216,16 +216,15 @@ func finishRead(out *ReadResult, result []byte) {
 
 // ratePause waits d, the pause of WithRateLimit before the next chunk, in the
 // client's turn. It returns ctx's error when ctx ends first, and ErrClosed
-// when Close comes before or during the pause. Close cancels the pause as it
-// cancels a Connect in flight: through cancelConnect, which belongs to the
-// call that holds the turn.
+// when Close comes before or during the pause. Close cancels the pause
+// through cancelPause, which belongs to the call that holds the turn.
 func (c *Client) ratePause(ctx context.Context, d time.Duration) error {
 	pauseCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c.mu.Lock()
 	closed := c.closedLocked()
 	if !closed {
-		c.cancelConnect = cancel
+		c.cancelPause = cancel
 	}
 	c.mu.Unlock()
 	if closed {
@@ -233,7 +232,7 @@ func (c *Client) ratePause(ctx context.Context, d time.Duration) error {
 	}
 	defer func() {
 		c.mu.Lock()
-		c.cancelConnect = nil
+		c.cancelPause = nil
 		c.mu.Unlock()
 	}()
 	select {

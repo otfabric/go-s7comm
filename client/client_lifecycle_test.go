@@ -68,7 +68,7 @@ func TestConnectOnceFailureClearsConnection(t *testing.T) {
 		WithTimeout(200*time.Millisecond),
 	)
 
-	err = c.connectOnce(context.Background(), 0, 1)
+	err = c.connectOnce(context.Background(), &connectAttempt{}, 0, 1)
 	if err == nil {
 		t.Fatal("expected connectOnce to fail when peer closes during handshake")
 	}

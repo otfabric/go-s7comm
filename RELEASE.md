@@ -1,5 +1,89 @@
 # go-s7comm Releases
 
+## v0.24.0
+
+**Date:** 2026-12-04
+**Previous release:** v0.23.0
+
+Minor release. Package `client`: `Connect` dials, completes the COTP handshake and runs S7 Setup Communication without holding the client's call turn. It takes the turn only to install the new session. While a `Connect` runs, operations go on over the previously established session.
+
+Two errors are added to the exported API (gorelease: compatible). Behaviour changes are listed under "Breaking". This release does not claim policy 1.8 compliance; the pin stays at 1.7 until the adoption change.
+
+Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engineering):
+
+- **Closed:** S7-4 (c). The call turn was held across the dial, the handshake and the setup of `Connect`, including the application's `Dialer`.
+- **Mitigated:** none.
+- **Open:** an admitted connection still keeps its place for as long as it is open when `IdleTimeout` is off (its default).
+
+### Breaking
+
+- **A call issued while a `Connect` replaces a working session runs on the previously established session.** Before, such a call waited for the `Connect` to finish and then ran on the new session.
+  - Now it runs at once on the old session and reaches the peer of the old connection. `Connect` installs the new session once the operation in flight has ended, and closes the old connection after that.
+  - The new connection need not reach the same device as the old one: the host may resolve to another address, a `Dialer` may route it another way, and auto rack/slot may find another rack and slot. `ConnectionInfo` describes the session in place.
+  - Who notices: an application that calls `Connect` to replace a live session from one goroutine while other goroutines issue calls, and expects those calls to reach the new connection.
+  - Migration: issue the calls that must reach the new connection after `Connect` returns. To switch devices, use a new client, or `Close` the old one first.
+- **An operation called while no session is in place returns `ErrNotConnected` at once,** also during a first `Connect`. Before, it waited for the `Connect` in progress.
+  - Who notices: an application that starts `Connect` on one goroutine and calls operations on others without waiting for it.
+  - Migration: wait for `Connect` to return, or retry on `ErrNotConnected`.
+- **The `Dialer` runs on a goroutine of the client, not on the goroutine that called `Connect`.**
+  - A `Dialer`, or the connection it returned during the setup, that panics or calls `runtime.Goexit` now fails `Connect` with an error (`application code panicked: …`, `application code ended its goroutine …`). Before, the panic unwound the caller of `Connect`. The session in place is kept.
+  - `Connect` returns when its context ends or `Close` is called, also while the `Dialer` has not returned. Before, it returned only once the `Dialer` did. The abandoned attempt installs nothing, closes the connection it gets, and keeps the client's connect slot until its `Dialer` returns. The client never runs two Dialers at once.
+  - Who notices: a `Dialer` that relies on running on the caller's goroutine (goroutine-local state, `runtime.LockOSThread`), and code that recovers a panic of its `Dialer` around `Connect`.
+  - Migration: keep such state in the closure, and check the error of `Connect` instead of recovering.
+- **Connects of one client run one at a time with a bound.** A `Connect` that waits for another now returns `ErrConnectInProgress` after the bound of `WithTimeout` (5 s when it is 0), unless its context ends or `Close` is called first. Before, it waited until its context ended.
+  - Who notices: applications that call `Connect` concurrently on one client.
+  - Migration: retry on `ErrConnectInProgress`, or serialise the calls of `Connect`.
+- **With a custom `Dialer`, `Close` waits at most the bound of `WithTimeout` for the connection's `Close`.** It then returns an error that matches `context.DeadlineExceeded`, and that `Close` goes on on a goroutine of its own. The end of a session after a failed call waits the same.
+  - Who notices: a connection whose `Close` blocks, for example a TLS close_notify to a peer that does not read.
+
+### Added
+
+- `client.ErrConnectInProgress`: `Connect` waited for another `Connect` of the client for the bound of `WithTimeout` and gave up. Nothing was dialled, and the session in place is unchanged.
+- `client.ErrInDialer`: `Connect` was called from the `Dialer` of the client's own `Connect` in progress, with the Dialer's context or one derived from it. This is best-effort: with another context such a call returns `ErrConnectInProgress` after the bound, never later.
+
+### Fixed
+
+- `client`: a replacing `Connect` no longer stalls the operations of the client. Before, `Connect` held the call turn for its whole dial, COTP handshake and S7 setup, for every candidate of auto rack/slot, including the application's `Dialer`. A slow endpoint of the new connection (the configured PLC, or a proxy a `Dialer` talks to) delayed every operation on the working session. So did a `Dialer` that was slow or ignored its context.
+  - With the defaults, the delay lasted up to `WithTimeout` per step and candidate.
+  - With `WithTimeout(0)` or a `Dialer` that ignores its context, each operation waited until its own context ended or `Close` was called.
+
+  Now all of that, auto rack/slot included, runs outside the turn. The turn is taken only to install the session, and that wait is bounded by `WithTimeout`.
+- `client`: a `Connect` called from the client's own `Dialer` no longer waits until its context ends. It returns `ErrInDialer` at once, or `ErrConnectInProgress` after the bound.
+- `client`: the old connection is closed only after the operation in flight has ended, never under it. When that operation does not end within `WithTimeout`, `Connect` fails and the session in place is kept.
+- `client`: `Discover` reports a host whose `Dialer` panics or ends its goroutine as not S7, like any failed rack/slot attempt. `Connect` returns that failure as its error, so the scan worker no longer recovers it.
+
+### Documentation
+
+- `client` package documentation, `Connect`, `Dialer`, `WithDialer`: the execution of the `Dialer`, the session used during a reconnect, the bounds and the errors.
+- ARCHITECTURE.md: the connect slot, the install and the order of the locks. The rows of the `Dialer`, its connection and the scan helpers in "Application code"; the goroutines a `Client` starts.
+- API.md, ERRORS.md (the new sentinels and outcomes), LIMITATIONS.md, README.md, SECURITY.md (`WithTimeout`), docs/FEATURE-STATUS.md (Reconnect).
+- TESTING.md: rows L3, L9, L11 and C1 to C3, C5 to C7, C10, C11 of the client.
+
+### Tests
+
+- `client/connect_turn_test.go` (`testing/synctest` under a real-time watchdog, a gated `Dialer` that ignores its context, a pipe peer per dial):
+  - C1: `TestC1OperationsUseTheSessionInPlaceDuringAConnect` (held `Dialer`, held setup answer) and `TestAReplacementWaitsForTheOperationInFlight`;
+  - C2, C3: `TestC2ConnectFromItsOwnDialer`;
+  - C5: `TestC5AnOccupiedConnectSlotRefusesWithinTheBudget`;
+  - C6: `TestC6RepeatedTimeoutsDoNotAccumulateDialers`;
+  - C7: `TestC7ALateDialerInstallsNothing`;
+  - C10: `TestC10ADialerThatFailsFreesTheSlot`, `TestC10AConnectionCloseThatFails`;
+  - C11: `TestC11CloseLeavesOnlyTheHeldApplicationCode`. The goroutines of the bubble are checked against a baseline: after `Close`, only the goroutine inside the application code is left.
+- `client/connect_internal_test.go`: the decisions that only a race reaches (an attempt after `Close`, a `Connect` that returns just after the install, a stale install).
+- Each test was checked by hand against a mutant of the change; each mutant makes it fail:
+  - the turn held across the dial;
+  - no connect slot;
+  - the slot released when `Connect` returns;
+  - no revalidation at the install;
+  - the install without the turn;
+  - `Close` waiting for the connection's `Close`;
+  - no `ErrInDialer` marker;
+  - an unbounded wait for the slot;
+  - no recovery of the `Dialer`.
+- `TestCloseEndsACallWaitingBehindADialer` is replaced by the tests above: calls no longer wait behind a `Dialer`. `TestCallbackUnwindingReachesTheCaller` (Dialer), `TestConnectClosesAConnectionThatPanicsInSetup` and `TestDiscoverContainsAFailingDialer` assert the error that `Connect` now returns.
+
+---
+
 ## v0.23.0
 
 **Date:** 2026-12-04
