@@ -5,7 +5,6 @@ package server_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -44,10 +43,10 @@ func TestOnWriteMayCallReadAndWrite(t *testing.T) {
 	}
 }
 
-// L10. Close waits for every connection goroutine, and a hook runs on one, so
-// a hook that stops the server calls Close in a goroutine of its own (the
-// documented way): Close ends the hook's context, completes once the hook
-// returns, and the client's job gets no answer.
+// L10. A hook that stops the server calls Close, here in a goroutine of its
+// own while it waits for its context: Close ends the hook's context and
+// returns without waiting for the hook, and the client's job gets no
+// answer.
 func TestHookStartsClose(t *testing.T) {
 	closed := make(chan error, 1)
 	var srv *server.Server
@@ -152,9 +151,11 @@ func TestOnWriteUnderConcurrentClientsAndHostAccess(t *testing.T) {
 	}
 }
 
-// A hook that ignores its context holds Close until it returns: Close does
-// not abandon a connection goroutine. Close returns once the hook does.
-func TestCloseWaitsForAHookThatIgnoresItsContext(t *testing.T) {
+// A hook that ignores its context does not hold Close: Close returns while
+// it runs, counts it in AbandonedCallbacks, and the count is 0 once the
+// hook has returned and its goroutine ended (C11 for every callback, with
+// the count back at 0: TestCloseAbandonsHeldApplicationCode).
+func TestCloseDoesNotWaitForAHookThatIgnoresItsContext(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	srv := newServer(t, server.Config{OnWrite: func(context.Context, server.Item, []byte) byte {
 		close(entered)
@@ -168,16 +169,15 @@ func TestCloseWaitsForAHookThatIgnoresItsContext(t *testing.T) {
 	go func() { done <- srv.Close() }()
 	select {
 	case err := <-done:
-		t.Fatalf("Close returned (%v) while a hook was running", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case err := <-done:
-		if err != nil && !errors.Is(err, server.ErrServerClosed) {
+		if err != nil {
 			t.Errorf("Close: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("Close did not return after the hook did")
+		close(release)
+		t.Fatal("Close waits for a hook that ignores its context")
 	}
+	if got := srv.AbandonedCallbacks(); got != 1 {
+		t.Errorf("AbandonedCallbacks = %d while the hook runs, want 1", got)
+	}
+	close(release) // the package's goleak check then finds no goroutine left
 }

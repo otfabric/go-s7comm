@@ -417,7 +417,10 @@ type CompareReadRequest struct {
 	Parallelism int
 	// Dialer opens each candidate's TCP connection, as WithDialer does for
 	// Connect. Nil (the default) uses net.Dialer. It is called concurrently when
-	// Parallelism > 1. It is not serialized to JSON.
+	// Parallelism > 1. It is not serialized to JSON. A dialer, or a method of
+	// the connection it returned, that panics or ends its goroutine
+	// (runtime.Goexit) fails that candidate only, with the failure in its
+	// result's Message.
 	Dialer Dialer `json:"-"`
 }
 ```
@@ -501,7 +504,7 @@ DiscoverOption configures discovery
 func WithDiscoverDialer(d Dialer) DiscoverOption
 ```
 
-WithDiscoverDialer sets the function that opens each probe's TCP connection, as WithDialer does for Connect. Nil (the default) uses net.Dialer. It is called with a context bounded by the discover timeout, and concurrently up to the discover parallelism. Dial errors count as a failed rack/slot attempt.
+WithDiscoverDialer sets the function that opens each probe's TCP connection, as WithDialer does for Connect. Nil (the default) uses net.Dialer. It is called with a context bounded by the discover timeout, and concurrently up to the discover parallelism. Dial errors count as a failed rack/slot attempt. A dialer, or a method of the connection it returned, that panics or ends its goroutine (runtime.Goexit) fails that host only: its result holds the failure in Error, and the other hosts are scanned.
 
 #### func WithDiscoverJitter
 
@@ -869,7 +872,10 @@ type RackSlotProbeRequest struct {
 	// Dialer opens each attempt's TCP connection, as WithDialer does for
 	// Connect. Nil (the default) uses net.Dialer. It is called with a context
 	// bounded by Timeout, and concurrently when Parallelism > 1. It is not
-	// serialized to JSON.
+	// serialized to JSON. A dialer, or a method of the connection it
+	// returned, that panics or ends its goroutine (runtime.Goexit) fails that
+	// candidate only: it gets the status of a failure at the stage it was in
+	// (Stage) and the failure in Error, and the other candidates are probed.
 	Dialer Dialer `json:"-"`
 }
 ```

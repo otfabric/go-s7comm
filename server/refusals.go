@@ -118,6 +118,23 @@ func (r *refusals) close() {
 	}
 }
 
+// running reports whether the reporter goroutine was started and has not
+// ended.
+func (r *refusals) running() bool {
+	r.mu.Lock()
+	started := r.started
+	r.mu.Unlock()
+	if !started {
+		return false
+	}
+	select {
+	case <-r.done:
+		return false
+	default:
+		return true
+	}
+}
+
 // totalCount returns the refusals counted since New.
 func (r *refusals) totalCount() uint64 {
 	r.mu.Lock()

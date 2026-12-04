@@ -1,5 +1,111 @@
 # go-s7comm Releases
 
+## v0.23.0
+
+**Date:** 2026-12-04
+**Previous release:** v0.22.0
+
+Minor release. Package `server`:
+- `Close` no longer waits for application code;
+- it counts the goroutines it leaves in application code (`AbandonedCallbacks`);
+- `CheckRead` gets a context (`CheckReadContext`);
+- callbacks get a copy of the remote address;
+- a failing `Logger` handler is contained.
+
+Package `client`:
+- the scan helpers contain failing application code per candidate;
+- the client closes the `Dialer`'s connection outside its lock.
+
+One method and one field are added to the exported API (gorelease: compatible). The `Close` guarantee changes, under "Breaking". This release does not claim policy 1.8 compliance; the pin stays at 1.7.
+
+Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engineering):
+
+- **Closed:**
+  - S7-2: `Server.Close` waited for every connection goroutine, including one running application code, and a callback that called `Close` waited for itself.
+  - The context for `CheckRead`.
+  - S7-6: the client and the server closed the application's connections and listeners while holding their lock.
+  - S7-7: a panic in application code run by `Discover`, `ProbeRackSlots` or `CompareRead` ended the program.
+  - S7-8: the callbacks of a connection shared its remote address.
+  - S7-9: callback contracts and TESTING.md rows C1 to C12.
+- **Mitigated:** none.
+- **Open:**
+  - S7-4 (c).
+  - An admitted connection still keeps its place for as long as it is open when `IdleTimeout` is off (its default).
+
+### Breaking
+
+- **`Server.Close` does not wait for application code.** Before, `Close` waited for every connection goroutine. That included one inside `Admit`, a hook (`CheckRead`, `OnWrite`), an observer (`OnRequest`, `OnConnection`) or the `Logger`'s handler. So a callback that ignored its context held `Close` without bound, and a callback that called `Close` never returned.
+
+  Now `Close`:
+  - ends the hook context;
+  - closes the listeners and connections;
+  - waits only until no connection goroutine runs library code (library code does not block once its connection is closed).
+
+  What may still run after `Close` returns: only goroutines inside application code. These are connection goroutines in `Admit`, a hook, an observer or the `Logger`'s handler, and the goroutine that reports refused connections while it is in the `Logger` or `OnConnection`. Each one ends soon after that code returns.
+
+  What is applied after `Close`: nothing those goroutines decide. An allow after `Close` refuses (a connection is not opened, an item is not read or applied), and no further callback is asked.
+
+  How to detect them: `Server.AbandonedCallbacks` returns their number once `Close` has been called. It reaches 0 when all have ended. A test, or a host that must know when no code of the server runs any more, polls it after `Close`.
+
+  A callback may now call `Close` directly; `go Close()` is no longer needed. A host that relied on `Close` returning only after every callback had returned (for example to free state its callbacks use) polls `AbandonedCallbacks` until it is 0.
+
+### Added
+
+- `server.Server.AbandonedCallbacks`: once `Close` has been called, the goroutines still in application code that `Close` did not wait for.
+- `server.Config.CheckReadContext`: `CheckRead` with a context that `Close` ends. Set one of the two; `New` refuses both together.
+
+### Fixed
+
+- `server`: application code is contained.
+  - A `Logger` whose handler panics no longer ends the program. The record is dropped and the connection is served.
+  - A handler that ends its goroutine (`runtime.Goexit`) ends that connection only, which is released and reported.
+- `server`: callbacks get a server-owned copy of the remote address:
+  - `Peer.Remote`;
+  - `Item.Client`;
+  - `RequestEvent.Remote`;
+  - the refusal reporter's `Peer`.
+
+  A callback that changes the copy no longer changes the address other callbacks of the connection see. The fields are documented as read-only.
+- `server`: `Close` closes the application's listeners and connections after releasing the server's lock. A listener whose `Close` blocks no longer blocks `AbandonedCallbacks`, `Write` or another `Close`.
+- `client`: `Close`, and the end of a session after a failed call, close the `Dialer`'s connection after releasing the client's lock. A connection whose `Close` blocks no longer blocks these: `ConnectionInfo`, `PDUSize`, an operation waiting for its turn, or a second `Close`.
+- `client`: `Connect` closes the `Dialer`'s connection when setup fails because that connection panicked or ended its goroutine. Before, the connection was left open.
+- `client`: in `Discover`, `ProbeRackSlots` and `CompareRead`, a `Dialer`, or a method of the connection it returned, that panics or ends its goroutine fails only its candidate:
+  - `Discover`: not S7, with the error;
+  - `ProbeRackSlots`: the stage reached, with the error;
+  - `CompareRead`: an error for that candidate.
+
+  The scan goes on with the others. Before, a panic ended the program. After `runtime.Goexit`, `Discover` returned empty results for every host and `ProbeRackSlots` an empty candidate.
+
+### Documentation
+
+- ARCHITECTURE.md: new section "Application code" with the execution model of each callback: goroutine, locks held, what it may call, context, capacity, and what `Close` waits for and abandons. It also states that no abandoned execution crosses a restart.
+- TESTING.md: the C1 to C12 table for `client` and `server`, with n/a reasons.
+- API.md, SECURITY.md ("The request in flight at `Close`", the `CheckRead` row) and LIMITATIONS.md.
+- The comments of `Server.Close`, `AbandonedCallbacks`, `CheckRead`, `CheckReadContext`, `OnWrite`, `Admit`, `OnConnection`, `Peer.Remote`, `Item.Client` and the scan helpers' `Dialer` options (docs/api regenerated).
+
+### Tests
+
+Each test below fails on the code before this release, by mutant or on v0.21.0's sources, as noted.
+
+- `server/callbacks_close_test.go` (`testing/synctest`, every connection callback):
+  - C1, C11: `TestCloseAbandonsHeldApplicationCode`. Each of `Admit`, `OnConnection`, the `Logger`, `OnRequest`, `CheckRead`, `CheckReadContext` and `OnWrite` is held. Another client is admitted and answered, `Close` returns, `AbandonedCallbacks` is 1 and then 0 once released, nothing is applied, and no goroutine is left. With `Close` waiting for every connection goroutine, all seven fail ("Close waits for X, which is held").
+  - C4: `TestCloseFromApplicationCode`. Each callback calls `Close`, directly and from a goroutine it waits for, and `Close` returns nil. Under the same mutant it does not return.
+  - C10: `TestAFailingLoggerOnAConnection` and `TestAppHandlerContainsPanics`. Without the handler wrapper, the panic ends the test binary.
+  - `TestCheckReadAndCheckReadContextTogether`.
+- `TestCloseWaitsForAHookThatIgnoresItsContext` is replaced by `TestCloseDoesNotWaitForAHookThatIgnoresItsContext`.
+- `TestCheckReadAllowingAfterCloseIsRefused` now waits for `AbandonedCallbacks` to reach 0 before it reads the outcome.
+- `TestCloseEndsTheRefusalReporter` checks `AbandonedCallbacks`: 1 while the reporter is held after `Close`, 0 once it returns.
+- `server/addr_test.go`: `TestCallbacksGetACopyOfTheRemoteAddress` and `TestCloneAddr`. Passing the connection's own address fails ("OnConnection got the connection's own address").
+- C1: `server/close_unlocked_test.go`: `TestAHeldListenerCloseHoldsOnlyClose`. It fails when the listeners are closed under the lock.
+- C1: `client/conn_close_test.go`: `TestAHeldConnectionCloseHoldsOnlyClose` and `TestAHeldConnectionCloseAfterACancelledCall`. They fail when the connection is closed under the lock: `ConnectionInfo`, `PDUSize`, an operation and a second `Close` are blocked.
+- C10: `client/scan_contain_test.go`. On v0.21.0's client sources, each panic case ends the test binary, the Goexit cases return empty results, and `Connect` leaves the connection open.
+  - `TestDiscoverContainsAFailingDialer`.
+  - `TestProbeRackSlotsContainsFailingApplicationCode`: each stage, panic and Goexit.
+  - `TestCompareReadContainsAFailingDialer`.
+  - `TestConnectClosesAConnectionThatPanicsInSetup`.
+
+---
+
 ## v0.22.0
 
 **Date:** 2026-12-04

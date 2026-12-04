@@ -358,8 +358,9 @@ func TestCheckReadAllowingAfterCloseIsRefused(t *testing.T) {
 	if err := <-served; !errors.Is(err, server.ErrServerClosed) { // Serve returns once Close has begun
 		t.Errorf("Serve = %v", err)
 	}
+	<-closed // Close does not wait for the CheckRead it abandoned
 	close(release)
-	<-closed
+	waitAbandoned(t, srv)
 	outs := f.outcomes()
 	if len(outs) != 2 || outs[1] != server.OutcomeItemLate {
 		t.Errorf("outcomes %v, want setup and item-late", outs)
@@ -486,5 +487,17 @@ func TestObserverArgumentIsACopy(t *testing.T) {
 		if !bytes.Equal(b, []byte{0x03, 0x02}) {
 			t.Errorf("fact %d: called TSAP %x", i, b)
 		}
+	}
+}
+
+// waitAbandoned waits, for 5 s at most, until the application code that a
+// Close of srv abandoned has returned and its goroutines have ended.
+func waitAbandoned(t *testing.T, srv *server.Server) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); srv.AbandonedCallbacks() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("AbandonedCallbacks = %d 5 s after the code was released, want 0", srv.AbandonedCallbacks())
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

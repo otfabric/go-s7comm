@@ -801,7 +801,8 @@ func (s *Server) Write(area Area, db, start int, data []byte) error           //
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error            // ErrServerClosed after Close, ctx.Err() when ctx ends
 func (s *Server) HandshakeRefusals() uint64                                   // connections closed on accept at the bound of the handshakes, since New
 func (s *Server) ListenAndServe(ctx context.Context, address string) error
-func (s *Server) Close() error                                                // closes listeners and connections, waits for every connection goroutine; safe from multiple goroutines
+func (s *Server) Close() error                                                // closes listeners and connections, waits until no connection goroutine runs library code; abandons those in application code; safe from callbacks and multiple goroutines
+func (s *Server) AbandonedCallbacks() int                                    // after Close: goroutines still in application code (hooks, observers, Logger, the refusal reporter)
 
 type Config struct {
     MaxPDUSize       int           // 240..4096, default 480: the largest PDU Setup Communication grants
@@ -811,8 +812,9 @@ type Config struct {
     IdleTimeout      time.Duration // close a connection with no request, or that takes no answer, for this long; 0 = none
     Logger           *slog.Logger  // nil = silent
     Admit            func(ctx context.Context, p Peer) error                   // nil = any TSAP; asked once per connection after the COTP CR, before the CC; non-nil refuses with a COTP DR (reason 3 for ErrAddressUnknown, else 0); ctx: HandshakeTimeout, ended by Close; panic or allow after ctx = refused, no DR
-    CheckRead        func(it Item) byte                                        // nil = none; asked per read item / DBREAD range on a registered area, no lock held; may call Read/Write; the allowed items' bytes are read after all are asked, as one step; not RetCodeSuccess = that code instead of the data; panic or allow after Close = 0x01
-    OnWrite          func(ctx context.Context, it Item, data []byte) byte     // nil = none; asked per write item the server would apply, no lock held; RetCodeSuccess applies data (which it may change), another code is the item's answer; ctx ends at Close; may call Read/Write; stop the server with go Close(); panic or allow after ctx = 0x01, nothing applied
+    CheckRead        func(it Item) byte                                        // nil = none; asked per read item / DBREAD range on a registered area, no lock held; may call Read/Write/Close; the allowed items' bytes are read after all are asked, as one step; not RetCodeSuccess = that code instead of the data; panic or allow after Close = 0x01
+    CheckReadContext func(ctx context.Context, it Item) byte                  // CheckRead with a context that Close ends; set one of the two
+    OnWrite          func(ctx context.Context, it Item, data []byte) byte     // nil = none; asked per write item the server would apply, no lock held; RetCodeSuccess applies data (which it may change), another code is the item's answer; ctx ends at Close; may call Read/Write/Close (Close does not wait for it); panic or allow after ctx = 0x01, nothing applied
     OnConnection     func(ConnectionEvent)                                     // nil = none; refused, opened, closed with the reason; synchronous, recovered
     OnRequest        func(RequestEvent)                                        // nil = none; per PDU refused or negotiated and per item refused or decided; synchronous, recovered
 }
