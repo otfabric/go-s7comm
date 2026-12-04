@@ -339,11 +339,15 @@ For CLIs (e.g. s7commctl) that must map library outcomes to exit codes:
   returns at once too, and sends nothing more. A `Connect` that `Close`
   ended leaves no session, also when it was to replace one. Calls made after
   `Close` return `ErrNotConnected` until `Connect` succeeds again.
-- A `Logger` and a `Dialer` run on the goroutine of the call that invokes
-  them, while that call holds the client's turn. They may call
-  `ConnectionInfo`, `PDUSize` and `Close`; `Close` ends that call as any call
-  in flight. An operation or `Connect` of the same client called from one of
-  them waits for that call, so it returns only when its own context ends,
-  with that context's error. A callback that does not return normally is not
-  recovered by the client: the unwinding reaches the caller of the call,
-  which gives the client's turn back; the session in place is kept.
+- A `Dialer` runs on the goroutine of its `Connect`, while that `Connect`
+  holds the client's turn. It may call `ConnectionInfo`, `PDUSize` and
+  `Close`; `Close` ends that `Connect` as any call in flight. An operation or
+  `Connect` of the same client called from it waits for that `Connect`, so
+  it returns only when its own context ends, with that context's error, or
+  `Close` is called, with `ErrClosed`. A `Close` ends every call waiting for
+  its turn at once, also behind a `Dialer` that does not return.
+- A `Logger` runs on the goroutine of the call that logs, after that call
+  has given the client's turn back: it may call any method of the client.
+- A callback that does not return normally is not recovered by the client:
+  the unwinding reaches the caller of the call, which gives the client's
+  turn back; the session in place is kept.

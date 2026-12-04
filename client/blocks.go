@@ -187,6 +187,16 @@ func (c *Client) UploadBlock(ctx context.Context, bt model.BlockType, num int) (
 			return nil, err
 		}
 	}
+	// The outcome of the end-upload cleanup is logged after the turn is
+	// given back (this defer runs after endCall's), so a Logger never runs
+	// while the call holds the turn.
+	var cleaned bool
+	var cleanupErr error
+	defer func() {
+		if cleaned {
+			c.logUploadCleanup(cleanupErr)
+		}
+	}()
 	if err := c.beginCall(ctx); err != nil {
 		return nil, err
 	}
@@ -210,14 +220,8 @@ func (c *Client) UploadBlock(ctx context.Context, bt model.BlockType, num int) (
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		endRef := c.nextPDURef()
-		_, _, err := c.sendReceive(cleanupCtx, wire.EncodeEndUploadRequest(endRef, start.UploadID), endRef)
-		if c.opts.logger != nil {
-			if err != nil {
-				c.opts.logger.Debug("upload cleanup: end-upload failed (best-effort): %v", err)
-			} else {
-				c.opts.logger.Debug("upload cleanup: end-upload sent")
-			}
-		}
+		_, _, cleanupErr = c.sendReceive(cleanupCtx, wire.EncodeEndUploadRequest(endRef, start.UploadID), endRef)
+		cleaned = true
 	}()
 
 	var payload bytes.Buffer
@@ -262,4 +266,17 @@ func (c *Client) UploadBlock(ctx context.Context, bt model.BlockType, num int) (
 		},
 		Data: payload.Bytes(),
 	}, nil
+}
+
+// logUploadCleanup logs the outcome of UploadBlock's end-upload cleanup. It
+// is called with the client's turn given back.
+func (c *Client) logUploadCleanup(err error) {
+	if c.opts.logger == nil {
+		return
+	}
+	if err != nil {
+		c.opts.logger.Debug("upload cleanup: end-upload failed (best-effort): %v", err)
+	} else {
+		c.opts.logger.Debug("upload cleanup: end-upload sent")
+	}
 }

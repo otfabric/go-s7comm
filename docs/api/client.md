@@ -71,7 +71,7 @@ No request is repeated by the client: ReadArea, WriteArea, CompareRead and Uploa
 
 #### Concurrency {#hdr-Concurrency}
 
-Concurrent use is safe, but all protocol operations are serialized per client instance. Only one request or connection transition is in flight at a time; long operations (e.g. UploadBlock) block other reads and writes on that client. A call that waits for its turn returns its context's error when that context ends. Typical use: Connect once, perform operations, then Close. Calling methods after Close returns ErrNotConnected. Close is safe to call more than once and from multiple goroutines; it ends the call in flight, and a call waiting for its turn, with ErrClosed, and does not wait for them. A Logger and a Dialer run while a call is in flight: they may call ConnectionInfo, PDUSize and Close, and must not call an operation or Connect of the same client.
+Concurrent use is safe, but all protocol operations are serialized per client instance. Only one request or connection transition is in flight at a time; long operations (e.g. UploadBlock) block other reads and writes on that client. A call that waits for its turn returns its context's error when that context ends. Typical use: Connect once, perform operations, then Close. Calling methods after Close returns ErrNotConnected. Close is safe to call more than once and from multiple goroutines; it ends the call in flight, and a call waiting for its turn, with ErrClosed, and does not wait for them. A Dialer runs while its Connect holds the client's turn: it may call ConnectionInfo, PDUSize and Close, and must not call an operation or Connect of the same client. A Logger runs on the goroutine of the call that logs, with the turn given back: it may call any method of the client.
 
 #### Time bounds {#hdr-Time_bounds}
 
@@ -171,7 +171,7 @@ func (c *Client) Close() error
 
 Close ends the session and closes the connection. On a client that is not connected it closes nothing and returns nil. Close is safe to call more than once and from multiple goroutines.
 
-Close ends the call in flight on this client and does not wait for it: a read, a write, an upload or Connect, also one that waits for its turn, returns an error that matches ErrClosed (a read: status transport-error). A call waiting for the peer returns at once, and so does one in a pause of WithRateLimit, which sends nothing more. Close may be called from a Logger or a Dialer of this client. Calls made after Close return ErrNotConnected until Connect succeeds again.
+Close ends the call in flight on this client and does not wait for it: a read, a write, an upload or Connect, also one that waits for its turn, returns an error that matches ErrClosed (a read: status transport-error). A call waiting for the peer returns at once, and so does one in a pause of WithRateLimit, which sends nothing more, and one waiting for its turn, also behind a Dialer that does not return. Close may be called from a Logger or a Dialer of this client. Calls made after Close return ErrNotConnected until Connect succeeds again.
 
 #### func (Client) Connect
 
@@ -485,7 +485,7 @@ type Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
 Dialer opens the transport connection to addr ("host:port"). It receives network "tcp". Like net.Dialer, it returns a non-nil connection exactly when the error is nil.
 
-The Dialer of WithDialer runs on the goroutine of Connect, while Connect holds the client's turn. It may call ConnectionInfo, PDUSize and Close of that client; Close ends the Connect that runs the Dialer, which then returns an error that matches ErrClosed. It must not call an operation or Connect of that client: such a call waits for the Connect that runs the Dialer, so it returns only when its own context ends, with that context's error. A Dialer that does not return normally is not recovered by the client: the unwinding reaches the caller of Connect, the session in place (if any) is kept, and the client's turn is given back.
+The Dialer of WithDialer runs on the goroutine of Connect, while Connect holds the client's turn. It may call ConnectionInfo, PDUSize and Close of that client; Close ends the Connect that runs the Dialer, which then returns an error that matches ErrClosed. It must not call an operation or Connect of that client: such a call waits for the Connect that runs the Dialer, so it returns only when its own context ends, with that context's error, or Close is called, with ErrClosed. A Dialer that does not return normally is not recovered by the client: the unwinding reaches the caller of Connect, the session in place (if any) is kept, and the client's turn is given back.
 
 ### type DiscoverOption
 
@@ -596,9 +596,9 @@ type Logger interface {
 }
 ```
 
-Logger is an optional printf-style sink for client diagnostics. Nil (the default when WithLogger is omitted) disables logging. Methods are invoked synchronously on the request path and must not block. Args follow fmt.Sprintf conventions (e.g. Error("Connect failed: %v", err)). Use NewSlogLogger to adapt a slog.Handler without changing this interface.
+Logger is an optional printf-style sink for client diagnostics. Nil (the default when WithLogger is omitted) disables logging. Methods are invoked synchronously, before the call that logs returns, and should not block: that call returns only once they do. Args follow fmt.Sprintf conventions (e.g. Error("Connect failed: %v", err)). Use NewSlogLogger to adapt a slog.Handler without changing this interface.
 
-The methods run on the goroutine of the call that logs (Connect, the cleanup of UploadBlock), while that call holds the client's turn. They may call ConnectionInfo, PDUSize and Close of that client; Close ends the call that logs, as it ends any call in flight. They must not call an operation or Connect of that client: such a call waits for the call that logs, so it returns only when its own context ends, with that context's error. A method that does not return normally is not recovered by the client: the unwinding reaches the caller of the call that logs, and the client's turn is given back, so the client stays usable.
+The methods run on the goroutine of the call that logs (Connect, the cleanup of UploadBlock), after that call has given the client's turn back: a method that blocks delays that call only, and other calls of the client go on. They may call any method of that client, Close and its operations included; the call that logs returns its own outcome. A method that does not return normally is not recovered by the client: the unwinding reaches the caller of the call that logs, and the client stays usable.
 
 #### func NewSlogLogger
 

@@ -111,9 +111,11 @@
 // Connect once, perform operations, then Close. Calling methods after Close
 // returns ErrNotConnected. Close is safe to call more than once and from
 // multiple goroutines; it ends the call in flight, and a call waiting for its
-// turn, with ErrClosed, and does not wait for them. A Logger and a Dialer run
-// while a call is in flight: they may call ConnectionInfo, PDUSize and Close,
-// and must not call an operation or Connect of the same client.
+// turn, with ErrClosed, and does not wait for them. A Dialer runs while its
+// Connect holds the client's turn: it may call ConnectionInfo, PDUSize and
+// Close, and must not call an operation or Connect of the same client. A
+// Logger runs on the goroutine of the call that logs, with the turn given
+// back: it may call any method of the client.
 //
 // # Time bounds
 //

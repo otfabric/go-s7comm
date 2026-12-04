@@ -37,19 +37,19 @@ type options struct {
 
 // Logger is an optional printf-style sink for client diagnostics.
 // Nil (the default when WithLogger is omitted) disables logging.
-// Methods are invoked synchronously on the request path and must not block.
+// Methods are invoked synchronously, before the call that logs returns, and
+// should not block: that call returns only once they do.
 // Args follow fmt.Sprintf conventions (e.g. Error("Connect failed: %v", err)).
 // Use NewSlogLogger to adapt a slog.Handler without changing this interface.
 //
 // The methods run on the goroutine of the call that logs (Connect, the
-// cleanup of UploadBlock), while that call holds the client's turn. They may
-// call ConnectionInfo, PDUSize and Close of that client; Close ends the call
-// that logs, as it ends any call in flight. They must not call an operation
-// or Connect of that client: such a call waits for the call that logs, so it
-// returns only when its own context ends, with that context's error. A method
+// cleanup of UploadBlock), after that call has given the client's turn
+// back: a method that blocks delays that call only, and other calls of the
+// client go on. They may call any method of that client, Close and its
+// operations included; the call that logs returns its own outcome. A method
 // that does not return normally is not recovered by the client: the
-// unwinding reaches the caller of the call that logs, and the client's turn
-// is given back, so the client stays usable.
+// unwinding reaches the caller of the call that logs, and the client stays
+// usable.
 type Logger interface {
 	Debug(msg string, args ...any)
 	Info(msg string, args ...any)
@@ -142,7 +142,7 @@ func WithLogger(l Logger) Option {
 // returns an error that matches ErrClosed. It must not call an operation or
 // Connect of that client: such a call waits for the Connect that runs the
 // Dialer, so it returns only when its own context ends, with that context's
-// error. A Dialer that does not return normally is not recovered by the
+// error, or Close is called, with ErrClosed. A Dialer that does not return normally is not recovered by the
 // client: the unwinding reaches the caller of Connect, the session in place
 // (if any) is kept, and the client's turn is given back.
 type Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
