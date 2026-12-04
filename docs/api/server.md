@@ -246,9 +246,15 @@ type Config struct {
 	// closed (ConnectionEvent). OnRequest, when set, is told the outcome of
 	// each PDU the server refuses or negotiates and of each item it refuses
 	// or a hook decides (RequestEvent). Both run synchronously on the
-	// connection's goroutine (a connection closed on accept at the bound of
-	// the handshakes: on the goroutine of Serve, which accepts no
-	// connection meanwhile) and must return at once. They run with no lock
+	// connection's goroutine and must return at once. Connections closed on
+	// accept at the bound of the handshakes are reported apart, off the
+	// accept loop: by one goroutine of the server, which reports those
+	// counted since its previous report as one event (ConnectionEvent.Count)
+	// and one Warn line of the Logger. While that goroutine is in the
+	// Logger or OnConnection, refusals go on being counted
+	// (HandshakeRefusals) and are reported together once it returns; Close
+	// does not wait for it there, and nothing is reported after Close. Serve
+	// runs no application code for a refusal. They run with no lock
 	// held: they may call Read and Write of the server (a hook that stops
 	// it calls go Close(), as above). The facts of a Write Var job without
 	// OnWrite are reported once the job is applied. A panic in them is
@@ -305,6 +311,13 @@ type ConnectionEvent struct {
 	// the transport or the COTP handshake (an ended IdleTimeout matches
 	// context.DeadlineExceeded). Nil for ConnOpened.
 	Err error
+	// Count is the number of connections the event reports: 1, except for
+	// connections closed on accept at the bound of the connections in their
+	// handshake (ErrConnectionLimit, Peer.Conn 0). Those are reported off
+	// the accept loop, together: Count is then the number closed since the
+	// previous such event, at least 1, and Peer is that of the last one.
+	// Since v0.22.0.
+	Count int
 }
 ```
 
@@ -458,6 +471,8 @@ type Server struct {
 
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 
+	// refused counts and reports the connections closed on accept.
+
 }
 ```
 
@@ -478,6 +493,14 @@ func (s *Server) Close() error
 ```
 
 Close stops all listeners and closes every connection, then waits for their goroutines: when it returns, no goroutine of an accepted connection is running or still to start. Close is safe to call more than once and from multiple goroutines; every call waits and returns nil. It ends the context of Config.OnWrite and waits for a hook in progress: a hook calls go Close(), not Close.
+
+#### func (Server) HandshakeRefusals
+
+```go
+func (s *Server) HandshakeRefusals() uint64
+```
+
+HandshakeRefusals returns the number of connections Serve has closed on accept since New because the connections in their handshake were at their bound (in all, or from the connection's source). Every one is counted, also those that OnConnection is not told about because Close came first. Since v0.22.0.
 
 #### func (Server) ListenAndServe
 

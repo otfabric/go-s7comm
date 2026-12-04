@@ -96,7 +96,7 @@ func (f *admissionFacts) counts() (asked, onAccept, afterRequest int) {
 		switch {
 		case !errors.Is(ev.Err, ErrConnectionLimit):
 		case ev.Peer.Conn == 0:
-			onAccept++
+			onAccept += ev.Count // reported together (ConnectionEvent.Count)
 		default:
 			afterRequest++
 		}

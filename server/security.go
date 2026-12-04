@@ -118,6 +118,13 @@ type ConnectionEvent struct {
 	// the transport or the COTP handshake (an ended IdleTimeout matches
 	// context.DeadlineExceeded). Nil for ConnOpened.
 	Err error
+	// Count is the number of connections the event reports: 1, except for
+	// connections closed on accept at the bound of the connections in their
+	// handshake (ErrConnectionLimit, Peer.Conn 0). Those are reported off
+	// the accept loop, together: Count is then the number closed since the
+	// previous such event, at least 1, and Peer is that of the last one.
+	// Since v0.22.0.
+	Count int
 }
 
 // Outcome is what a RequestEvent reports.
@@ -276,6 +283,9 @@ func (s *Server) observeConn(ev ConnectionEvent) {
 		return
 	}
 	defer s.recoverObserver("OnConnection")
+	if ev.Count == 0 {
+		ev.Count = 1
+	}
 	ev.Peer.CallingTSAP, ev.Peer.CalledTSAP = bytes.Clone(ev.Peer.CallingTSAP), bytes.Clone(ev.Peer.CalledTSAP)
 	s.cfg.OnConnection(ev)
 }

@@ -799,6 +799,7 @@ func (s *Server) RegisterArea(area Area, data []byte, opts AreaOptions) error //
 func (s *Server) Read(area Area, db, start, size int) ([]byte, error)         // host side, a copy
 func (s *Server) Write(area Area, db, start int, data []byte) error           // host side; ReadOnly does not apply
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error            // ErrServerClosed after Close, ctx.Err() when ctx ends
+func (s *Server) HandshakeRefusals() uint64                                   // connections closed on accept at the bound of the handshakes, since New
 func (s *Server) ListenAndServe(ctx context.Context, address string) error
 func (s *Server) Close() error                                                // closes listeners and connections, waits for every connection goroutine; safe from multiple goroutines
 
@@ -826,6 +827,7 @@ type ConnectionEvent struct {
     State ConnState // ConnRefused, ConnOpened, ConnClosed
     Peer  Peer
     Err   error     // ErrConnectionLimit, ErrNotAdmitted, ErrDecisionFailed, ErrMalformedPDU, ErrCallbackExited, ErrServerClosed, or the transport's
+    Count int       // 1; for connections closed on accept at the bound of the handshakes, those since the previous such event
 }
 type RequestEvent struct {
     Outcome                    Outcome  // OutcomeSetup, OutcomeNotServed, OutcomeMalformed, OutcomeTooLarge, OutcomeItemRefused, OutcomeItemAllowed, OutcomeItemDenied, OutcomeItemFailed, OutcomeItemLate

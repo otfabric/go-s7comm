@@ -138,9 +138,15 @@ type Config struct {
 	// closed (ConnectionEvent). OnRequest, when set, is told the outcome of
 	// each PDU the server refuses or negotiates and of each item it refuses
 	// or a hook decides (RequestEvent). Both run synchronously on the
-	// connection's goroutine (a connection closed on accept at the bound of
-	// the handshakes: on the goroutine of Serve, which accepts no
-	// connection meanwhile) and must return at once. They run with no lock
+	// connection's goroutine and must return at once. Connections closed on
+	// accept at the bound of the handshakes are reported apart, off the
+	// accept loop: by one goroutine of the server, which reports those
+	// counted since its previous report as one event (ConnectionEvent.Count)
+	// and one Warn line of the Logger. While that goroutine is in the
+	// Logger or OnConnection, refusals go on being counted
+	// (HandshakeRefusals) and are reported together once it returns; Close
+	// does not wait for it there, and nothing is reported after Close. Serve
+	// runs no application code for a refusal. They run with no lock
 	// held: they may call Read and Write of the server (a hook that stops
 	// it calls go Close(), as above). The facts of a Write Var job without
 	// OnWrite are reported once the job is applied. A panic in them is
@@ -232,6 +238,8 @@ type Server struct {
 	endHooks context.CancelFunc
 
 	nextConn atomic.Uint64
+	// refused counts and reports the connections closed on accept.
+	refused *refusals
 
 	afterAddConn func()
 }
@@ -253,6 +261,7 @@ func New(cfg Config) (*Server, error) {
 		conns:            make(map[net.Conn]struct{}),
 		sessions:         make(chan struct{}, cfg.MaxConnections),
 		pendingBy:        make(map[string]int),
+		refused:          newRefusals(),
 		pendingCap:       pendingCap,
 		pendingPerSource: sourceShare(cfg.MaxHandshakesPerSource, pendingCap),
 	}, nil
@@ -332,12 +341,14 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			return err
 		}
-		src := sourceOf(raw.RemoteAddr())
+		remote := raw.RemoteAddr()
+		src := sourceOf(remote)
 		switch s.addConn(raw, src) {
 		case connLimit:
-			s.cfg.Logger.Warn("s7 connection refused: handshake limit reached", "remote", raw.RemoteAddr().String(), "limit", s.pendingCap, "perSource", s.pendingPerSource)
+			// Counted here and reported by the refusals' reporter: the
+			// accept loop runs no application code.
 			_ = raw.Close()
-			s.observeConn(ConnectionEvent{State: ConnRefused, Peer: peerOf(0, raw.RemoteAddr(), nil), Err: ErrConnectionLimit})
+			s.refused.count(remote, s.reportRefusals)
 			continue
 		case connClosed:
 			_ = raw.Close()
@@ -373,6 +384,7 @@ func (s *Server) Close() error {
 	}
 	s.closed = true
 	s.endHooks()
+	s.refused.close()
 	for ln := range s.listeners {
 		_ = ln.Close()
 	}
@@ -382,6 +394,29 @@ func (s *Server) Close() error {
 	s.mu.Unlock()
 	s.wg.Wait()
 	return nil
+}
+
+// HandshakeRefusals returns the number of connections Serve has closed on
+// accept since New because the connections in their handshake were at
+// their bound (in all, or from the connection's source). Every one is
+// counted, also those that OnConnection is not told about because Close
+// came first. Since v0.22.0.
+func (s *Server) HandshakeRefusals() uint64 {
+	return s.refused.totalCount()
+}
+
+// reportRefusals reports n refusals at the bound of the handshakes, the last
+// from last, on the refusals' reporter goroutine: one Warn line and one
+// ConnectionEvent with Count n. A panic in the Logger or the observer is
+// recovered; it ends this report only.
+func (s *Server) reportRefusals(n int, last net.Addr) {
+	defer func() { _ = recover() }()
+	remote := ""
+	if last != nil {
+		remote = last.String()
+	}
+	s.cfg.Logger.Warn("s7 connections refused: handshake limit reached", "count", n, "remote", remote, "limit", s.pendingCap, "perSource", s.pendingPerSource)
+	s.observeConn(ConnectionEvent{State: ConnRefused, Peer: peerOf(0, last, nil), Err: ErrConnectionLimit, Count: n})
 }
 
 func (s *Server) isClosed() bool {
