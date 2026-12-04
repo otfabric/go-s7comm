@@ -203,12 +203,11 @@ func Discover(ctx context.Context, cidr string, opts ...DiscoverOption) ([]Disco
 			cur = &j
 			r := probeS7(ctx, j.ip, 102, dOpts)
 			cur = nil
-			select {
-			case <-ctx.Done():
+			if ctx.Err() != nil {
 				returned = true
 				return
-			case out <- indexed{j.i, r}:
 			}
+			out <- indexed{j.i, r} // out has a place for every host
 		}
 		returned = true
 	}
