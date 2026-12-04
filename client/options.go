@@ -155,7 +155,10 @@ func WithLogger(l Logger) Option {
 // or the connection it returned during the setup, that panics or calls
 // runtime.Goexit fails its Connect with an error; the session in place, if
 // any, is kept. Close waits at most the bound of WithTimeout for the Close
-// of a connection the Dialer returned.
+// of a connection the Dialer returned. One that has not returned then is
+// counted (Client.AbandonedCloses) until it returns; meanwhile Connect waits
+// for it at most that bound and returns ErrCloseInProgress, so the client
+// never runs two such Closes at once.
 type Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // WithDialer sets the function that opens the TCP connection of Connect, for

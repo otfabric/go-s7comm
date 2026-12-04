@@ -1,5 +1,80 @@
 # go-s7comm Releases
 
+## v0.25.0
+
+**Date:** 2026-12-05
+**Previous release:** v0.24.1
+
+Minor release. What `Close` waits for is bounded and counted.
+
+Package `server`:
+- `Close` closes the listeners and connections concurrently and waits at most `Config.CloseTimeout` (5 s by default);
+- a panic value of application code is rendered without calling its methods, and the error `Admit` returns is inspected as application code;
+- the `Logger`'s line about a listener is written by a goroutine of the server, through a bounded queue that counts what it drops.
+
+Package `client`:
+- the `Close` of a connection the `Dialer` returned that outlasts the bound of `WithTimeout` is counted, and no new session is installed until it returns.
+
+One field, one constant, two methods and one error are added to the exported API (gorelease: compatible). Behaviour changes are listed under "Breaking".
+
+### Breaking
+
+- **`Server.Close` is bounded by `Config.CloseTimeout` (default 5 s).** Before, `Close` closed the listeners and connections one after another and waited, without a bound, for each `Close` and for every connection goroutine to leave library code.
+  - Now it closes them concurrently, each on a goroutine of its own, and returns once they have returned and no connection goroutine runs library code, or when `CloseTimeout` has passed. A `Close` that has not returned by then, and a connection goroutine still reading a connection whose `Close` has not returned, keep running and are counted by `AbandonedCallbacks`.
+  - The connection goroutine's own `Close` of its connection runs as application code: `Close` does not wait for it, and counts it.
+  - Who notices: a host that supplies its own listener or connections (`Serve`) whose `Close` can take long, for example `crypto/tls`, whose `Close` sends close_notify and can take up to 5 s when the peer does not read; and a host that relied on `Close` returning only once every such `Close` had returned.
+  - Migration: poll `AbandonedCallbacks` until it is 0 when you must know that no code of the server runs any more, or raise `CloseTimeout`.
+- **The `Logger`'s line "s7 server listening" is written by a goroutine of the server.** Before, `Serve` wrote it on its own goroutine before the first `Accept`. Now it may follow the lines of the first connections. At most 16 such lines wait for the `Logger`; past that, and at `Close`, a line is dropped and counted (`DroppedLogRecords`).
+  - Who notices: a test or a supervisor that reads that line as the signal that the server accepts.
+  - Migration: wait for `Serve` or `ListenAndServe` to be running (for example, dial the address) instead of the log line.
+- **A panic value of an application type is rendered by its type.** The Error line of a hook or observer that panicked (`panic` attribute) and the error of a refusal after `Admit` panicked (`ErrDecisionFailed`) now name a value of an application type as `panic value of type T`. A string, a bool, a number, or an error of the Go runtime, `errors.New` or `fmt.Errorf` is still rendered as its text. Before, the value was formatted with `fmt`, which runs its `String`, `Error` or `Format` method.
+  - Who notices: log processing that matches the text of an application's panic values.
+  - Migration: panic with a string, or with an `errors.New` or `fmt.Errorf` error, to keep the text.
+- **With a custom `Dialer`, `Connect` returns `ErrCloseInProgress` while the `Close` of an earlier connection has not returned.** `Close`, and the end of a session after a failed call, wait at most the bound of `WithTimeout` for that `Close`, as before. Now such a `Close` that has not returned is counted (`AbandonedCloses`) and keeps the client from installing a new session: `Connect` waits for it at most the bound of `WithTimeout`, or until its context ends or `Close` is called, and then returns `ErrCloseInProgress`. Before, each such `Close` left a goroutine that nothing counted, and repeated `Close` and `Connect` cycles accumulated them.
+  - Who notices: an application whose `Dialer` returns connections whose `Close` can block beyond the bound of `WithTimeout`.
+  - Migration: retry `Connect` on `ErrCloseInProgress`; read `AbandonedCloses` for the count.
+
+### Added
+
+- `server.Config.CloseTimeout` and `server.DefaultCloseTimeout`: the bound of `Close`.
+- `server.Server.DroppedLogRecords`: the lines about listeners the `Logger` did not get.
+- `client.Client.AbandonedCloses`: the `Close` calls of a `Dialer`'s connection that the client stopped waiting for and that have not returned (0 or 1).
+- `client.ErrCloseInProgress`: `Connect` gave up waiting for such a `Close`, or found it running when it would install its session; nothing was installed.
+
+### Fixed
+
+- `server`: `Close` waited without bound when the value of a panic in `Admit`, a hook or an observer had a `String` or `Error` method that blocked, or when the error `Admit` returned had an `Is` or `Unwrap` method that blocked. Those methods ran on the connection goroutine while it counted as running library code. The panic value is now rendered without calling its methods, and the error is inspected while the goroutine counts as running application code.
+- `server`: one listener or connection whose `Close` blocked held `Close`, and the `Close` of every other listener and connection, without bound.
+- `server`: a `Logger` whose handler blocked on the line about a listener delayed every client of that listener.
+- `client`: the `Close` of a `Dialer`'s connection that outlasted the bound of `WithTimeout` left a goroutine that nothing counted or bounded.
+
+### Documentation
+
+- ARCHITECTURE.md: the rows of `Admit`, the line about a listener, the application's listener and connections, and the `Dialer`'s connection in "Application code"; the goroutines of a `Client` and a `Server`.
+- API.md, ERRORS.md (`ErrCloseInProgress`, `ErrDecisionFailed`), LIMITATIONS.md, OBSERVABILITY.md (the listening line, the rendering of panic values), SECURITY.md (the request in flight at `Close`); the comments of `Server.Close`, `AbandonedCallbacks`, `Config.Logger`, `Client.Close` and `Dialer` (docs/api regenerated).
+- TESTING.md: rows C1, C5, C6, C10 and C11.
+
+### Tests
+
+Each fails on v0.24.1.
+- `server/close_bounds_test.go` (synctest):
+  - C10, C11: `TestC11CloseDoesNotWaitForABlockingPanicValue`. `Admit`, `OnConnection`, `OnRequest`, `CheckRead`, `CheckReadContext` and `OnWrite` each panic with a value whose methods block. None of its methods is called, and `Close` returns at once.
+  - C1, C11: `TestC11CloseDoesNotWaitForABlockingAdmitError`. The `Is` method of the error `Admit` returned is held. Another client is served, `Close` returns at once, and `AbandonedCallbacks` is 1 until it returns.
+  - C1, C11: `TestC1ABlockedListeningLineLeavesClientsServed`. With the line about the listener held in the `Logger`, a client is accepted and served.
+  - C10: `TestC10ALoggerThatEndsTheNotices`, `TestAListenerCloseThatPanics`.
+  - C11: `TestC11CloseDoesNotWaitForAHeldTransportClose`. With every connection's `Close` held, `Close` returns after exactly `CloseTimeout`, and only goroutines inside the application's transport are left, each counted.
+- `client/close_count_test.go` (synctest), C6: `TestC6RepeatedCloseTimeoutsDoNotAccumulate`, `TestAReplacementIsNotInstalledWhileACloseRuns`. Close and Connect cycles with held connection `Close` calls leave one such goroutine, not one per cycle.
+- New, for the new API: `TestC5ListeningLinesAreBoundedAndCounted`, `TestNoticesStopBetweenLines`, `TestCloseTimeoutIsExact`, `TestNegativeCloseTimeout`, `TestAConnectWaitsForACloseInProgress`; `internal/panicval`: `TestString`.
+- `TestAHeldListenerCloseHoldsOnlyClose` now also checks that `Close` returns after `CloseTimeout` while the listener's `Close` is held, and counts it.
+
+### Consumers
+
+Every otfabric module that requires go-s7comm (go.mod files of the organisation):
+- s7commctl (v0.24.0): uses the client with its own `Dialer` (`netdial`: TCP, optionally through SOCKS5), whose connections close promptly; it does not use the server. No code change; it moves to v0.25.0 in its own change.
+- snap7-interop `own/go-s7comm` (v0.19.0): runs the server with `ListenAndServe`, no `Logger` and no application listener; `Close` closes TCP connections, which return promptly. No code change needed when it moves.
+
+---
+
 ## v0.24.1
 
 **Date:** 2026-12-05

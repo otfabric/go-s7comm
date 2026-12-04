@@ -75,7 +75,7 @@ Concurrent use is safe, but the protocol operations of a client are serialized: 
 
 Connect does not hold the turn while it dials, completes the COTP handshake and sets up the session, for every candidate of auto rack/slot: operations go on over the previously established session meanwhile, and one called when no session is in place returns ErrNotConnected at once. Connect takes the turn only to install the new session, once the operation in flight has ended. Connects run one at a time; one that waits for another returns ErrConnectInProgress after the bound of WithTimeout.
 
-Close is safe to call more than once and from multiple goroutines; it ends the call in flight, a call waiting for its turn and a Connect in progress with ErrClosed, and does not wait for them. It waits at most the bound of WithTimeout for the Close of a connection a Dialer returned.
+Close is safe to call more than once and from multiple goroutines; it ends the call in flight, a call waiting for its turn and a Connect in progress with ErrClosed, and does not wait for them. It waits at most the bound of WithTimeout for the Close of a connection a Dialer returned; one that has not returned then is counted by AbandonedCloses until it does, and meanwhile Connect returns ErrCloseInProgress after that bound.
 
 A Dialer runs on a goroutine of the client, without the turn. It may call any method of its client: an operation runs on the session in place, Close ends the Connect that runs the Dialer, and Connect returns ErrInDialer (with the Dialer's context) or ErrConnectInProgress. A Dialer that does not return keeps the client's connect slot, so the client never runs two Dialers at once; the Connect that called it returns when its context ends or Close is called. A Logger runs on the goroutine of the call that logs, with the turn given back: it may call any method of the client.
 
@@ -94,6 +94,12 @@ ConnectionInfo() is the canonical source for negotiated connection state; Connec
 Package client provides a high-level S7 client API.
 
 ## Variables
+
+```go
+var ErrCloseInProgress = errors.New("the close of an earlier connection of the client has not returned")
+```
+
+ErrCloseInProgress is returned by a Connect while the Close of a connection that the client's Dialer returned has not returned: the client waited for it at most the bound of WithTimeout (5 s when WithTimeout is 0) and gave up. Nothing was installed. The client never runs two such Closes at once, so they do not accumulate (Client.AbandonedCloses). Since v0.25.0.
 
 ```go
 var ErrClosed = errors.New("client closed")
@@ -159,7 +165,12 @@ ConsolidateSpans merges adjacent probes (by step) with the same status into span
 
 ```go
 type Client struct {
-	// contains filtered or unexported fields
+
+	// closers counts the goroutines closing a connection the Dialer
+	// returned (closeConn), abandoned those of them closeConn stopped
+	// waiting for; closersIdle is closed when closers drops to 0, nil while
+	// it is 0. Guarded by mu. They belong to the client, across Connects.
+
 }
 ```
 
@@ -172,6 +183,14 @@ func New(host string, opts ...Option) *Client
 ```
 
 New creates a new S7 client for the given host
+
+#### func (Client) AbandonedCloses
+
+```go
+func (c *Client) AbandonedCloses() int
+```
+
+AbandonedCloses returns the number of Closes of a connection the Dialer returned that the client stopped waiting for, after the bound of WithTimeout, and that have not returned yet: 0 or 1. Each is counted until it returns, across Close and Connect. While one runs, Connect waits for it at most the bound of WithTimeout and then returns ErrCloseInProgress, so they do not accumulate. Since v0.25.0.
 
 #### func (Client) BlockCounts
 
@@ -189,7 +208,7 @@ func (c *Client) Close() error
 
 Close ends the session and closes the connection. On a client that is not connected it closes nothing and returns nil. Close is safe to call more than once and from multiple goroutines.
 
-Close ends the call in flight on this client and does not wait for it: a read, a write, an upload or Connect, also one that waits for its turn, returns an error that matches ErrClosed (a read: status transport-error). A call waiting for the peer returns at once, and so does one in a pause of WithRateLimit, which sends nothing more, and one waiting for its turn, also behind a Dialer that does not return. Close may be called from a Logger or a Dialer of this client. Calls made after Close return ErrNotConnected until Connect succeeds again.
+Close ends the call in flight on this client and does not wait for it: a read, a write, an upload or Connect, also one that waits for its turn, returns an error that matches ErrClosed (a read: status transport-error). A call waiting for the peer returns at once, and so does one in a pause of WithRateLimit, which sends nothing more, and one waiting for its turn, also behind a Dialer that does not return. With a custom Dialer, Close waits at most the bound of WithTimeout for the connection's Close and then returns an error that matches context.DeadlineExceeded; that Close is counted by AbandonedCloses until it returns. Close may be called from a Logger or a Dialer of this client. Calls made after Close return ErrNotConnected until Connect succeeds again.
 
 #### func (Client) Connect
 
@@ -205,7 +224,7 @@ A session ends with Close, and when a later call is given up after its request w
 
 The negotiated PDU size (PDUSize) is at most the size proposed with WithMaxPDU, and an answer longer than it is refused with an error that matches ErrProtocolFailure.
 
-WithTimeout bounds each step of each candidate (the dial, the COTP handshake, the setup) and the wait for the turn to install the session. Connect returns when ctx ends, with ctx's error, and when Close is called, with an error that matches ErrClosed, also while the Dialer has not returned. Its attempt is then abandoned: it installs nothing and closes the connection it opened. The Connects of a client run one at a time. A Connect waits for the one in progress until ctx ends, Close is called or the bound of WithTimeout (5 s when it is 0) passes, and then returns ErrConnectInProgress. An abandoned attempt keeps its place until its Dialer has returned, so the client never runs two Dialers at once. A Connect called from the Dialer of the Connect in progress returns ErrInDialer, or ErrConnectInProgress (see ErrInDialer).
+WithTimeout bounds each step of each candidate (the dial, the COTP handshake, the setup) and the wait for the turn to install the session. Connect returns when ctx ends, with ctx's error, and when Close is called, with an error that matches ErrClosed, also while the Dialer has not returned. Its attempt is then abandoned: it installs nothing and closes the connection it opened. The Connects of a client run one at a time. A Connect waits for the one in progress until ctx ends, Close is called or the bound of WithTimeout (5 s when it is 0) passes, and then returns ErrConnectInProgress. An abandoned attempt keeps its place until its Dialer has returned, so the client never runs two Dialers at once. A Connect called from the Dialer of the Connect in progress returns ErrInDialer, or ErrConnectInProgress (see ErrInDialer). Likewise, while the Close of an earlier connection the Dialer returned has not returned (Close and a failed call wait for it at most the bound of WithTimeout), Connect waits for it at most that bound and then returns ErrCloseInProgress; the client never runs two such Closes at once.
 
 #### func (Client) ConnectionInfo
 
@@ -514,7 +533,7 @@ The Dialer of WithDialer runs on a goroutine of the client, not on the goroutine
   - Close ends the Connect that runs the Dialer, which then returns an error that matches ErrClosed;
   - Connect returns ErrInDialer when it is called with the Dialer's context, or one derived from it, and otherwise ErrConnectInProgress after the bound of WithTimeout (5 s when WithTimeout is 0).
 
-Connect returns when its context ends or Close is called, also while the Dialer has not returned. The Dialer keeps the client's connect slot until it returns, so the client never runs two Dialers at once; a connection it returns after its Connect returned is closed, never installed. A Dialer, or the connection it returned during the setup, that panics or calls runtime.Goexit fails its Connect with an error; the session in place, if any, is kept. Close waits at most the bound of WithTimeout for the Close of a connection the Dialer returned.
+Connect returns when its context ends or Close is called, also while the Dialer has not returned. The Dialer keeps the client's connect slot until it returns, so the client never runs two Dialers at once; a connection it returns after its Connect returned is closed, never installed. A Dialer, or the connection it returned during the setup, that panics or calls runtime.Goexit fails its Connect with an error; the session in place, if any, is kept. Close waits at most the bound of WithTimeout for the Close of a connection the Dialer returned. One that has not returned then is counted (Client.AbandonedCloses) until it returns; meanwhile Connect waits for it at most that bound and returns ErrCloseInProgress, so the client never runs two such Closes at once.
 
 ### type DiscoverOption
 

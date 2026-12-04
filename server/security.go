@@ -11,6 +11,7 @@ import (
 	"net"
 
 	"github.com/otfabric/go-cotp"
+	"github.com/otfabric/go-s7comm/internal/panicval"
 	"github.com/otfabric/go-s7comm/wire"
 )
 
@@ -238,7 +239,7 @@ func (s *Server) admitter(c *connection) func(context.Context, cotp.ConnectIndic
 		}
 		p := c.peer
 		p.CallingTSAP, p.CalledTSAP = bytes.Clone(p.CallingTSAP), bytes.Clone(p.CalledTSAP)
-		err, failed := s.admit(ctx, p)
+		err, unknown, failed := s.admit(ctx, p)
 		switch {
 		case failed != nil:
 			c.refusal = failed
@@ -246,7 +247,7 @@ func (s *Server) admitter(c *connection) func(context.Context, cotp.ConnectIndic
 		case err != nil:
 			c.refusal = errors.Join(ErrNotAdmitted, err)
 			reason := cotp.ReasonNotSpecified
-			if errors.Is(err, ErrAddressUnknown) {
+			if unknown {
 				reason = cotp.ReasonAddressUnknown
 			}
 			return cotp.AcceptDecision{Action: cotp.ConnectReject, RejectReason: reason}, nil
@@ -259,28 +260,32 @@ func (s *Server) admitter(c *connection) func(context.Context, cotp.ConnectIndic
 // it with reason 1 (congestion at TSAP) when none is free.
 func (s *Server) accept(c *connection) cotp.AcceptDecision {
 	if !s.admitSession(c) {
-		c.refusal = ErrConnectionLimit
+		c.refusal, c.atLimit = ErrConnectionLimit, true
 		return cotp.AcceptDecision{Action: cotp.ConnectReject, RejectReason: cotp.ReasonCongestionAtTSAP}
 	}
 	return cotp.AcceptDecision{Action: cotp.ConnectAccept}
 }
 
-// admit asks Config.Admit. failed is set when it panicked, or allowed after
-// ctx ended (the handshake timeout, or Close): the connection is then
-// closed without a disconnect request.
-func (s *Server) admit(ctx context.Context, p Peer) (err, failed error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err, failed = nil, fmt.Errorf("%w: Admit panicked: %v", ErrDecisionFailed, r)
-		}
-	}()
+// admit asks Config.Admit. unknown reports whether the error it returned
+// matches ErrAddressUnknown: that error is the application's, so errors.Is
+// runs its methods, as application code, here. failed is set when Admit or
+// such a method panicked, or when Admit allowed after ctx ended (the
+// handshake timeout, or Close): the connection is then closed without a
+// disconnect request. A panic value is rendered without calling its
+// methods (panicval).
+func (s *Server) admit(ctx context.Context, p Peer) (err error, unknown bool, failed error) {
 	s.enterApp()
 	defer s.leaveApp()
+	defer func() {
+		if r := recover(); r != nil {
+			err, unknown, failed = nil, false, fmt.Errorf("%w: Admit panicked: %s", ErrDecisionFailed, panicval.String(r))
+		}
+	}()
 	err = s.cfg.Admit(ctx, p)
 	if err == nil && ctx.Err() != nil {
-		return nil, fmt.Errorf("%w: Admit allowed after its context ended: %w", ErrDecisionFailed, context.Cause(ctx))
+		return nil, false, fmt.Errorf("%w: Admit allowed after its context ended: %w", ErrDecisionFailed, context.Cause(ctx))
 	}
-	return err, nil
+	return err, err != nil && errors.Is(err, ErrAddressUnknown), nil
 }
 
 // observeConn reports a connection fact, on the goroutine of c, or of the
@@ -306,9 +311,11 @@ func (s *Server) observeConn(c *connection, ev ConnectionEvent) {
 	s.cfg.OnConnection(ev)
 }
 
+// recoverObserver, deferred, recovers an observer's panic and logs it. The
+// panic value is rendered without calling its methods (panicval).
 func recoverObserver(log *slog.Logger, name string) {
 	if r := recover(); r != nil {
-		log.Error("s7 server: observer panicked", "callback", name, "panic", fmt.Sprint(r))
+		log.Error("s7 server: observer panicked", "callback", name, "panic", panicval.String(r))
 	}
 }
 
@@ -398,10 +405,11 @@ func (s *session) settle(code byte) (byte, Outcome) {
 	return code, OutcomeItemAllowed
 }
 
-// recoverHook, deferred, turns a hook's panic into a refusal.
+// recoverHook, deferred, turns a hook's panic into a refusal. The panic
+// value is rendered without calling its methods (panicval).
 func (s *session) recoverHook(code *byte, o *Outcome) {
 	if r := recover(); r != nil {
-		s.log.Error("s7 server: hook panicked; item refused", "panic", fmt.Sprint(r))
+		s.log.Error("s7 server: hook panicked; item refused", "panic", panicval.String(r))
 		*code, *o = wire.RetCodeHWFault, OutcomeItemFailed
 	}
 }

@@ -41,6 +41,9 @@ const (
 	ipv6SourceBits = 64
 )
 
+// DefaultCloseTimeout is the bound of Close when Config.CloseTimeout is zero.
+const DefaultCloseTimeout = 5 * time.Second
+
 // ErrServerClosed is returned by Serve and ListenAndServe after Close.
 var ErrServerClosed = errors.New("s7 server: closed")
 
@@ -87,7 +90,21 @@ type Config struct {
 	// IdleTimeout closes a connection that sends no request for this long,
 	// or that does not take a response within this long. Zero means no limit.
 	IdleTimeout time.Duration
+	// CloseTimeout bounds Close: how long it waits for the Close of the
+	// listeners and connections it closes (they may be the application's:
+	// a crypto/tls connection's Close sends a close_notify alert, which can
+	// take up to 5 s when the peer does not read) and for the connection
+	// goroutines to leave library code. They are closed concurrently. Past
+	// the bound, Close returns and counts what still runs in
+	// Server.AbandonedCallbacks. Zero means DefaultCloseTimeout. Since
+	// v0.25.0.
+	CloseTimeout time.Duration
 	// Logger receives connection and request diagnostics. Nil discards them.
+	// It runs on a connection's goroutine as application code (Close does
+	// not wait for it). The line about a listener that Serve starts on is
+	// written by a goroutine of the server: such lines wait for it in a
+	// queue of 16; past that, and at Close, a line is dropped and counted
+	// (Server.DroppedLogRecords).
 	Logger *slog.Logger
 	// Admit, when set, decides each connection once its COTP connection
 	// request has been read, before the connection confirm is sent: nil
@@ -214,8 +231,11 @@ func (c Config) withDefaults() (Config, error) {
 	if c.MaxHandshakesPerSource < 0 {
 		return c, fmt.Errorf("s7 server: MaxHandshakesPerSource %d is negative", c.MaxHandshakesPerSource)
 	}
-	if c.HandshakeTimeout < 0 || c.IdleTimeout < 0 {
+	if c.HandshakeTimeout < 0 || c.IdleTimeout < 0 || c.CloseTimeout < 0 {
 		return c, errors.New("s7 server: negative timeout")
+	}
+	if c.CloseTimeout == 0 {
+		c.CloseTimeout = DefaultCloseTimeout
 	}
 	if c.Logger == nil {
 		c.Logger = slog.New(slog.DiscardHandler)
@@ -238,13 +258,16 @@ type Server struct {
 	closed    bool
 	// The connection goroutines, for Close (accounting.go): live counts
 	// those addConn registered that have not ended, busy those of them
-	// running library code rather than application code. Guarded by
-	// acctMu, which is taken inside mu (addConn) and never across
-	// application code; acctCond signals a change of busy or live.
+	// running library code rather than application code; closers counts
+	// the goroutines closing an application's listener or connection.
+	// Guarded by acctMu, which is taken inside mu (addConn) and never
+	// across application code; acctCond signals a change of busy, live or
+	// closers.
 	acctMu   sync.Mutex
 	acctCond sync.Cond
 	live     int
 	busy     int
+	closers  int
 	// appLog is set when Config.Logger is the application's: its handler
 	// is then run as application code (appHandler).
 	appLog bool
@@ -277,6 +300,8 @@ type Server struct {
 	nextConn atomic.Uint64
 	// refused counts and reports the connections closed on accept.
 	refused *refusals
+	// notes writes the Logger's lines about listeners (Serve).
+	notes *notices
 
 	afterAddConn func()
 }
@@ -306,6 +331,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.acctCond.L = &s.acctMu
 	s.placeCond.L = &s.mu
+	s.notes = newNotices(s.reportListening)
 	return s, nil
 }
 
@@ -367,7 +393,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer s.untrack(ln)
 	stop := context.AfterFunc(ctx, func() { _ = s.Close() })
 	defer stop()
-	s.cfg.Logger.Info("s7 server listening", "address", ln.Addr().String())
+	if s.appLog {
+		// Written by the server's notices goroutine.
+		s.notes.add(ln)
+	}
 	for {
 		raw, err := ln.Accept()
 		if err != nil {
@@ -391,7 +420,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			s.refuseApart(raw)
 			continue
 		case connClosed:
-			s.closeApart(raw)
+			s.closeAccepted(raw)
 			return ErrServerClosed
 		}
 		// A test seam: afterAddConn, when a test has set it, runs between
@@ -409,11 +438,16 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-// Close stops all listeners and closes every connection, then waits until
-// no connection goroutine runs library code: each has ended or is running
-// application code (Config.Admit, a hook, an observer or the Logger).
-// Those Close does not wait for: they are abandoned, and counted by
-// AbandonedCallbacks until they end. So is the goroutine that reports
+// Close stops all listeners and closes every connection, concurrently, then
+// waits until no connection goroutine runs library code and every such
+// Close has returned, at most Config.CloseTimeout. A connection goroutine
+// that is running application code (Config.Admit, a method of the error
+// Admit returned, a hook, an observer, the Logger or the Close of its
+// connection) is not waited for. Those, the Closes that have not returned
+// within the bound, and the connection goroutines still reading a
+// connection whose Close has not returned, are abandoned, and counted by
+// AbandonedCallbacks until they end, as is the goroutine that writes the
+// lines about listeners while in the Logger. So is the goroutine that reports
 // connections closed on accept, while it is in the Logger or OnConnection.
 // What an abandoned call returns changes nothing: an Admit refuses, a
 // CheckRead or OnWrite allow refuses the item and nothing is read or
@@ -427,7 +461,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // than once and from multiple goroutines; every call waits as above and
 // returns nil. A closed Server does not serve again. Since v0.23.0 Close
 // does not wait for application code; before, it waited for every
-// connection goroutine.
+// connection goroutine. Since v0.25.0 it closes the listeners and
+// connections concurrently, and its wait is bounded by
+// Config.CloseTimeout; before, it closed them one after another and waited
+// without a bound.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	var lns []net.Listener
@@ -441,16 +478,25 @@ func (s *Server) Close() error {
 	}
 	s.mu.Unlock()
 	// Listeners and connections may be the application's: they are closed
-	// with no lock held.
+	// with no lock held, each on a goroutine of its own, so that one whose
+	// Close blocks holds no other and Close waits for them within its bound.
 	for _, ln := range lns {
-		_ = ln.Close()
+		s.closeApart(ln)
 	}
 	for _, c := range conns {
-		_ = c.Close()
+		s.closeApart(c)
 	}
 	s.refused.close()
-	s.waitLibrary()
+	s.notes.close()
+	s.waitLibrary(s.cfg.CloseTimeout)
 	return nil
+}
+
+// DroppedLogRecords returns the number of lines about listeners (Serve)
+// that the Logger did not get since New: dropped because 16 were waiting
+// for it already, or because Close came first. Since v0.25.0.
+func (s *Server) DroppedLogRecords() uint64 {
+	return s.notes.droppedCount()
 }
 
 // HandshakeRefusals returns the number of connections Serve has closed on
@@ -474,6 +520,13 @@ func (s *Server) reportRefusals(n int, last net.Addr) {
 	}
 	s.cfg.Logger.Warn("s7 connections refused: handshake limit reached", "count", n, "remote", remote, "limit", s.pendingCap, "perSource", s.pendingPerSource)
 	s.observeConn(nil, ConnectionEvent{State: ConnRefused, Peer: peerOf(0, last, nil), Err: ErrConnectionLimit, Count: n})
+}
+
+// reportListening logs the line about a listener Serve starts on, on the
+// notices goroutine. A panic in the Logger is recovered; it drops the line.
+func (s *Server) reportListening(ln net.Listener) {
+	defer func() { _ = recover() }()
+	s.cfg.Logger.Info("s7 server listening", "address", ln.Addr().String())
 }
 
 func (s *Server) isClosed() bool {
@@ -509,7 +562,7 @@ const (
 // addConn registers c as a connection in its handshake and counts its
 // goroutine (startGoroutine), unless the server is closed (connClosed) or
 // the connections in their handshake are at their bound (connLimit): then
-// it counts the goroutine that closes c (refuseApart, closeApart). The
+// it counts the goroutine that closes c (refuseApart, closeAccepted). The
 // count is taken under mu, which Close holds while it marks the server
 // closed: Close therefore counts every connection it finds registered,
 // also one whose goroutine has not started yet. The share of c's source
@@ -586,9 +639,9 @@ func (s *Server) refuseApart(raw net.Conn) {
 	}()
 }
 
-// closeApart closes a connection accepted after Close, on a goroutine
+// closeAccepted closes a connection accepted after Close, on a goroutine
 // addConn counted.
-func (s *Server) closeApart(raw net.Conn) {
+func (s *Server) closeAccepted(raw net.Conn) {
 	go func() {
 		defer s.endGoroutine()
 		s.closeApp(raw)
@@ -787,6 +840,7 @@ type connection struct {
 	log       *slog.Logger // connLogger, set first on the goroutine
 	peer      Peer
 	refusal   error
+	atLimit   bool // refused at MaxConnections (refusal is ErrConnectionLimit)
 	opened    bool
 	source    string
 	session   bool
@@ -838,13 +892,21 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 	stopWatch := context.AfterFunc(hctx, func() {
 		defer close(watched)
 		if s.expire(c) {
+			// The connection may be the application's: this goroutine is
+			// counted while its Close runs, and a panic in it is contained.
+			s.startCloser()
+			defer s.endCloser()
 			closeContained(raw)
 		}
 	})
 	// endWatch stops the watch, or waits for the watch that has started.
+	// The watcher closes the connection, which may be the application's:
+	// waiting for it is waiting for application code.
 	endWatch := func() {
 		if !stopWatch() {
+			s.enterApp()
 			<-watched
+			s.leaveApp()
 		}
 	}
 	// The connection's address, read within the handshake's deadline: a
@@ -880,7 +942,7 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 	if !ended {
 		// The result came after the handshake ended: it is discarded.
 		if err == nil {
-			_ = conn.Close()
+			_ = conn.Close() // through appConn: as application code
 			err = fmt.Errorf("s7 server: handshake ended: %w", hctx.Err())
 		}
 	}
@@ -888,7 +950,9 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 		if c.refusal != nil {
 			err = c.refusal
 		}
-		if errors.Is(err, ErrConnectionLimit) {
+		// The error may hold the application's (Admit, the connection's):
+		// the library does not inspect it.
+		if c.atLimit {
 			log.Warn("s7 connection refused: limit reached", "limit", s.cfg.MaxConnections)
 		} else {
 			log.Debug("s7 connection: COTP handshake failed or refused", "error", err)
@@ -896,7 +960,7 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 		s.observeConn(c, ConnectionEvent{State: ConnRefused, Peer: c.peer, Err: err})
 		return
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = conn.Close() }() // through appConn
 	c.opened = true
 	log.Info("s7 connection open")
 	s.observeConn(c, ConnectionEvent{State: ConnOpened, Peer: c.peer})
