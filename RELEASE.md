@@ -3,11 +3,15 @@
 ## v0.20.0
 
 **Date:** 2026-12-04
-**Previous release:** v0.19.1
+**Previous release:** v0.19.0
 
-Minor release; it follows v0.19.1. Package `server` counts the connections in their COTP handshake apart from the admitted ones: a connection takes one of `MaxConnections` only once `Admit` allowed it. No change to the exported API (gorelease against v0.19.0: compatible); the behaviour of the connection limit changes, under "Breaking". This release does not claim policy 1.8 compliance; the pin stays at 1.7.
+Minor release for otfabric/engineering policy 1.8 (CONC-R01, CONC-R02), priority P0 items of the go-s7comm review. v0.19.1 was prepared but never tagged; its changes ship in this release. No change to the exported API (gorelease against v0.19.0: compatible); the behaviour of the connection limit changes, under "Breaking". The release restores the documented contract that `Close` ends every call waiting for its turn with `ErrClosed`, takes the client's `Logger` out of the call turn, runs no application code of the server while it holds its memory lock, and counts the server's connections in their COTP handshake apart from the admitted ones. `Config.CheckRead` keeps its documented contract and loses a restriction; `Config.OnRequest` stays synchronous on the connection's goroutine. This release does not claim policy 1.8 compliance; the pin stays at 1.7.
 
-Findings: **closed:** S7-10 (GHSA-cm4v-7qhh-fghh). **Mitigated:** none. **Open:** the findings v0.19.1 lists as open; an admitted connection still keeps its place for as long as it is open when `IdleTimeout` is off (its default).
+Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engineering):
+
+- **Closed:** S7-4 (a), the `Logger` of the `UploadBlock` cleanup ran while the call held the client's turn; S7-4 (b), `Close` did not end a call waiting for its turn behind a `Dialer` or a `Logger`; S7-1 (GHSA-c3pm-gfjv-r3hx; its lock fix), `CheckRead` and `OnRequest` ran under the server's memory lock; S7-5, a panic of a hook or an observer was logged under that lock; S7-10 (GHSA-cm4v-7qhh-fghh), a connection in its COTP handshake held one of `MaxConnections` before `Admit` allowed it.
+- **Mitigated:** none.
+- **Open:** S7-4 (c) (a `Dialer` still runs while its `Connect` holds the turn; `Close` now ends the calls waiting behind it, but not the `Dialer`), a context for `CheckRead` (an exported change: a minor release, with S7-2), S7-2 (`Close` still waits for a connection whose hook does not return), S7-3, S7-6, S7-7, S7-8, S7-9; an admitted connection still keeps its place for as long as it is open when `IdleTimeout` is off (its default).
 
 ### Breaking
 
@@ -15,30 +19,6 @@ Findings: **closed:** S7-10 (GHSA-cm4v-7qhh-fghh). **Mitigated:** none. **Open:*
 - **Connections in their handshake are bounded apart:** as many as `MaxConnections` at once (at least 4), half of them at most from one IP address. A connection past either bound is closed on accept and reported as before (`ErrConnectionLimit`, connection number 0, on the goroutine of `Serve`). `HandshakeTimeout` bounds how long one stays there. At most `MaxConnections` plus this bound of connections are served at once (64 by default).
 
 Who notices: a host that counts on `Admit` not being asked at the limit, or on the limit refusing before COTP. s7commctl does not use package `server`; the go-s7comm adapter of snap7-interop sets no `Admit` and opens fewer connections than the bounds.
-
-### Documentation
-
-- The comments of `Config.MaxConnections`, `Config.HandshakeTimeout`, `Config.Admit`, `Config.OnConnection` and `ErrConnectionLimit` (docs/api regenerated); API.md, ARCHITECTURE.md, ERRORS.md, OBSERVABILITY.md, SECURITY.md; TESTING.md row L12.
-
-### Tests
-
-- `server/admission_test.go` (`testing/synctest`, in-memory connections with given remote addresses, no sleeps; time is the bubble's clock): `TestHandshakePlacesPerAddress` (C5: 40 connections from one address that send nothing take 16 handshake places, the rest are closed on accept, and a client from another address is admitted, `Admit` asked about it only); `TestASessionIsTakenOnlyOnceAdmitted` (C5: connections that send nothing take no admitted place; past `MaxConnections` an allowed client gets reason 1 after `Admit`, with its peer in the fact; the place is free again once the admitted client leaves); `TestHandshakesAtTheirBoundLeaveSessionsServed` (C5: handshakes from many addresses at their bound are closed on accept while an admitted client is answered; `HandshakeTimeout` frees their places); `TestCloseReleasesHandshakesAndSessions` (C11: `Close` with handshakes, an `Admit` waiting for its context and an admitted client returns at once, and every place, session and goroutine is released); `TestSourceOf`, `TestAConnectionAcceptedAfterCloseIsNotServed`. The first three fail on v0.19.0.
-- `TestFactsOfARealExchange`: the limit fact now names the connection and its TSAPs.
-
----
-
-## v0.19.1
-
-**Date:** 2026-12-04
-**Previous release:** v0.19.0
-
-Patch release for otfabric/engineering policy 1.8 (CONC-R01, CONC-R02), priority P0 items of the go-s7comm review. No API change (gorelease against v0.19.0: compatible). It restores the documented contract that `Close` ends every call waiting for its turn with `ErrClosed`, takes the client's `Logger` out of the call turn, and runs no application code of the server while it holds its memory lock. `Config.CheckRead` keeps its documented contract and loses a restriction; `Config.OnRequest` stays synchronous on the connection's goroutine. This release does not claim policy 1.8 compliance; the pin stays at 1.7.
-
-Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engineering):
-
-- **Closed:** S7-4 (a), the `Logger` of the `UploadBlock` cleanup ran while the call held the client's turn; S7-4 (b), `Close` did not end a call waiting for its turn behind a `Dialer` or a `Logger`; S7-1 (its lock fix, the patch part), `CheckRead` and `OnRequest` ran under the server's memory lock; S7-5, a panic of a hook or an observer was logged under that lock.
-- **Mitigated:** none.
-- **Open:** S7-4 (c) (a `Dialer` still runs while its `Connect` holds the turn; `Close` now ends the calls waiting behind it, but not the `Dialer`), a context for `CheckRead` (an exported change: a minor release, with S7-2), S7-2 (`Close` still waits for a connection whose hook does not return), S7-3, S7-6, S7-7, S7-8, S7-9.
 
 ### Fixed
 
@@ -54,11 +34,14 @@ Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engi
 ### Documentation
 
 - The comments of `Close`, `Logger`, `Dialer` and the package, of `server.Config.CheckRead`, `server.Config.OnRequest` and the server's memory (docs/api regenerated); API.md, ERRORS.md, OBSERVABILITY.md, ARCHITECTURE.md, SECURITY.md; TESTING.md rows L3, L9 and L11 name the new tests.
+- For the connection limit: the comments of `Config.MaxConnections`, `Config.HandshakeTimeout`, `Config.Admit`, `Config.OnConnection` and `ErrConnectionLimit` (docs/api regenerated); API.md, ARCHITECTURE.md, ERRORS.md, OBSERVABILITY.md, SECURITY.md; TESTING.md row L12.
 
 ### Tests
 
 - `client/turn_callbacks_test.go` (`testing/synctest`, gated callbacks, no sleeps; the bubble requires every goroutine to have returned when a test ends): `TestCloseEndsACallWaitingBehindADialer` (C1, C11: behind a held `Dialer` that ignores its context, every kind of call and a second `Connect` return `ErrClosed` when `Close` is called, with nothing sent, and `Close` does not wait for the `Dialer`); `TestABlockedLoggerDoesNotHoldTheTurn` (C1: another call is answered and `Close` returns while the `Logger` is held); `TestALoggerMayCallAnOperationOfItsClient` (C2); `TestACallAfterCloseIsNotEndedByIt`; `TestUploadCleanupLogsItsOutcome` (the cleanup logs a sent and a failed end-upload after the turn).
 - `server/hooks_unlocked_test.go`: `TestCheckReadMayCallReadAndWrite` and `TestOnRequestMayCallReadAndWrite` (C3, C8: each fact of a read and a write job, a DBREAD item and a job too large; a write's fact sees the job applied); `TestABlockedCheckReadHoldsOnlyItsJob` and `TestABlockedOnRequestHoldsNoLock` (C1, C8: while one is held on a gate, the lock is free, the host reads and writes, another connection is answered); `TestFailingCallbacksLeaveNoLockHeld` (C10: panic and `runtime.Goexit`, the panic logged with no lock held). `TestUnsetRequestPathAllocations` (C12) unchanged: a Read Var job allocates 6 times and a Write Var job 4 with nothing set (go1.27.4; one more for the read under the race detector); the items of a read job are planned in a stack array of 20.
+- `server/admission_test.go` (`testing/synctest`, in-memory connections with given remote addresses, no sleeps; time is the bubble's clock): `TestHandshakePlacesPerAddress` (C5: 40 connections from one address that send nothing take 16 handshake places, the rest are closed on accept, and a client from another address is admitted, `Admit` asked about it only); `TestASessionIsTakenOnlyOnceAdmitted` (C5: connections that send nothing take no admitted place; past `MaxConnections` an allowed client gets reason 1 after `Admit`, with its peer in the fact; the place is free again once the admitted client leaves); `TestHandshakesAtTheirBoundLeaveSessionsServed` (C5: handshakes from many addresses at their bound are closed on accept while an admitted client is answered; `HandshakeTimeout` frees their places); `TestCloseReleasesHandshakesAndSessions` (C11: `Close` with handshakes, an `Admit` waiting for its context and an admitted client returns at once, and every place, session and goroutine is released); `TestSourceOf`, `TestAConnectionAcceptedAfterCloseIsNotServed`. The first three fail on v0.19.0.
+- `TestFactsOfARealExchange`: the limit fact now names the connection and its TSAPs.
 
 ---
 
