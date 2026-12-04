@@ -1,5 +1,46 @@
 # go-s7comm Releases
 
+## v0.22.0
+
+**Date:** 2026-12-04
+**Previous release:** v0.21.0
+
+Minor release: package `server` reports the connections it closes on accept at the bound of the connections in their handshake off the accept loop, and counts every one. One method and one field added to the exported API (gorelease against v0.21.0: compatible); how such refusals are reported changes, under "Breaking". This release does not claim policy 1.8 compliance; the pin stays at 1.7.
+
+Closes GHSA-c46f-c6pq-fv55.
+
+Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engineering):
+
+- **Closed:** S7-3: `Serve` ran the `Logger` and `OnConnection` for each connection it closed on accept, on its own goroutine, and accepted no connection until they returned.
+- **Mitigated:** none.
+- **Open:** S7-2, S7-4 (c), S7-6, S7-7, S7-8, S7-9, a context for `CheckRead`; an admitted connection still keeps its place for as long as it is open when `IdleTimeout` is off (its default).
+
+### Breaking
+
+- **Connections closed on accept at the bound of the handshakes are reported off the accept loop, together.** `Serve` counts each such connection and runs no application code for it. One goroutine of the server, started at the first such refusal, reports those counted since its previous report as one `ConnectionEvent` (`ConnRefused`, `ErrConnectionLimit`, `Peer.Conn` 0, the `Peer` of the last one) whose new field `Count` holds their number, and one Warn line, `s7 connections refused: handshake limit reached`, with `count`. While that goroutine is in the `Logger` or `OnConnection`, refusals go on being counted and are reported together once it returns. Before, `Serve` reported each refusal on its own goroutine, one event and one Warn line `s7 connection refused: handshake limit reached` each, and accepted no connection until both returned. `Close` stops the reporter; it does not wait for it while it is in application code, and refusals counted after its last report are not reported (`HandshakeRefusals` still counts them). A report that ends its goroutine (`runtime.Goexit`) ends the reporter: refusals are still counted and no longer reported.
+
+Who notices: a host that counts the `ConnRefused` events of connections closed on accept, or the Warn lines, one per connection: it adds `Count`, or reads `HandshakeRefusals`. Every other `ConnectionEvent` has `Count` 1. s7commctl does not use package `server`; the go-s7comm adapter of snap7-interop sets no `OnConnection`.
+
+### Added
+
+- `server.Server.HandshakeRefusals`: the connections `Serve` has closed on accept at the bound of the handshakes since `New`, every one.
+- `server.ConnectionEvent.Count`: the connections an event reports: 1, or, for connections closed on accept at the bound of the handshakes, those closed since the previous such event.
+
+### Documentation
+
+- The comments of `Config.OnConnection`, `ConnectionEvent.Count` and `HandshakeRefusals` (docs/api regenerated); API.md, ARCHITECTURE.md (the reporter goroutine), ERRORS.md (`ErrConnectionLimit`), OBSERVABILITY.md (the Warn line, the `OnConnection` row, delivery); TESTING.md row L12.
+
+### Tests
+
+- `server/refusals_test.go` (`testing/synctest`, in-memory connections with given remote addresses):
+  - C1, C8: `TestABlockedRefusalReportLeavesAcceptRunning`: with a `Logger` held on the Warn line of a refusal, or an `OnConnection` held on the refusal, 20 more connections past the bound are closed on accept and a client from another address is admitted and answered. Fails on v0.21.0 (both cases: 0 of 20 connections accepted, and the other client not admitted).
+  - `TestRefusalsAreCountedExactly`: 38 refusals while the first report is held: `HandshakeRefusals` is 38, and once released the reports add up to 38 in two reports; one more is reported on its own.
+  - C11: `TestCloseEndsTheRefusalReporter`: an idle reporter has ended when `Close` returns; one held in `OnConnection` is not waited for, ends once released and reports nothing more, and the refusals are still counted.
+  - C10: `TestAFailingRefusalReport`: a report that panics is recovered and the next is delivered; one that ends its goroutine ends the reporter, refusals are still counted and another client is served.
+- The admission tests add up `Count`.
+
+---
+
 ## v0.21.0
 
 **Date:** 2026-12-04
