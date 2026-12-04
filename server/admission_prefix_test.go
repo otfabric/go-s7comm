@@ -54,7 +54,11 @@ func handshakeCounts(srv *Server) (pending, lingering int) {
 	return srv.pending, srv.lingering
 }
 
-// C5. Connections from addresses of one IPv6 /64 share its half of the
+// defaultShare is the default share of one source: an eighth of the
+// DefaultMaxConns places for connections in their handshake.
+const defaultShare = DefaultMaxConns / 8
+
+// C5. Connections from addresses of one IPv6 /64 share its share of the
 // places for connections in their handshake: past it the next is closed on
 // accept, and a client from another /64 is admitted. v0.20.0 counted each
 // IPv6 address on its own.
@@ -62,12 +66,12 @@ func TestHandshakePlacesPerIPv6Prefix(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var f admissionFacts
 		srv, ln, serveResult := serving(t, f.config(Config{}, ""))
-		for i := range DefaultMaxConns/2 + 1 {
+		for i := range defaultShare + 1 {
 			ln.dialFrom(t, fmt.Sprintf("2001:db8:0:1:%x::%x", i, i+1))
 		}
 		synctest.Wait()
 		if _, onAccept, _ := f.counts(); onAccept != 1 {
-			t.Errorf("%d connections closed on accept, want 1: one /64 takes half of the handshake places", onAccept)
+			t.Errorf("%d connections closed on accept, want 1: one /64 takes its share of the handshake places", onAccept)
 		}
 		if _, err := connectFrom(t, ln, "2001:db8:0:2::1"); err != nil {
 			t.Fatalf("a client from another /64 was refused: %v", err)
@@ -152,7 +156,8 @@ func TestLingeringIsBoundedAndKeepsTheSourceShare(t *testing.T) {
 		releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
 		var f admissionFacts
 		cfg := f.config(Config{MaxConnections: 4}, "")
-		first := map[string]bool{"2001:db8::1": true, "2001:db8::2": true, "203.0.113.1": true, "203.0.113.2": true}
+		// One place each: with 4 places a source's share is 1.
+		first := map[string]bool{"2001:db8::1": true, "203.0.113.1": true, "203.0.113.2": true, "203.0.113.3": true}
 		cfg.Admit = holdingAdmit(func(ip string) chan struct{} {
 			if first[ip] {
 				return releaseFirst
@@ -245,4 +250,94 @@ func TestAHandshakeCompletedAfterItsDeadlineIsDiscarded(t *testing.T) {
 		_ = srv.Close()
 		requireClosed(t, srv, serveResult)
 	})
+}
+
+// C5. One source takes at most its share of the places for connections in
+// their handshake, an eighth of them by default: of 32 connections from
+// one address that send nothing, 4 are in their handshake and 28 are
+// closed on accept. v0.20.0 gave one source half of the places.
+func TestOneSourceTakesAtMostItsShare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var f admissionFacts
+		srv, ln, serveResult := serving(t, f.config(Config{}, ""))
+		for range DefaultMaxConns {
+			ln.dialFrom(t, deniedAddr)
+		}
+		synctest.Wait()
+		if pending, _ := handshakeCounts(srv); pending != defaultShare {
+			t.Errorf("%d connections of one source in their handshake, want %d", pending, defaultShare)
+		}
+		if _, onAccept, _ := f.counts(); onAccept != DefaultMaxConns-defaultShare {
+			t.Errorf("%d closed on accept, want %d", onAccept, DefaultMaxConns-defaultShare)
+		}
+		_ = srv.Close()
+		requireClosed(t, srv, serveResult)
+	})
+}
+
+// C5. It takes 8 sources to fill the places: 8 sources that each try one
+// connection more than their share hold their share each and fill the
+// places together, and a ninth source is refused while they hold them.
+// v0.20.0 let the first sources fill the places alone.
+func TestEightSourcesFillThePlaces(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var f admissionFacts
+		srv, ln, serveResult := serving(t, f.config(Config{}, ""))
+		for i := range sourceShareDivisor {
+			for range defaultShare + 1 {
+				ln.dialFrom(t, fmt.Sprintf("203.0.113.%d", i+1))
+			}
+		}
+		synctest.Wait()
+		srv.mu.Lock()
+		held := map[string]int{}
+		for src, n := range srv.pendingBy {
+			held[src] = n
+		}
+		pending := srv.pending
+		srv.mu.Unlock()
+		if pending != DefaultMaxConns || len(held) != sourceShareDivisor {
+			t.Fatalf("%d places held by %d sources, want %d by %d", pending, len(held), DefaultMaxConns, sourceShareDivisor)
+		}
+		for src, n := range held {
+			if n != defaultShare {
+				t.Errorf("source %s holds %d places, want %d", src, n, defaultShare)
+			}
+		}
+		ninth := ln.dialFrom(t, "198.51.100.9")
+		synctest.Wait()
+		if _, onAccept, _ := f.counts(); onAccept != sourceShareDivisor+1 {
+			t.Errorf("%d closed on accept, want %d: one per source past its share and the ninth source", onAccept, sourceShareDivisor+1)
+		}
+		_ = ninth
+		_ = srv.Close()
+		requireClosed(t, srv, serveResult)
+	})
+}
+
+// MaxHandshakesPerSource sets the share; zero is an eighth of the places,
+// at least 1, and a share above the places is the places. A negative one
+// is refused.
+func TestMaxHandshakesPerSource(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  Config
+		want int
+	}{
+		{Config{}, DefaultMaxConns / 8},
+		{Config{MaxConnections: 4}, 1},
+		{Config{MaxConnections: 64}, 8},
+		{Config{MaxHandshakesPerSource: 10}, 10},
+		{Config{MaxHandshakesPerSource: 100}, DefaultMaxConns},
+	} {
+		srv, err := New(tc.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if srv.pendingPerSource != tc.want {
+			t.Errorf("%+v: share %d, want %d", tc.cfg, srv.pendingPerSource, tc.want)
+		}
+	}
+	if _, err := New(Config{MaxHandshakesPerSource: -1}); err == nil {
+		t.Error("a negative MaxHandshakesPerSource was accepted")
+	}
 }

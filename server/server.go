@@ -28,6 +28,10 @@ const (
 	// minPending is the least number of connections in their handshake
 	// (pendingCapacity).
 	minPending = 4
+	// sourceShareDivisor makes the default share of one source an eighth
+	// of the places for connections in their handshake: it takes at least
+	// eight sources to fill them.
+	sourceShareDivisor = 8
 	// ipv6SourceBits is the prefix length that groups IPv6 sources:
 	// unicast interface identifiers are 64 bits long (RFC 4291 section
 	// 2.5.1), so a host, and every address it can take, lies in one /64.
@@ -49,12 +53,22 @@ type Config struct {
 	// and reported with ErrConnectionLimit. Zero means DefaultMaxConns.
 	//
 	// Connections in their COTP handshake, not yet admitted, are counted
-	// apart: as many as MaxConnections at once (at least 4), half of them
-	// at most from one source: an IPv4 address, or an IPv6 /64, which holds
-	// every address one host can take. A connection past either bound is
-	// closed on accept and reported with ErrConnectionLimit.
-	// HandshakeTimeout bounds how long one holds its place.
+	// apart: as many as MaxConnections at once (at least 4), at most
+	// MaxHandshakesPerSource of them from one source: an IPv4 address, or
+	// an IPv6 /64, which holds every address one host can take. A
+	// connection past either bound is closed on accept and reported with
+	// ErrConnectionLimit. HandshakeTimeout bounds how long one holds its
+	// place.
 	MaxConnections int
+	// MaxHandshakesPerSource is the number of connections in their COTP
+	// handshake one source (an IPv4 address or an IPv6 /64) may have at
+	// once, lingering ones (HandshakeTimeout) included. Zero means an
+	// eighth of the places for connections in their handshake, at least
+	// 1: 4 with the default MaxConnections, so it takes 8 sources to fill
+	// them. A value above the places is the places. Raise it for a client
+	// that opens many connections at once, at the cost of fewer sources
+	// filling the places. Since v0.21.0.
+	MaxHandshakesPerSource int
 	// HandshakeTimeout bounds the COTP connect of a new client, Admit
 	// included: at the deadline a connection still in its handshake is
 	// closed and its place given back, even while Admit is still running
@@ -175,6 +189,9 @@ func (c Config) withDefaults() (Config, error) {
 	if c.HandshakeTimeout == 0 {
 		c.HandshakeTimeout = DefaultHandshake
 	}
+	if c.MaxHandshakesPerSource < 0 {
+		return c, fmt.Errorf("s7 server: MaxHandshakesPerSource %d is negative", c.MaxHandshakesPerSource)
+	}
 	if c.HandshakeTimeout < 0 || c.IdleTimeout < 0 {
 		return c, errors.New("s7 server: negative timeout")
 	}
@@ -237,8 +254,18 @@ func New(cfg Config) (*Server, error) {
 		sessions:         make(chan struct{}, cfg.MaxConnections),
 		pendingBy:        make(map[string]int),
 		pendingCap:       pendingCap,
-		pendingPerSource: pendingCap / 2,
+		pendingPerSource: sourceShare(cfg.MaxHandshakesPerSource, pendingCap),
 	}, nil
+}
+
+// sourceShare is the number of connections in their handshake one source
+// may have: n when set, else an eighth of the places, at least 1; at most
+// the places.
+func sourceShare(n, places int) int {
+	if n == 0 {
+		n = max(1, places/sourceShareDivisor)
+	}
+	return min(n, places)
 }
 
 // RegisterDB adds data block number (1..65535) holding a copy of data.

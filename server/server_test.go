@@ -196,7 +196,9 @@ func TestPDUSizeIsTheSmallerOfBoth(t *testing.T) {
 }
 
 func TestConcurrentClientsAndReconnect(t *testing.T) {
-	srv := newServer(t, server.Config{})
+	// Eight clients from one address connect at once: more than the
+	// default share of one source (MaxHandshakesPerSource).
+	srv := newServer(t, server.Config{MaxHandshakesPerSource: 8})
 	port := start(t, srv)
 	var wg sync.WaitGroup
 	for range 8 {

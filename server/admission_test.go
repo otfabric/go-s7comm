@@ -109,9 +109,9 @@ const (
 	otherAddr  = "198.51.100.7"
 )
 
-// C5. Connections from one address that send nothing take at most half of
-// the places for connections in their handshake (16 of 32 by default); the
-// rest are closed on accept. A client from another address is then
+// C5. Connections from one address that send nothing take at most an
+// eighth of the places for connections in their handshake (4 of 32 by
+// default); the rest are closed on accept. A client from another address is then
 // admitted, and Admit is asked about it only.
 func TestHandshakePlacesPerAddress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -122,8 +122,8 @@ func TestHandshakePlacesPerAddress(t *testing.T) {
 			ln.dialFrom(t, deniedAddr)
 		}
 		synctest.Wait()
-		if _, onAccept, _ := f.counts(); onAccept != silent-DefaultMaxConns/2 {
-			t.Errorf("%d of %d connections closed on accept, want %d: one address takes half of the handshake places", onAccept, silent, silent-DefaultMaxConns/2)
+		if _, onAccept, _ := f.counts(); onAccept != silent-defaultShare {
+			t.Errorf("%d of %d connections closed on accept, want %d: one address takes an eighth of the handshake places", onAccept, silent, silent-defaultShare)
 		}
 
 		if _, err := connectFrom(t, ln, otherAddr); err != nil {
