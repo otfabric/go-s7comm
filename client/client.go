@@ -44,10 +44,12 @@ func (e *PDURefMismatchError) Error() string {
 // Locking. reqLock serialises the calls (the operations and Connect): a call
 // holds it from beginCall to endCall, and callGen belongs to the holder. mu
 // guards the session fields (conn, rack, slot, TSAPs, PDU size, AmQ),
-// closeGen (how often Close was called) and cancelConnect (the cancel of the
+// closeGen (how often Close was called), closing (closed by the next Close,
+// which ends a wait for the turn) and cancelConnect (the cancel of the
 // Connect or the pause of WithRateLimit in flight, nil when none). A call
 // takes reqLock first and mu inside it; Close takes mu only, so it never
-// waits for a call.
+// waits for a call. No application code (Logger) runs while mu is held; a
+// Dialer runs while its Connect holds reqLock.
 
 // Client is an S7 protocol client. rack and slot hold the negotiated/detected values
 // for the current connection; options are immutable after construction.
@@ -67,17 +69,21 @@ type Client struct {
 	maxAmqCalling int
 	maxAmqCalled  int
 	closeGen      uint64
+	closing       chan struct{}
 	cancelConnect context.CancelFunc
 }
 
-// requestLock is a mutex whose lock gives up when a context ends, so a call
-// that waits for its turn honours its context. Its zero value is unlocked.
+// requestLock is a mutex whose lock gives up when a context ends or a
+// channel is closed, so a call that waits for its turn honours its context
+// and Close. Its zero value is unlocked.
 type requestLock struct {
 	once sync.Once
 	ch   chan struct{}
 }
 
-func (l *requestLock) lock(ctx context.Context) error {
+// lock takes the lock. It returns ctx's error when ctx ends first, and
+// ErrClosed when closing is closed first; a nil closing never is.
+func (l *requestLock) lock(ctx context.Context, closing <-chan struct{}) error {
 	l.once.Do(func() { l.ch = make(chan struct{}, 1) })
 	select {
 	case l.ch <- struct{}{}:
@@ -92,18 +98,23 @@ func (l *requestLock) lock(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-closing:
+		return ErrClosed
 	}
 }
 
 func (l *requestLock) unlock() { <-l.ch }
 
-// beginCall waits for the client's turn until ctx ends, and records which
-// Close the call started after (callGen). endCall gives the turn back.
+// beginCall waits for the client's turn until ctx ends or Close is called,
+// and records which Close the call started after (callGen). A Close while
+// it waits returns ErrClosed at once, also when the call in flight does
+// not return (a Dialer that ignores its context). endCall gives the turn
+// back.
 func (c *Client) beginCall(ctx context.Context) error {
 	c.mu.RLock()
-	gen := c.closeGen
+	gen, closing := c.closeGen, c.closing
 	c.mu.RUnlock()
-	if err := c.reqLock.lock(ctx); err != nil {
+	if err := c.reqLock.lock(ctx, closing); err != nil {
 		return err
 	}
 	c.callGen = gen
@@ -122,7 +133,7 @@ func New(host string, opts ...Option) *Client {
 	for _, f := range opts {
 		f(o)
 	}
-	return &Client{host: host, opts: *o}
+	return &Client{host: host, opts: *o, closing: make(chan struct{})}
 }
 
 // Connect dials the host, completes the COTP handshake and S7 Setup
@@ -494,13 +505,20 @@ func splitS7Payload(header *wire.S7Header, rest []byte) (param, data []byte, ok 
 // read, a write, an upload or Connect, also one that waits for its turn,
 // returns an error that matches ErrClosed (a read: status transport-error).
 // A call waiting for the peer returns at once, and so does one in a pause of
-// WithRateLimit, which sends nothing more. Close may be called from a Logger
-// or a Dialer of this client. Calls made after Close return ErrNotConnected
+// WithRateLimit, which sends nothing more, and one waiting for its turn,
+// also behind a Dialer that does not return. Close may be called from a
+// Logger or a Dialer of this client. Calls made after Close return ErrNotConnected
 // until Connect succeeds again.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closeGen++
+	// Wake the calls that wait for their turn: they started before this
+	// Close. A call that starts after it waits on the new channel.
+	if c.closing != nil {
+		close(c.closing)
+	}
+	c.closing = make(chan struct{})
 	if c.cancelConnect != nil {
 		c.cancelConnect()
 	}

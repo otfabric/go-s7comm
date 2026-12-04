@@ -17,14 +17,13 @@ type Logger interface {
 
 - **Style** — printf-style: `msg` is a format string; `args` are for `fmt.Sprintf`
   (e.g. `Error("Connect failed: %v", err)`).
-- **Cost** — callbacks run **synchronously** on the request path (Connect,
-  upload cleanup, …), on the goroutine of that call, while it holds the
-  client's turn. Keep implementations non-blocking. A callback may call
-  `ConnectionInfo`, `PDUSize` and `Close` of the client (`Close` ends the call
-  that logs); an operation or `Connect` of the same client called from a
-  callback waits for that call and returns only when its own context ends. A
-  callback that does not return normally is not recovered by the client: the
-  unwinding reaches the caller of the call.
+- **Cost** — callbacks run **synchronously** on the goroutine of the call
+  that logs (a failed Connect, the upload cleanup), after that call has given
+  the client's turn back, and before it returns. Keep implementations
+  non-blocking: a blocking one delays that call, not the other calls of the
+  client. A callback may call any method of the client, `Close` and its
+  operations included. A callback that does not return normally is not
+  recovered by the client: the unwinding reaches the caller of the call.
 - **Adapter** — `client.NewSlogLogger(handler)` wraps any `slog.Handler`.
   `NewSlogLogger(nil)` is a no-op logger.
 

@@ -1,5 +1,37 @@
 # go-s7comm Releases
 
+## v0.19.1
+
+**Date:** 2026-12-04
+**Previous release:** v0.19.0
+
+Patch release for otfabric/engineering policy 1.8 (CONC-R01, CONC-R02), priority P0 items of the go-s7comm review. No API change (gorelease against v0.19.0: compatible). It restores the documented contract that `Close` ends every call waiting for its turn with `ErrClosed`, and takes the client's `Logger` out of the call turn. This release does not claim policy 1.8 compliance; the pin stays at 1.7.
+
+Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engineering):
+
+- **Closed:** S7-4 (a), the `Logger` of the `UploadBlock` cleanup ran while the call held the client's turn; S7-4 (b), `Close` did not end a call waiting for its turn behind a `Dialer` or a `Logger`.
+- **Mitigated:** none.
+- **Open:** S7-4 (c) (a `Dialer` still runs while its `Connect` holds the turn; `Close` now ends the calls waiting behind it, but not the `Dialer`), S7-1, S7-2, S7-3, S7-5, S7-6, S7-7, S7-8, S7-9.
+
+### Fixed
+
+- **`Close` ends a call waiting for its turn at once**, also when the call in flight does not return: a `Dialer` that ignores its context, or a `Logger` that blocks. The waiting call returns an error that matches `ErrClosed` (reads: status `transport-error`) and sends nothing, as the comment of `Close` says. Before, it waited until the call in flight returned, or its own context ended. A call made after `Close` returns `ErrNotConnected`, as before.
+- **The `Logger` runs after the call has given the client's turn back.** The outcome of `UploadBlock`'s end-upload cleanup is logged after the turn is released, as the failure of `Connect` already was. A `Logger` that blocks delays only the call that logs; other calls of the client go on.
+
+### Changed
+
+- A `Logger` may call any method of its client, its operations and `Connect` included; before, such a call waited for the call that logged. A `Dialer` keeps its contract: it must not call an operation or `Connect` of its client, and such a call now also ends when `Close` is called.
+
+### Documentation
+
+- The comments of `Close`, `Logger`, `Dialer` and the package (docs/api regenerated); API.md, ERRORS.md, OBSERVABILITY.md, ARCHITECTURE.md; TESTING.md rows L3, L9 and L11 name the new tests.
+
+### Tests
+
+- `client/turn_callbacks_test.go` (`testing/synctest`, gated callbacks, no sleeps; the bubble requires every goroutine to have returned when a test ends): `TestCloseEndsACallWaitingBehindADialer` (C1, C11: behind a held `Dialer` that ignores its context, every kind of call and a second `Connect` return `ErrClosed` when `Close` is called, with nothing sent, and `Close` does not wait for the `Dialer`); `TestABlockedLoggerDoesNotHoldTheTurn` (C1: another call is answered and `Close` returns while the `Logger` is held); `TestALoggerMayCallAnOperationOfItsClient` (C2); `TestACallAfterCloseIsNotEndedByIt`; `TestUploadCleanupLogsItsOutcome` (the cleanup logs a sent and a failed end-upload after the turn).
+
+---
+
 ## v0.19.0
 
 **Date:** 2026-11-30
