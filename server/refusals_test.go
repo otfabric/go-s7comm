@@ -273,6 +273,10 @@ func TestCloseEndsTheRefusalReporter(t *testing.T) {
 			if !reporterEnded(srv) {
 				t.Error("the reporter still runs after Close returned")
 			}
+			synctest.Wait() // the connections' own OnConnection calls return
+			if n := srv.AbandonedCallbacks(); n != 0 {
+				t.Errorf("AbandonedCallbacks = %d after Close with an idle reporter, want 0", n)
+			}
 			requireClosed(t, srv, serveResult)
 		})
 	})
@@ -302,8 +306,14 @@ func TestCloseEndsTheRefusalReporter(t *testing.T) {
 			if reporterEnded(srv) {
 				t.Error("the reporter ended while its report was held")
 			}
+			if n := srv.AbandonedCallbacks(); n != 1 {
+				t.Errorf("AbandonedCallbacks = %d while the reporter is held in OnConnection after Close, want 1", n)
+			}
 			sink.release()
 			synctest.Wait()
+			if n := srv.AbandonedCallbacks(); n != 0 {
+				t.Errorf("AbandonedCallbacks = %d once the reporter returned, want 0", n)
+			}
 			if !reporterEnded(srv) {
 				t.Error("the reporter still runs once its report returned after Close")
 			}

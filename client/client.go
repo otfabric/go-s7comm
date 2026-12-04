@@ -48,8 +48,10 @@ func (e *PDURefMismatchError) Error() string {
 // which ends a wait for the turn) and cancelConnect (the cancel of the
 // Connect or the pause of WithRateLimit in flight, nil when none). A call
 // takes reqLock first and mu inside it; Close takes mu only, so it never
-// waits for a call. No application code (Logger) runs while mu is held; a
-// Dialer runs while its Connect holds reqLock.
+// waits for a call. No application code runs while mu is held: not the
+// Logger, and not the Close of a connection, which may be the one a Dialer
+// returned (detachConnLocked). A Dialer runs while its Connect holds
+// reqLock.
 
 // Client is an S7 protocol client. rack and slot hold the negotiated/detected values
 // for the current connection; options are immutable after construction.
@@ -295,11 +297,19 @@ func (c *Client) connectOnce(ctx context.Context, rack, slot int) error {
 	if err != nil {
 		return err
 	}
+	// Until it is installed, the new connection is closed on every way out,
+	// also when the connection the Dialer returned panics or ends the
+	// goroutine during the setup.
+	installed := false
+	defer func() {
+		if !installed {
+			_ = closeCOTP(conn)
+		}
+	}()
 	setupCtx, cancelSetup := withOptionalTimeout(ctx, timeout)
 	defer cancelSetup()
 	setup, err := performS7Setup(setupCtx, conn, 1, maxAmqCalling, maxAmqCalled, maxPDU)
 	if err != nil {
-		_ = closeCOTP(conn)
 		return fmt.Errorf("S7 setup: %w", err)
 	}
 	c.mu.Lock()
@@ -307,9 +317,9 @@ func (c *Client) connectOnce(ctx context.Context, rack, slot int) error {
 		// Close was called during the handshake: the new session is not
 		// installed, so the client stays as Close left it.
 		c.mu.Unlock()
-		_ = closeCOTP(conn)
 		return ErrClosed
 	}
+	installed = true
 	oldConn := c.conn
 	c.conn = conn
 	c.rack, c.slot = rack, slot
@@ -322,17 +332,20 @@ func (c *Client) connectOnce(ctx context.Context, rack, slot int) error {
 	return nil
 }
 
-func (c *Client) closeConnLocked() error {
-	if c.conn == nil {
+// detachConnLocked clears the session and returns its connection, which the
+// caller closes once it has released mu: the connection may be the
+// application's (WithDialer), and its Close runs with no lock held.
+func (c *Client) detachConnLocked() *cotp.Conn {
+	conn := c.conn
+	if conn == nil {
 		return nil
 	}
-	err := closeCOTP(c.conn)
 	c.conn = nil
 	c.rack, c.slot = 0, 0
 	c.localTSAP, c.remoteTSAP = 0, 0
 	c.pduSize = 0
 	c.maxAmqCalling, c.maxAmqCalled = 0, 0
-	return err
+	return conn
 }
 
 // nextPDURef returns the next PDU reference, skipping 0 because sendReceive treats 0 as
@@ -390,11 +403,14 @@ func requestNotSent(err error) bool {
 // it matches ErrClosed when Close ended the session during the call.
 func (c *Client) endSession(conn *cotp.Conn, err error) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	var detached *cotp.Conn
 	if c.conn == conn { // unless Close cleared it: only Close does, while a call holds reqLock
-		_ = c.closeConnLocked()
+		detached = c.detachConnLocked()
 	}
-	if c.closedLocked() {
+	closed := c.closedLocked()
+	c.mu.Unlock()
+	_ = closeCOTP(detached)
+	if closed {
 		return fmt.Errorf("%w: %w", ErrClosed, err)
 	}
 	return err
@@ -511,7 +527,6 @@ func splitS7Payload(header *wire.S7Header, rest []byte) (param, data []byte, ok 
 // until Connect succeeds again.
 func (c *Client) Close() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.closeGen++
 	// Wake the calls that wait for their turn: they started before this
 	// Close. A call that starts after it waits on the new channel.
@@ -522,7 +537,9 @@ func (c *Client) Close() error {
 	if c.cancelConnect != nil {
 		c.cancelConnect()
 	}
-	return c.closeConnLocked()
+	conn := c.detachConnLocked()
+	c.mu.Unlock()
+	return closeCOTP(conn)
 }
 
 // ConnectionInfo returns a snapshot of the negotiated connection state (host, port, TSAPs, rack, slot,

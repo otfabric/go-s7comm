@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 
 	"github.com/otfabric/go-cotp"
@@ -51,7 +52,11 @@ type Peer struct {
 	// connection accepted, then counting up; 0 for a connection refused at
 	// the limit, before it was given one.
 	Conn uint64
-	// Remote is the address of the TCP connection, as the network gives it.
+	// Remote is the address of the TCP connection, as the network gives it:
+	// the server's own copy, made when the connection was accepted. Every
+	// callback of the connection gets the same value (Item.Client,
+	// RequestEvent.Remote): treat it as read-only. Changing it changes
+	// nothing the server does.
 	Remote net.Addr
 	// CallingTSAP and CalledTSAP are the CR's source and destination TSAPs
 	// (nil when absent), copies the callback may keep. Empty before the
@@ -269,6 +274,8 @@ func (s *Server) admit(ctx context.Context, p Peer) (err, failed error) {
 			err, failed = nil, fmt.Errorf("%w: Admit panicked: %v", ErrDecisionFailed, r)
 		}
 	}()
+	s.enterApp()
+	defer s.leaveApp()
 	err = s.cfg.Admit(ctx, p)
 	if err == nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("%w: Admit allowed after its context ended: %w", ErrDecisionFailed, context.Cause(ctx))
@@ -276,13 +283,22 @@ func (s *Server) admit(ctx context.Context, p Peer) (err, failed error) {
 	return err, nil
 }
 
-// observeConn reports a connection fact. A panic in the callback is
-// recovered and logged: it changes nothing the server does.
-func (s *Server) observeConn(ev ConnectionEvent) {
+// observeConn reports a connection fact, on the goroutine of c, or of the
+// refusals' reporter when c is nil. A panic in the callback is recovered
+// and logged: it changes nothing the server does.
+func (s *Server) observeConn(c *connection, ev ConnectionEvent) {
 	if s.cfg.OnConnection == nil {
 		return
 	}
-	defer s.recoverObserver("OnConnection")
+	log := s.cfg.Logger
+	if c != nil {
+		log = c.log
+	}
+	defer recoverObserver(log, "OnConnection")
+	if c != nil {
+		s.enterApp()
+		defer s.leaveApp()
+	}
 	if ev.Count == 0 {
 		ev.Count = 1
 	}
@@ -290,16 +306,18 @@ func (s *Server) observeConn(ev ConnectionEvent) {
 	s.cfg.OnConnection(ev)
 }
 
-func (s *Server) recoverObserver(name string) {
+func recoverObserver(log *slog.Logger, name string) {
 	if r := recover(); r != nil {
-		s.cfg.Logger.Error("s7 server: observer panicked", "callback", name, "panic", fmt.Sprint(r))
+		log.Error("s7 server: observer panicked", "callback", name, "panic", fmt.Sprint(r))
 	}
 }
 
 // observe reports a request fact (see observeConn).
 func (s *session) observe(ev RequestEvent) {
-	defer s.srv.recoverObserver("OnRequest")
+	defer recoverObserver(s.log, "OnRequest")
 	ev.Conn, ev.Remote, ev.Seq, ev.PDURef = s.id, s.client, s.seq, s.ref
+	s.srv.enterApp()
+	defer s.srv.leaveApp()
 	s.srv.cfg.OnRequest(ev)
 }
 
@@ -328,7 +346,7 @@ func (s *session) observeItem(o Outcome, fn byte, index int, it Item, code byte)
 
 // decideRead asks CheckRead about an item and reports the decision.
 func (s *session) decideRead(index int, it Item) byte {
-	if s.srv.cfg.CheckRead == nil {
+	if s.srv.cfg.CheckRead == nil && s.srv.cfg.CheckReadContext == nil {
 		return wire.RetCodeSuccess
 	}
 	code, o := s.runCheckRead(it)
@@ -351,6 +369,11 @@ func (s *session) runCheckRead(it Item) (code byte, o Outcome) {
 		return wire.RetCodeHWFault, OutcomeItemLate
 	}
 	defer s.recoverHook(&code, &o)
+	s.srv.enterApp()
+	defer s.srv.leaveApp()
+	if f := s.srv.cfg.CheckReadContext; f != nil {
+		return s.settle(f(s.srv.hooks, it))
+	}
 	return s.settle(s.srv.cfg.CheckRead(it))
 }
 
@@ -359,6 +382,8 @@ func (s *session) runOnWrite(it Item, data []byte) (code byte, o Outcome) {
 		return wire.RetCodeHWFault, OutcomeItemLate
 	}
 	defer s.recoverHook(&code, &o)
+	s.srv.enterApp()
+	defer s.srv.leaveApp()
 	return s.settle(s.srv.cfg.OnWrite(s.srv.hooks, it, data))
 }
 

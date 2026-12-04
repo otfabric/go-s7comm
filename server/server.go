@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -92,7 +94,8 @@ type Config struct {
 	// goroutine, which holds a place among the connections in their
 	// handshake (not one of MaxConnections) while it runs, for at most
 	// HandshakeTimeout, with a context that HandshakeTimeout bounds and
-	// Close ends. A decision that
+	// Close ends; Close does not wait for it (Server.AbandonedCallbacks).
+	// A decision that
 	// panics, or that admits after that context ended, refuses: the
 	// connection is closed without a disconnect request. Unset, any TSAP is
 	// admitted. Admit grants the connection, until it closes: it is not asked
@@ -106,12 +109,17 @@ type Config struct {
 	// Read and Write of the server; the bytes of the items it allows are
 	// read once every item of the job has been asked, as one step, so the
 	// answer holds what memory holds then. The client waits for the job's
-	// answer while it runs, so it should return quickly. Close waits for
-	// the connection that runs it: a CheckRead that stops the server calls
-	// go Close(). A CheckRead that panics, or that allows once Close has
-	// begun, refuses the item with wire.RetCodeHWFault; after Close it is
-	// not asked.
+	// answer while it runs, so it should return quickly; it holds only its
+	// own connection. It may call Close: Close does not wait for it, and
+	// counts it as abandoned (Server.AbandonedCallbacks) until it returns.
+	// A CheckRead that panics, or that allows once Close has begun, refuses
+	// the item with wire.RetCodeHWFault; after Close it is not asked.
+	// CheckReadContext is the same hook with a context that Close ends; set
+	// one of them, not both (New fails).
 	CheckRead func(it Item) byte
+	// CheckReadContext is CheckRead with a context: ctx ends when the server
+	// is closed. Since v0.23.0.
+	CheckReadContext func(ctx context.Context, it Item) byte
 	// OnWrite, when set, is asked for each write item the server would
 	// apply (a registered, writable area, within its bounds, data of the
 	// addressed size), with no lock held: wire.RetCodeSuccess applies the
@@ -123,10 +131,9 @@ type Config struct {
 	// answer while it runs; ctx ends when the server is closed. The items of
 	// a job are asked in their order, each applied before the next is
 	// asked, so with OnWrite set a job does not change memory as one step.
-	// It may call Read and Write of the server. Close waits for the
-	// connection that runs it, so a hook that stops the server calls
-	// go Close(): Close ends ctx and completes once the hook returns. A hook
-	// that ignores ctx holds Close until it returns. An OnWrite that panics,
+	// It may call Read and Write of the server, and Close: Close ends ctx
+	// and does not wait for the hook, which it counts as abandoned
+	// (Server.AbandonedCallbacks) until it returns. An OnWrite that panics,
 	// or that allows after ctx ended, refuses the item with
 	// wire.RetCodeHWFault and the area is left as it was; once ctx has
 	// ended it is not asked.
@@ -147,8 +154,8 @@ type Config struct {
 	// (HandshakeRefusals) and are reported together once it returns; Close
 	// does not wait for it there, and nothing is reported after Close. Serve
 	// runs no application code for a refusal. They run with no lock
-	// held: they may call Read and Write of the server (a hook that stops
-	// it calls go Close(), as above). The facts of a Write Var job without
+	// held: they may call Read, Write and Close of the server (Close does
+	// not wait for them: Server.AbandonedCallbacks). The facts of a Write Var job without
 	// OnWrite are reported once the job is applied. A panic in them is
 	// recovered and logged; neither their return nor a change to their
 	// argument changes what the server does.
@@ -161,7 +168,9 @@ type Config struct {
 // description: changing it changes nothing the server does.
 type Item struct {
 	// Client is the remote address of the connection the job came on: a
-	// network address, not an authenticated identity.
+	// network address, not an authenticated identity. It is Peer.Remote,
+	// the server's copy, shared by the callbacks of the connection: treat
+	// it as read-only.
 	Client net.Addr
 	// Conn and Seq key the job: the connection (Peer.Conn) and the PDU's
 	// number on it (RequestEvent.Seq).
@@ -195,6 +204,9 @@ func (c Config) withDefaults() (Config, error) {
 	if c.HandshakeTimeout == 0 {
 		c.HandshakeTimeout = DefaultHandshake
 	}
+	if c.CheckRead != nil && c.CheckReadContext != nil {
+		return c, errors.New("s7 server: set CheckRead or CheckReadContext, not both")
+	}
 	if c.MaxHandshakesPerSource < 0 {
 		return c, fmt.Errorf("s7 server: MaxHandshakesPerSource %d is negative", c.MaxHandshakesPerSource)
 	}
@@ -220,7 +232,18 @@ type Server struct {
 	listeners map[net.Listener]struct{}
 	conns     map[net.Conn]struct{}
 	closed    bool
-	wg        sync.WaitGroup
+	// The connection goroutines, for Close (accounting.go): live counts
+	// those addConn registered that have not ended, busy those of them
+	// running library code rather than application code. Guarded by
+	// acctMu, which is taken inside mu (addConn) and never across
+	// application code; acctCond signals a change of busy or live.
+	acctMu   sync.Mutex
+	acctCond sync.Cond
+	live     int
+	busy     int
+	// appLog is set when Config.Logger is the application's: its handler
+	// is then run as application code (appHandler).
+	appLog bool
 	// sessions holds one token per admitted connection (MaxConnections).
 	sessions chan struct{}
 	// pending counts the connections in their handshake, in all and by
@@ -246,13 +269,15 @@ type Server struct {
 
 // New returns a Server with no areas registered.
 func New(cfg Config) (*Server, error) {
+	appLog := cfg.Logger != nil
 	cfg, err := cfg.withDefaults()
 	if err != nil {
 		return nil, err
 	}
 	hooks, endHooks := context.WithCancel(context.Background())
 	pendingCap := max(cfg.MaxConnections, minPending)
-	return &Server{
+	s := &Server{
+		appLog:           appLog,
 		hooks:            hooks,
 		endHooks:         endHooks,
 		cfg:              cfg,
@@ -264,7 +289,9 @@ func New(cfg Config) (*Server, error) {
 		refused:          newRefusals(),
 		pendingCap:       pendingCap,
 		pendingPerSource: sourceShare(cfg.MaxHandshakesPerSource, pendingCap),
-	}, nil
+	}
+	s.acctCond.L = &s.acctMu
+	return s, nil
 }
 
 // sourceShare is the number of connections in their handshake one source
@@ -348,7 +375,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			// Counted here and reported by the refusals' reporter: the
 			// accept loop runs no application code.
 			_ = raw.Close()
-			s.refused.count(remote, s.reportRefusals)
+			s.refused.count(cloneAddr(remote), s.reportRefusals)
 			continue
 		case connClosed:
 			_ = raw.Close()
@@ -359,9 +386,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		if s.afterAddConn != nil {
 			s.afterAddConn()
 		}
-		c := &connection{peer: peerOf(s.nextConn.Add(1), raw.RemoteAddr(), nil), source: src, place: true, share: true}
+		c := &connection{peer: peerOf(s.nextConn.Add(1), cloneAddr(remote), nil), source: src, place: true, share: true}
 		go func() {
-			defer s.wg.Done() // counted by addConn
+			defer s.endGoroutine() // counted by addConn
 			defer s.release(c)
 			defer s.removeConn(raw)
 			s.serveConn(raw, c)
@@ -369,30 +396,46 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-// Close stops all listeners and closes every connection, then waits for
-// their goroutines: when it returns, no goroutine of an accepted connection
-// is running or still to start. Close is safe to call more than once and
-// from multiple goroutines; every call waits and returns nil. It ends the
-// context of Config.OnWrite and waits for a hook in progress: a hook calls
-// go Close(), not Close.
+// Close stops all listeners and closes every connection, then waits until
+// no connection goroutine runs library code: each has ended or is running
+// application code (Config.Admit, a hook, an observer or the Logger).
+// Those Close does not wait for: they are abandoned, and counted by
+// AbandonedCallbacks until they end. So is the goroutine that reports
+// connections closed on accept, while it is in the Logger or OnConnection.
+// What an abandoned call returns changes nothing: an Admit refuses, a
+// CheckRead or OnWrite allow refuses the item and nothing is read or
+// applied, and no further hook is asked; the goroutine then closes its
+// connection and ends without serving another request. Its observers and
+// Logger may still be called after Close returned, about that connection.
+//
+// Close ends the context of Admit, CheckReadContext and OnWrite. It may be
+// called from any callback, and from a goroutine a callback waits for: it
+// does not wait for the callback that runs it. It is safe to call more
+// than once and from multiple goroutines; every call waits as above and
+// returns nil. A closed Server does not serve again. Since v0.23.0 Close
+// does not wait for application code; before, it waited for every
+// connection goroutine.
 func (s *Server) Close() error {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		s.wg.Wait()
-		return nil
-	}
-	s.closed = true
-	s.endHooks()
-	s.refused.close()
-	for ln := range s.listeners {
-		_ = ln.Close()
-	}
-	for c := range s.conns {
-		_ = c.Close()
+	var lns []net.Listener
+	var conns []net.Conn
+	if !s.closed {
+		s.closed = true
+		s.endHooks()
+		lns = slices.Collect(maps.Keys(s.listeners))
+		conns = slices.Collect(maps.Keys(s.conns))
 	}
 	s.mu.Unlock()
-	s.wg.Wait()
+	// Listeners and connections may be the application's: they are closed
+	// with no lock held.
+	for _, ln := range lns {
+		_ = ln.Close()
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	s.refused.close()
+	s.waitLibrary()
 	return nil
 }
 
@@ -416,7 +459,7 @@ func (s *Server) reportRefusals(n int, last net.Addr) {
 		remote = last.String()
 	}
 	s.cfg.Logger.Warn("s7 connections refused: handshake limit reached", "count", n, "remote", remote, "limit", s.pendingCap, "perSource", s.pendingPerSource)
-	s.observeConn(ConnectionEvent{State: ConnRefused, Peer: peerOf(0, last, nil), Err: ErrConnectionLimit, Count: n})
+	s.observeConn(nil, ConnectionEvent{State: ConnRefused, Peer: peerOf(0, last, nil), Err: ErrConnectionLimit, Count: n})
 }
 
 func (s *Server) isClosed() bool {
@@ -450,10 +493,10 @@ const (
 )
 
 // addConn registers c as a connection in its handshake from source src and
-// counts its goroutine in wg, unless the server is closed (connClosed) or
+// counts its goroutine (startGoroutine), unless the server is closed (connClosed) or
 // the connections in their handshake are at their bound, in all or from src
 // (connLimit). The count is taken under mu, which Close holds while it
-// marks the server closed: Close therefore waits for every connection it
+// marks the server closed: Close therefore counts every connection it
 // finds registered, also one whose goroutine has not started yet.
 func (s *Server) addConn(c net.Conn, src string) int {
 	s.mu.Lock()
@@ -467,7 +510,7 @@ func (s *Server) addConn(c net.Conn, src string) int {
 	s.pending++
 	s.pendingBy[src]++
 	s.conns[c] = struct{}{}
-	s.wg.Add(1)
+	s.startGoroutine()
 	return connAdded
 }
 
@@ -598,6 +641,7 @@ func (s *Server) removeConn(c net.Conn) {
 // lingering are guarded by the server's mu: what it holds (addConn,
 // admitSession, expire).
 type connection struct {
+	log       *slog.Logger // connLogger, set first on the goroutine
 	peer      Peer
 	refusal   error
 	opened    bool
@@ -622,24 +666,25 @@ const (
 // goroutine (runtime.Goexit) skips the rest; the deferred report says so,
 // and the caller's deferred cleanup releases the connection.
 func (s *Server) serveConn(raw net.Conn, c *connection) {
+	c.log = s.connLogger(raw, c)
 	exited := true
 	defer func() {
 		if !exited {
 			return
 		}
-		s.cfg.Logger.Warn("s7 connection closed: a callback ended its goroutine", "remote", raw.RemoteAddr().String())
+		c.log.Warn("s7 connection closed: a callback ended its goroutine")
 		state := ConnRefused
 		if c.opened {
 			state = ConnClosed
 		}
-		s.observeConn(ConnectionEvent{State: state, Peer: c.peer, Err: ErrCallbackExited})
+		s.observeConn(c, ConnectionEvent{State: state, Peer: c.peer, Err: ErrCallbackExited})
 	}()
 	s.serveConnBody(raw, c)
 	exited = false
 }
 
 func (s *Server) serveConnBody(raw net.Conn, c *connection) {
-	log := s.cfg.Logger.With("remote", raw.RemoteAddr().String(), "conn", c.peer.Conn)
+	log := c.log
 	hctx, cancel := context.WithTimeout(s.hooks, s.cfg.HandshakeTimeout)
 	defer cancel()
 	// At the deadline or at Close the handshake ends whatever runs on this
@@ -676,14 +721,14 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 		} else {
 			log.Debug("s7 connection: COTP handshake failed or refused", "error", err)
 		}
-		s.observeConn(ConnectionEvent{State: ConnRefused, Peer: c.peer, Err: err})
+		s.observeConn(c, ConnectionEvent{State: ConnRefused, Peer: c.peer, Err: err})
 		return
 	}
 	defer func() { _ = conn.Close() }()
 	c.opened = true
 	log.Info("s7 connection open")
-	s.observeConn(ConnectionEvent{State: ConnOpened, Peer: c.peer})
-	sess := &session{srv: s, pduSize: s.cfg.MaxPDUSize, log: log, client: raw.RemoteAddr(), id: c.peer.Conn}
+	s.observeConn(c, ConnectionEvent{State: ConnOpened, Peer: c.peer})
+	sess := &session{srv: s, pduSize: s.cfg.MaxPDUSize, log: log, client: c.peer.Remote, id: c.peer.Conn}
 	for {
 		ctx, cancel := s.requestContext()
 		req, err := conn.ReadTSDU(ctx)
@@ -696,7 +741,7 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 		out, keep := sess.handle(req)
 		if !keep {
 			log.Warn("s7 connection dropped: malformed PDU", "length", len(req))
-			s.observeConn(ConnectionEvent{State: ConnClosed, Peer: c.peer, Err: ErrMalformedPDU})
+			s.observeConn(c, ConnectionEvent{State: ConnClosed, Peer: c.peer, Err: ErrMalformedPDU})
 			return
 		}
 		if out == nil {
@@ -719,7 +764,7 @@ func (s *Server) reportClosed(c *connection, err error) {
 	if s.isClosed() {
 		err = ErrServerClosed
 	}
-	s.observeConn(ConnectionEvent{State: ConnClosed, Peer: c.peer, Err: err})
+	s.observeConn(c, ConnectionEvent{State: ConnClosed, Peer: c.peer, Err: err})
 }
 
 func (s *Server) requestContext() (context.Context, context.CancelFunc) {

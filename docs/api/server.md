@@ -200,7 +200,8 @@ type Config struct {
 	// goroutine, which holds a place among the connections in their
 	// handshake (not one of MaxConnections) while it runs, for at most
 	// HandshakeTimeout, with a context that HandshakeTimeout bounds and
-	// Close ends. A decision that
+	// Close ends; Close does not wait for it (Server.AbandonedCallbacks).
+	// A decision that
 	// panics, or that admits after that context ended, refuses: the
 	// connection is closed without a disconnect request. Unset, any TSAP is
 	// admitted. Admit grants the connection, until it closes: it is not asked
@@ -214,12 +215,17 @@ type Config struct {
 	// Read and Write of the server; the bytes of the items it allows are
 	// read once every item of the job has been asked, as one step, so the
 	// answer holds what memory holds then. The client waits for the job's
-	// answer while it runs, so it should return quickly. Close waits for
-	// the connection that runs it: a CheckRead that stops the server calls
-	// go Close(). A CheckRead that panics, or that allows once Close has
-	// begun, refuses the item with wire.RetCodeHWFault; after Close it is
-	// not asked.
+	// answer while it runs, so it should return quickly; it holds only its
+	// own connection. It may call Close: Close does not wait for it, and
+	// counts it as abandoned (Server.AbandonedCallbacks) until it returns.
+	// A CheckRead that panics, or that allows once Close has begun, refuses
+	// the item with wire.RetCodeHWFault; after Close it is not asked.
+	// CheckReadContext is the same hook with a context that Close ends; set
+	// one of them, not both (New fails).
 	CheckRead func(it Item) byte
+	// CheckReadContext is CheckRead with a context: ctx ends when the server
+	// is closed. Since v0.23.0.
+	CheckReadContext func(ctx context.Context, it Item) byte
 	// OnWrite, when set, is asked for each write item the server would
 	// apply (a registered, writable area, within its bounds, data of the
 	// addressed size), with no lock held: wire.RetCodeSuccess applies the
@@ -231,10 +237,9 @@ type Config struct {
 	// answer while it runs; ctx ends when the server is closed. The items of
 	// a job are asked in their order, each applied before the next is
 	// asked, so with OnWrite set a job does not change memory as one step.
-	// It may call Read and Write of the server. Close waits for the
-	// connection that runs it, so a hook that stops the server calls
-	// go Close(): Close ends ctx and completes once the hook returns. A hook
-	// that ignores ctx holds Close until it returns. An OnWrite that panics,
+	// It may call Read and Write of the server, and Close: Close ends ctx
+	// and does not wait for the hook, which it counts as abandoned
+	// (Server.AbandonedCallbacks) until it returns. An OnWrite that panics,
 	// or that allows after ctx ended, refuses the item with
 	// wire.RetCodeHWFault and the area is left as it was; once ctx has
 	// ended it is not asked.
@@ -255,8 +260,8 @@ type Config struct {
 	// (HandshakeRefusals) and are reported together once it returns; Close
 	// does not wait for it there, and nothing is reported after Close. Serve
 	// runs no application code for a refusal. They run with no lock
-	// held: they may call Read and Write of the server (a hook that stops
-	// it calls go Close(), as above). The facts of a Write Var job without
+	// held: they may call Read, Write and Close of the server (Close does
+	// not wait for them: Server.AbandonedCallbacks). The facts of a Write Var job without
 	// OnWrite are reported once the job is applied. A panic in them is
 	// recovered and logged; neither their return nor a change to their
 	// argument changes what the server does.
@@ -328,7 +333,9 @@ ConnectionEvent is a fact about a connection, reported to Config.OnConnection.
 ```go
 type Item struct {
 	// Client is the remote address of the connection the job came on: a
-	// network address, not an authenticated identity.
+	// network address, not an authenticated identity. It is Peer.Remote,
+	// the server's copy, shared by the callbacks of the connection: treat
+	// it as read-only.
 	Client net.Addr
 	// Conn and Seq key the job: the connection (Peer.Conn) and the PDU's
 	// number on it (RequestEvent.Seq).
@@ -407,7 +414,11 @@ type Peer struct {
 	// connection accepted, then counting up; 0 for a connection refused at
 	// the limit, before it was given one.
 	Conn uint64
-	// Remote is the address of the TCP connection, as the network gives it.
+	// Remote is the address of the TCP connection, as the network gives it:
+	// the server's own copy, made when the connection was accepted. Every
+	// callback of the connection gets the same value (Item.Client,
+	// RequestEvent.Remote): treat it as read-only. Changing it changes
+	// nothing the server does.
 	Remote net.Addr
 	// CallingTSAP and CalledTSAP are the CR's source and destination TSAPs
 	// (nil when absent), copies the callback may keep. Empty before the
@@ -461,6 +472,15 @@ RequestEvent is a fact about one PDU of a connection, or one item of its job, re
 ```go
 type Server struct {
 
+	// The connection goroutines, for Close (accounting.go): live counts
+	// those addConn registered that have not ended, busy those of them
+	// running library code rather than application code. Guarded by
+	// acctMu, which is taken inside mu (addConn) and never across
+	// application code; acctCond signals a change of busy or live.
+
+	// appLog is set when Config.Logger is the application's: its handler
+	// is then run as application code (appHandler).
+
 	// sessions holds one token per admitted connection (MaxConnections).
 
 	// pending counts the connections in their handshake, in all and by
@@ -486,13 +506,23 @@ func New(cfg Config) (*Server, error)
 
 New returns a Server with no areas registered.
 
+#### func (Server) AbandonedCallbacks
+
+```go
+func (s *Server) AbandonedCallbacks() int
+```
+
+AbandonedCallbacks returns, once Close has been called, the goroutines still running that Close did not wait for: connection goroutines that were running application code (Config.Admit, a hook, an observer or the Logger) when Close returned, and the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. Each ends soon after that code returns. Zero before Close, and once every such goroutine has ended. A test, or a host that must know when no code of the server runs any more, polls it after Close. Since v0.23.0.
+
 #### func (Server) Close
 
 ```go
 func (s *Server) Close() error
 ```
 
-Close stops all listeners and closes every connection, then waits for their goroutines: when it returns, no goroutine of an accepted connection is running or still to start. Close is safe to call more than once and from multiple goroutines; every call waits and returns nil. It ends the context of Config.OnWrite and waits for a hook in progress: a hook calls go Close(), not Close.
+Close stops all listeners and closes every connection, then waits until no connection goroutine runs library code: each has ended or is running application code (Config.Admit, a hook, an observer or the Logger). Those Close does not wait for: they are abandoned, and counted by AbandonedCallbacks until they end. So is the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. What an abandoned call returns changes nothing: an Admit refuses, a CheckRead or OnWrite allow refuses the item and nothing is read or applied, and no further hook is asked; the goroutine then closes its connection and ends without serving another request. Its observers and Logger may still be called after Close returned, about that connection.
+
+Close ends the context of Admit, CheckReadContext and OnWrite. It may be called from any callback, and from a goroutine a callback waits for: it does not wait for the callback that runs it. It is safe to call more than once and from multiple goroutines; every call waits as above and returns nil. A closed Server does not serve again. Since v0.23.0 Close does not wait for application code; before, it waited for every connection goroutine.
 
 #### func (Server) HandshakeRefusals
 

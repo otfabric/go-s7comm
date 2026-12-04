@@ -85,6 +85,9 @@ func WithDiscoverMaxAttemptsPerHost(n int) DiscoverOption {
 // as WithDialer does for Connect. Nil (the default) uses net.Dialer. It is
 // called with a context bounded by the discover timeout, and concurrently up
 // to the discover parallelism. Dial errors count as a failed rack/slot attempt.
+// A dialer, or a method of the connection it returned, that panics or ends
+// its goroutine (runtime.Goexit) fails that host only: its result holds the
+// failure in Error, and the other hosts are scanned.
 func WithDiscoverDialer(d Dialer) DiscoverOption {
 	return func(o *discoverOpts) { o.dialer = d }
 }
@@ -176,17 +179,40 @@ func Discover(ctx context.Context, cidr string, opts ...DiscoverOption) ([]Disco
 	out := make(chan indexed, count)
 	var wg sync.WaitGroup
 
-	for i := 0; i < dOpts.parallel; i++ {
-		wg.Go(func() {
-			for j := range jobs {
-				r := probeS7(ctx, j.ip, 102, dOpts)
-				select {
-				case <-ctx.Done():
-					return
-				case out <- indexed{j.i, r}:
-				}
+	// A worker runs the application's dialer and connection. When that code
+	// panics or ends the goroutine (runtime.Goexit), the host it was probing
+	// is reported as failed (out holds one place per host, so the send never
+	// blocks) and a new worker takes the old one's place, so the scan goes
+	// on with as many workers. A panic is recovered; a Goexit still ends the
+	// goroutine.
+	var work func()
+	work = func() {
+		var cur *job
+		returned := false
+		defer func() {
+			if returned {
+				return
 			}
-		})
+			err := scanCallbackFailure(recover())
+			if cur != nil {
+				out <- indexed{cur.i, DiscoverResult{IP: cur.ip, Port: 102, Error: err.Error()}}
+			}
+			wg.Go(work)
+		}()
+		for j := range jobs {
+			cur = &j
+			r := probeS7(ctx, j.ip, 102, dOpts)
+			cur = nil
+			if ctx.Err() != nil {
+				returned = true
+				return
+			}
+			out <- indexed{j.i, r} // out has a place for every host
+		}
+		returned = true
+	}
+	for i := 0; i < dOpts.parallel; i++ {
+		wg.Go(work)
 	}
 
 	go func() {

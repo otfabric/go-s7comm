@@ -33,7 +33,10 @@ type CompareReadRequest struct {
 	Parallelism int
 	// Dialer opens each candidate's TCP connection, as WithDialer does for
 	// Connect. Nil (the default) uses net.Dialer. It is called concurrently when
-	// Parallelism > 1. It is not serialized to JSON.
+	// Parallelism > 1. It is not serialized to JSON. A dialer, or a method of
+	// the connection it returned, that panics or ends its goroutine
+	// (runtime.Goexit) fails that candidate only, with the failure in its
+	// result's Message.
 	Dialer Dialer `json:"-"`
 }
 
@@ -59,6 +62,22 @@ func compareCandidateFailure(c RackSlot, size int, err error) CompareReadCandida
 		Slot:   c.Slot,
 		Result: *newFailedReadResult(size, err),
 	}
+}
+
+// compareOne connects c, reads the request's area and closes c.
+func compareOne(ctx context.Context, c *Client, cand RackSlot, req CompareReadRequest, timeout time.Duration) CompareReadCandidate {
+	if err := c.Connect(ctx); err != nil {
+		_ = c.Close()
+		return compareCandidateFailure(cand, req.Size, err)
+	}
+	readCtx, cancelRead := context.WithTimeout(ctx, timeout)
+	res, err := c.ReadArea(readCtx, model.Address{Area: req.Area, DBNumber: req.DBNumber, Start: req.Offset, Size: req.Size})
+	cancelRead()
+	_ = c.Close()
+	if err != nil {
+		return compareCandidateFailure(cand, req.Size, err)
+	}
+	return CompareReadCandidate{Rack: cand.Rack, Slot: cand.Slot, Result: *res}
 }
 
 // CompareRead performs the same read for each rack/slot candidate and reports whether results are identical.
@@ -108,20 +127,18 @@ func CompareRead(ctx context.Context, req CompareReadRequest) (*CompareReadResul
 		wg.Go(func() {
 			defer func() { <-sem }()
 			c := New(req.Address, WithPort(port), WithRackSlot(cand.Rack, cand.Slot), WithTimeout(timeout), WithDialer(req.Dialer))
-			if err := c.Connect(ctx); err != nil {
-				results[idx] = compareCandidateFailure(cand, req.Size, err)
-				_ = c.Close()
-				return
-			}
-			readCtx, cancelRead := context.WithTimeout(ctx, timeout)
-			res, err := c.ReadArea(readCtx, model.Address{Area: req.Area, DBNumber: req.DBNumber, Start: req.Offset, Size: req.Size})
-			cancelRead()
-			_ = c.Close()
-			if err != nil {
-				results[idx] = compareCandidateFailure(cand, req.Size, err)
-				return
-			}
-			results[idx] = CompareReadCandidate{Rack: cand.Rack, Slot: cand.Slot, Result: *res}
+			// The application's dialer and connection run here: a panic or
+			// runtime.Goexit fails this candidate only, and its connection
+			// is closed.
+			returned := false
+			defer func() {
+				if !returned {
+					results[idx] = compareCandidateFailure(cand, req.Size, scanCallbackFailure(recover()))
+					_ = c.Close()
+				}
+			}()
+			results[idx] = compareOne(ctx, c, cand, req, timeout)
+			returned = true
 		})
 	}
 wait:

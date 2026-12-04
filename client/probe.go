@@ -138,7 +138,10 @@ type RackSlotProbeRequest struct {
 	// Dialer opens each attempt's TCP connection, as WithDialer does for
 	// Connect. Nil (the default) uses net.Dialer. It is called with a context
 	// bounded by Timeout, and concurrently when Parallelism > 1. It is not
-	// serialized to JSON.
+	// serialized to JSON. A dialer, or a method of the connection it
+	// returned, that panics or ends its goroutine (runtime.Goexit) fails that
+	// candidate only: it gets the status of a failure at the stage it was in
+	// (Stage) and the failure in Error, and the other candidates are probed.
 	Dialer Dialer `json:"-"`
 }
 
@@ -249,9 +252,17 @@ outer:
 		}
 		wg.Go(func() {
 			defer func() { <-sem }()
-
-			c := probeOne(probeCtx, req, rack, slot)
-			candidates[idx] = c
+			// The application's dialer and connection run here: a panic or
+			// runtime.Goexit fails this candidate only (failCandidate).
+			c := &candidates[idx]
+			returned := false
+			defer func() {
+				if !returned {
+					failCandidate(c, scanCallbackFailure(recover()))
+				}
+			}()
+			probeInto(probeCtx, req, rack, slot, c)
+			returned = true
 
 			// Stop on first valid: non-strict = any setup success; strict = first valid-query
 			validForStop := (c.Status == StatusSetupOnly || c.Status == StatusValidConnect || c.Status == StatusValidQuery) && !req.Strict
@@ -423,37 +434,43 @@ func runFollowUp(ctx context.Context, conn *cotp.Conn, pduRef uint16, strategy C
 // probeMaxPDU is the PDU size a rack/slot probe proposes.
 const probeMaxPDU = 480
 
+// probeOne probes one rack/slot pair.
 func probeOne(ctx context.Context, req RackSlotProbeRequest, rack, slot int) RackSlotCandidate {
-	c := RackSlotCandidate{Rack: rack, Slot: slot, Confidence: ConfidenceNone}
+	var c RackSlotCandidate
+	probeInto(ctx, req, rack, slot, &c)
+	return c
+}
+
+// probeInto probes one rack/slot pair into c. Before each stage that runs
+// application code (the Dialer, and the connection it returned) it records
+// that stage in c.Stage, so that failCandidate can tell where such code
+// failed; every way out of a stage sets Stage again.
+func probeInto(ctx context.Context, req RackSlotProbeRequest, rack, slot int, c *RackSlotCandidate) {
+	*c = RackSlotCandidate{Rack: rack, Slot: slot, Confidence: ConfidenceNone}
 
 	addr := net.JoinHostPort(req.Address, fmt.Sprint(req.Port))
 
 	var localTSAP, remoteTSAP uint16
+	var tsapErr error
 	if req.LocalTSAP != nil {
 		localTSAP = *req.LocalTSAP
 	} else {
-		var err error
-		localTSAP, err = wire.BuildTSAP(1, 0, 0)
-		if err != nil {
-			c.Error = err.Error()
-			c.Status = StatusRejected
-			return c
-		}
+		localTSAP, tsapErr = wire.BuildTSAP(1, 0, 0)
 	}
 	if req.RemoteTSAP != nil {
 		remoteTSAP = *req.RemoteTSAP
-	} else {
-		var err error
-		remoteTSAP, err = wire.BuildTSAP(3, rack, slot)
-		if err != nil {
-			c.Error = err.Error()
-			c.Status = StatusRejected
-			return c
-		}
+	} else if tsapErr == nil {
+		remoteTSAP, tsapErr = wire.BuildTSAP(3, rack, slot)
+	}
+	if tsapErr != nil {
+		c.Error = tsapErr.Error()
+		c.Status = StatusRejected
+		return
 	}
 	c.LocalTSAP = localTSAP
 	c.RemoteTSAP = remoteTSAP
 
+	c.Stage = ProbeStageTCP
 	raw, err := dialTCP(ctx, addr, req.Timeout, req.Dialer)
 	if err != nil {
 		c.Stage = ProbeStageTCP
@@ -463,8 +480,9 @@ func probeOne(ctx context.Context, req RackSlotProbeRequest, rack, slot int) Rac
 			c.Status = StatusUnreachable
 		}
 		c.Error = err.Error()
-		return c
+		return
 	}
+	c.Stage = ProbeStageCOTP
 	conn, err := connectCOTP(ctx, raw, req.Timeout, localTSAP, remoteTSAP)
 	if err != nil {
 		c.Stage = ProbeStageCOTP
@@ -474,9 +492,10 @@ func probeOne(ctx context.Context, req RackSlotProbeRequest, rack, slot int) Rac
 			c.Status = StatusTCPOnly
 		}
 		c.Error = err.Error()
-		return c
+		return
 	}
 	defer func() { _ = closeCOTP(conn) }()
+	c.Stage = ProbeStageSetup
 	setupRef := uint16(1)
 	setupCtx, cancelSetup := withOptionalTimeout(ctx, req.Timeout)
 	defer cancelSetup()
@@ -493,7 +512,7 @@ func probeOne(ctx context.Context, req RackSlotProbeRequest, rack, slot int) Rac
 			}
 		}
 		c.Error = err.Error()
-		return c
+		return
 	}
 	c.PDUSize = setup.PDUSize
 
@@ -501,7 +520,7 @@ func probeOne(ctx context.Context, req RackSlotProbeRequest, rack, slot int) Rac
 		c.Stage = ProbeStageSetup
 		c.Status = StatusSetupOnly
 		c.Confidence = ConfidenceLow
-		return c
+		return
 	}
 
 	c.Stage = ProbeStageQuery
@@ -520,5 +539,22 @@ func probeOne(ctx context.Context, req RackSlotProbeRequest, rack, slot int) Rac
 			c.Error = "follow-up failed: " + errStr
 		}
 	}
-	return c
+}
+
+// failCandidate records c as failed by err, application code (the Dialer or
+// its connection) that panicked or ended its goroutine in c.Stage: the
+// status a failure of that stage has.
+func failCandidate(c *RackSlotCandidate, err error) {
+	switch c.Stage {
+	case ProbeStageTCP:
+		c.Status = StatusUnreachable
+	case ProbeStageCOTP:
+		c.Status = StatusTCPOnly
+	case ProbeStageSetup:
+		c.Status = StatusCOTPOnly
+	default: // ProbeStageQuery: the setup was accepted
+		c.Status = StatusValidConnect
+		c.Confidence = ConfidenceLow
+	}
+	c.Error = err.Error()
 }
