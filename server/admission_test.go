@@ -263,8 +263,8 @@ func TestCloseReleasesHandshakesAndSessions(t *testing.T) {
 	})
 }
 
-// sourceOf counts a TCP peer by its IP address and any other address by
-// its host, or as a whole when it has none.
+// sourceOf counts an IPv4 peer by its address, an IPv6 peer by its /64
+// and any other address by its host, or as a whole when it has none.
 func TestSourceOf(t *testing.T) {
 	for _, tc := range []struct {
 		addr net.Addr
@@ -272,8 +272,13 @@ func TestSourceOf(t *testing.T) {
 	}{
 		{nil, ""},
 		{&net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 102}, "192.0.2.1"},
-		{&net.TCPAddr{IP: net.ParseIP("2001:db8::1"), Port: 102}, "2001:db8::1"},
+		{&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.1"), Port: 102}, "192.0.2.1"},
+		{&net.TCPAddr{IP: net.ParseIP("2001:db8::1"), Port: 102}, "2001:db8::/64"},
+		{&net.TCPAddr{IP: net.ParseIP("2001:db8:0:1:aaaa:bbbb:cccc:dddd"), Port: 102}, "2001:db8:0:1::/64"},
+		{&net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 102, Zone: "en0"}, "fe80::/64"},
+		{&net.TCPAddr{Port: 102}, "<nil>"},
 		{&net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 102}, "192.0.2.2"},
+		{&net.UDPAddr{IP: net.ParseIP("2001:db8::2"), Zone: "en0", Port: 102}, "2001:db8::/64"},
 		{pipeAddr{}, "pipe"},
 	} {
 		if got := sourceOf(tc.addr); got != tc.want {

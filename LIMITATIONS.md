@@ -32,6 +32,7 @@ The decision points are in [SECURITY.md](SECURITY.md#decision-points-and-facts).
 - A `Logger` or `Dialer` may call `ConnectionInfo`, `PDUSize` and `Close` of the client it is set on, and must not call an operation or `Connect` of it: it runs while the client's turn is held by the call that invokes it, so such a call waits for that call and returns only when its own context ends.
 - `ReadMulti` and `WriteMulti` put at most 20 items in one request, the limit of Snap7's multi-variable calls, even when the negotiated PDU has room for more. No recording or interop run of this module shows how many items a CPU takes in one job.
 - Protocol operations are serialised per client; `RangeProbeRequest.Parallelism` gives no wire-level concurrency.
+- The server counts the connections in their handshake per source: an IPv4 address, or an IPv6 /64 (link-local clients of one link share fe80::/64). One source takes at most half of the places, so sources that hold two or more of them (two IPv4 addresses, or two /64s, as a delegated /48 does) can still take every place for one `HandshakeTimeout` at a time, renewed by reconnecting; bind the server to loopback or an isolated network as [SECURITY.md](SECURITY.md) says. An `Admit` that does not return holds its connection's place for at most `HandshakeTimeout`; its goroutine lingers until `Admit` returns, and `Close` still waits for it.
 
 ## Verification
 

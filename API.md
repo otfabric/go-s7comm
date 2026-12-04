@@ -804,8 +804,8 @@ func (s *Server) Close() error                                                //
 
 type Config struct {
     MaxPDUSize       int           // 240..4096, default 480: the largest PDU Setup Communication grants
-    MaxConnections   int           // default 32 admitted clients; one more is refused after Admit (COTP reason 1); connections in their handshake: as many (at least 4), half per IP address, more closed on accept
-    HandshakeTimeout time.Duration // COTP connect, default 5s
+    MaxConnections   int           // default 32 admitted clients; one more is refused after Admit (COTP reason 1); connections in their handshake: as many (at least 4), half per source (IPv4 address or IPv6 /64), more closed on accept
+    HandshakeTimeout time.Duration // COTP connect, Admit included, default 5s; at the deadline the connection is closed and its place given back, even while Admit runs
     IdleTimeout      time.Duration // close a connection with no request, or that takes no answer, for this long; 0 = none
     Logger           *slog.Logger  // nil = silent
     Admit            func(ctx context.Context, p Peer) error                   // nil = any TSAP; asked once per connection after the COTP CR, before the CC; non-nil refuses with a COTP DR (reason 3 for ErrAddressUnknown, else 0); ctx: HandshakeTimeout, ended by Close; panic or allow after ctx = refused, no DR
