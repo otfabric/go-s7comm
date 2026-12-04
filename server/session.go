@@ -249,6 +249,13 @@ func readResult(t target) wire.ReadVarResult {
 // read answers Read Var, one result per item. When the answer would exceed
 // the negotiated PDU size the whole job is refused with header error
 // 0x8500, so the client can split it.
+//
+// It runs in three steps, so that no application code runs under the memory
+// lock: the items are resolved under the read lock (planRead); the facts of
+// refused items are reported and CheckRead is asked with no lock held
+// (decideReads); the bytes of the allowed items are copied under the read
+// lock again, as one step (copyReads). Areas are only added and never change
+// size, so a target resolved in the first step is still valid in the last.
 func (s *session) read(ref uint16, param []byte) ([]byte, error) {
 	specs, err := wire.ParseReadVarRequest(param)
 	if err != nil {
@@ -258,36 +265,96 @@ func (s *session) read(ref uint16, param []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	var buf [readPlanBuf]readPlan
+	var plan []readPlan
+	if len(specs) <= len(buf) {
+		plan = buf[:len(specs)]
+	} else {
+		plan = make([]readPlan, len(specs))
+	}
+	s.planRead(specs, ranges, plan)
+	if !s.decideReads(specs, ranges, plan) {
+		return s.tooLarge(ref, param)
+	}
+	results := make([]wire.ReadVarResult, len(specs))
+	s.copyReads(specs, ranges, plan, results)
+	return wire.EncodeReadVarResponse(ref, results)
+}
+
+// readPlanBuf is how many items of a Read Var job are planned without an
+// allocation; the client of this module sends at most 20 per request.
+const readPlanBuf = 20
+
+// readPlan is one item of a Read Var job from its resolution to the copy of
+// its bytes.
+type readPlan struct {
+	t     target // an S7ANY item's target
+	code  byte   // the item's code: a refusal, or wire.RetCodeSuccess
+	valid int    // a DBREAD item: its ranges before the first refused one (all when none is)
+}
+
+// planRead resolves each item of a Read Var job under the memory read lock.
+func (s *session) planRead(specs []wire.VarSpec, ranges [][]wire.DBReadArea, plan []readPlan) {
 	s.srv.mem.mu.RLock()
 	defer s.srv.mem.mu.RUnlock()
-	used := wire.AckDataHeaderSize + 2
-	results := make([]wire.ReadVarResult, len(specs))
 	for i, spec := range specs {
 		if spec.Syntax == wire.SyntaxIDDBRead {
-			r := s.dbRead(i, ranges[i])
-			used += 4 + len(r.Data)
-			if i < len(specs)-1 && len(r.Data)%2 != 0 {
+			plan[i].valid, plan[i].code = s.resolveRanges(ranges[i])
+			continue
+		}
+		plan[i].t, plan[i].code = s.resolve(spec)
+	}
+}
+
+// resolveRanges checks the ranges of a DBREAD item against memory: how many
+// come before the first that is refused, and its code. A range of a DB the
+// server does not hold (0x0A) or past its end (0x05), or of no bytes (0x05),
+// refuses the whole item with that code: the recorded CPU refused no range,
+// so how a CPU marks one refused range is not known. The caller holds the
+// memory lock.
+func (s *session) resolveRanges(ranges []wire.DBReadArea) (int, byte) {
+	for j, r := range ranges {
+		reg, ok := s.srv.mem.regions[areaKey{area: AreaDB, db: r.DBNumber}]
+		if !ok || r.DBNumber == 0 {
+			return j, wire.RetCodeNotAvailable
+		}
+		if r.Length == 0 || int(r.Start)+int(r.Length) > len(reg.data) {
+			return j, wire.RetCodeAddressFault
+		}
+	}
+	return len(ranges), wire.RetCodeSuccess
+}
+
+// decideReads reports the items the server refused, asks CheckRead about the
+// others, in the job's order, and counts the answer's size. It holds no
+// lock. It returns false, having asked no further item, as soon as the
+// answer would exceed the PDU size.
+func (s *session) decideReads(specs []wire.VarSpec, ranges [][]wire.DBReadArea, plan []readPlan) bool {
+	used := wire.AckDataHeaderSize + 2
+	for i, spec := range specs {
+		p := &plan[i]
+		if spec.Syntax == wire.SyntaxIDDBRead {
+			n := s.decideRanges(i, ranges[i], p)
+			used += 4 + n
+			if i < len(specs)-1 && n%2 != 0 {
 				used++
 			}
 			if used > s.pduSize {
-				return s.tooLarge(ref, param)
+				return false
 			}
-			results[i] = r
 			continue
 		}
-		t, code := s.resolve(spec)
-		if code != wire.RetCodeSuccess {
-			s.observeItem(OutcomeItemRefused, wire.FuncReadVar, i, s.specItem(spec), code)
+		if p.code != wire.RetCodeSuccess {
+			s.observeItem(OutcomeItemRefused, wire.FuncReadVar, i, s.specItem(spec), p.code)
 		} else {
-			code = s.decideRead(i, s.item(t))
+			p.code = s.decideRead(i, s.item(p.t))
 		}
-		if code != wire.RetCodeSuccess {
-			results[i] = wire.ReadVarResult{ReturnCode: code}
+		if p.code != wire.RetCodeSuccess {
 			used += 4
 			continue
 		}
-		need := 4 + t.size
-		if t.isBit {
+		need := 4 + p.t.size
+		if p.t.isBit {
 			need = 5
 		}
 		if i < len(specs)-1 && need%2 != 0 {
@@ -295,39 +362,59 @@ func (s *session) read(ref uint16, param []byte) ([]byte, error) {
 		}
 		used += need
 		if used > s.pduSize {
-			return s.tooLarge(ref, param)
+			return false
 		}
-		results[i] = readResult(t)
 	}
-	if used > s.pduSize {
-		return s.tooLarge(ref, param)
-	}
-	return wire.EncodeReadVarResponse(ref, results)
+	return used <= s.pduSize
 }
 
-// dbRead answers a DBREAD item: an OCTET STRING holding, per range, the
-// return code 0xFF and the bytes read, as a recorded S7-400 answers it
-// (testdata/captures, 84 answers). A range of a DB the server does not hold
-// (0x0A) or past its end (0x05), or of no bytes (0x05), refuses the whole
-// item with that code: the recorded CPU refused no range, so how a CPU
-// marks one refused range is not known.
-func (s *session) dbRead(index int, ranges []wire.DBReadArea) wire.ReadVarResult {
-	var data []byte
-	for _, r := range ranges {
-		reg, ok := s.srv.mem.regions[areaKey{area: AreaDB, db: r.DBNumber}]
-		start, n := int(r.Start), int(r.Length)
-		if !ok || r.DBNumber == 0 {
-			s.observeItem(OutcomeItemRefused, wire.FuncReadVar, index, s.rangeItem(r), wire.RetCodeNotAvailable)
-			return wire.ReadVarResult{ReturnCode: wire.RetCodeNotAvailable}
-		}
-		if n == 0 || start+n > len(reg.data) {
-			s.observeItem(OutcomeItemRefused, wire.FuncReadVar, index, s.rangeItem(r), wire.RetCodeAddressFault)
-			return wire.ReadVarResult{ReturnCode: wire.RetCodeAddressFault}
+// decideRanges asks CheckRead about each range of a DBREAD item until one is
+// refused, and reports a range the server refused. It returns the item's
+// data length: per range, the code 0xFF and the bytes read (0 when the item
+// is refused, its code then in p).
+func (s *session) decideRanges(index int, ranges []wire.DBReadArea, p *readPlan) int {
+	n := 0
+	for j, r := range ranges {
+		if j == p.valid {
+			s.observeItem(OutcomeItemRefused, wire.FuncReadVar, index, s.rangeItem(r), p.code)
+			return 0
 		}
 		if code := s.decideRead(index, s.rangeItem(r)); code != wire.RetCodeSuccess {
-			return wire.ReadVarResult{ReturnCode: code}
+			p.code = code
+			return 0
 		}
-		data = append(append(data, wire.RetCodeSuccess), reg.data[start:start+n]...)
+		n += 1 + int(r.Length)
+	}
+	return n
+}
+
+// copyReads builds the answer of each item under the memory read lock: the
+// bytes of the allowed items, read as one step, and the codes of the others.
+func (s *session) copyReads(specs []wire.VarSpec, ranges [][]wire.DBReadArea, plan []readPlan, results []wire.ReadVarResult) {
+	s.srv.mem.mu.RLock()
+	defer s.srv.mem.mu.RUnlock()
+	for i, spec := range specs {
+		switch {
+		case plan[i].code != wire.RetCodeSuccess:
+			results[i] = wire.ReadVarResult{ReturnCode: plan[i].code}
+		case spec.Syntax == wire.SyntaxIDDBRead:
+			results[i] = s.dbRead(ranges[i])
+		default:
+			results[i] = readResult(plan[i].t)
+		}
+	}
+}
+
+// dbRead answers a DBREAD item whose ranges were resolved and allowed: an
+// OCTET STRING holding, per range, the return code 0xFF and the bytes read,
+// as a recorded S7-400 answers it (testdata/captures, 84 answers). The
+// caller holds the memory lock.
+func (s *session) dbRead(ranges []wire.DBReadArea) wire.ReadVarResult {
+	var data []byte
+	for _, r := range ranges {
+		reg := s.srv.mem.regions[areaKey{area: AreaDB, db: r.DBNumber}]
+		start := int(r.Start)
+		data = append(append(data, wire.RetCodeSuccess), reg.data[start:start+int(r.Length)]...)
 	}
 	return wire.ReadVarResult{ReturnCode: wire.RetCodeSuccess, TransportSize: wire.DataTransportSizeOctet, RawLength: lengthField(len(data)), Data: data}
 }
@@ -344,16 +431,13 @@ func (s *session) write(ref uint16, param, data []byte) ([]byte, error) {
 	}
 	codes := make([]byte, len(specs))
 	if s.srv.cfg.OnWrite == nil {
-		s.srv.mem.mu.Lock()
-		defer s.srv.mem.mu.Unlock()
-		for i, spec := range specs {
-			t, code := s.writable(spec, items[i])
-			if code == wire.RetCodeSuccess {
-				apply(t, items[i].Data)
-			} else {
-				s.observeItem(OutcomeItemRefused, wire.FuncWriteVar, i, s.specItem(spec), code)
+		s.applyAll(specs, items, codes)
+		// The refused items are reported once the job is applied, with no
+		// lock held.
+		for i, code := range codes {
+			if code != wire.RetCodeSuccess {
+				s.observeItem(OutcomeItemRefused, wire.FuncWriteVar, i, s.specItem(specs[i]), code)
 			}
-			codes[i] = code
 		}
 		return wire.EncodeWriteVarResponse(ref, codes)
 	}
@@ -376,6 +460,20 @@ func (s *session) write(ref uint16, param, data []byte) ([]byte, error) {
 		codes[i] = code
 	}
 	return wire.EncodeWriteVarResponse(ref, codes)
+}
+
+// applyAll applies the writable items of a job under the memory lock, as
+// one step, and sets each item's code.
+func (s *session) applyAll(specs []wire.VarSpec, items []wire.WriteVarData, codes []byte) {
+	s.srv.mem.mu.Lock()
+	defer s.srv.mem.mu.Unlock()
+	for i, spec := range specs {
+		t, code := s.writable(spec, items[i])
+		if code == wire.RetCodeSuccess {
+			apply(t, items[i].Data)
+		}
+		codes[i] = code
+	}
 }
 
 // writable resolves a write item: the code that refuses it, or

@@ -79,7 +79,10 @@ type areaKey struct {
 }
 
 // memory holds the registered areas. One lock guards all of them, so a
-// multi-item request sees and changes memory as one step.
+// multi-item request sees and changes memory as one step. Areas are only
+// added, never removed or resized, so an item resolved under the lock stays
+// valid after it is released (session.read). No application code runs while
+// the lock is held.
 type memory struct {
 	mu      sync.RWMutex
 	regions map[areaKey]*region

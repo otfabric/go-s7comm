@@ -165,11 +165,15 @@ type Config struct {
 	// registered area within its bounds (each range of a DBREAD item),
 	// before its bytes are answered: a code other than wire.RetCodeSuccess
 	// is the item's answer instead of the data (a DBREAD item takes the
-	// first refused range's code). It runs while the areas are locked for
-	// reading: it must return quickly and must not call Read, Write or
-	// Close of the server. A CheckRead that panics, or that allows once
-	// Close has begun, refuses the item with wire.RetCodeHWFault; after
-	// Close it is not asked.
+	// first refused range's code). It runs with no lock held, and may call
+	// Read and Write of the server; the bytes of the items it allows are
+	// read once every item of the job has been asked, as one step, so the
+	// answer holds what memory holds then. The client waits for the job's
+	// answer while it runs, so it should return quickly. Close waits for
+	// the connection that runs it: a CheckRead that stops the server calls
+	// go Close(). A CheckRead that panics, or that allows once Close has
+	// begun, refuses the item with wire.RetCodeHWFault; after Close it is
+	// not asked.
 	CheckRead func(it Item) byte
 	// OnWrite, when set, is asked for each write item the server would
 	// apply (a registered, writable area, within its bounds, data of the
@@ -199,8 +203,12 @@ type Config struct {
 	// or a hook decides (RequestEvent). Both run synchronously on the
 	// connection's goroutine (a refusal at the connection limit: on the
 	// goroutine of Serve, which accepts no connection meanwhile) and must
-	// return at once. A panic in them is recovered and logged; neither their
-	// return nor a change to their argument changes what the server does.
+	// return at once. They run with no lock held: they may call Read and
+	// Write of the server (a hook that stops it calls go Close(), as
+	// above). The facts of a Write Var job without OnWrite are reported
+	// once the job is applied. A panic in them is recovered and logged;
+	// neither their return nor a change to their argument changes what the
+	// server does.
 	OnConnection func(ConnectionEvent)
 	OnRequest    func(RequestEvent)
 }

@@ -5,13 +5,13 @@
 **Date:** 2026-12-04
 **Previous release:** v0.19.0
 
-Patch release for otfabric/engineering policy 1.8 (CONC-R01, CONC-R02), priority P0 items of the go-s7comm review. No API change (gorelease against v0.19.0: compatible). It restores the documented contract that `Close` ends every call waiting for its turn with `ErrClosed`, and takes the client's `Logger` out of the call turn. This release does not claim policy 1.8 compliance; the pin stays at 1.7.
+Patch release for otfabric/engineering policy 1.8 (CONC-R01, CONC-R02), priority P0 items of the go-s7comm review. No API change (gorelease against v0.19.0: compatible). It restores the documented contract that `Close` ends every call waiting for its turn with `ErrClosed`, takes the client's `Logger` out of the call turn, and runs no application code of the server while it holds its memory lock. `Config.CheckRead` keeps its documented contract and loses a restriction; `Config.OnRequest` stays synchronous on the connection's goroutine. This release does not claim policy 1.8 compliance; the pin stays at 1.7.
 
 Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engineering):
 
-- **Closed:** S7-4 (a), the `Logger` of the `UploadBlock` cleanup ran while the call held the client's turn; S7-4 (b), `Close` did not end a call waiting for its turn behind a `Dialer` or a `Logger`.
+- **Closed:** S7-4 (a), the `Logger` of the `UploadBlock` cleanup ran while the call held the client's turn; S7-4 (b), `Close` did not end a call waiting for its turn behind a `Dialer` or a `Logger`; S7-1 (its lock fix, the patch part), `CheckRead` and `OnRequest` ran under the server's memory lock; S7-5, a panic of a hook or an observer was logged under that lock.
 - **Mitigated:** none.
-- **Open:** S7-4 (c) (a `Dialer` still runs while its `Connect` holds the turn; `Close` now ends the calls waiting behind it, but not the `Dialer`), S7-1, S7-2, S7-3, S7-5, S7-6, S7-7, S7-8, S7-9.
+- **Open:** S7-4 (c) (a `Dialer` still runs while its `Connect` holds the turn; `Close` now ends the calls waiting behind it, but not the `Dialer`), a context for `CheckRead` (an exported change: a minor release, with S7-2), S7-2 (`Close` still waits for a connection whose hook does not return), S7-3, S7-6, S7-7, S7-8, S7-9.
 
 ### Fixed
 
@@ -21,14 +21,17 @@ Findings of the review (`audit/reviews/policy-1.8/go-s7comm.md` in otfabric/engi
 ### Changed
 
 - A `Logger` may call any method of its client, its operations and `Connect` included; before, such a call waited for the call that logged. A `Dialer` keeps its contract: it must not call an operation or `Connect` of its client, and such a call now also ends when `Close` is called.
+- **`server.Config.CheckRead` runs with no lock held** and may call `Read` and `Write` of the server. A Read Var job resolves its items under the memory read lock, asks `CheckRead` without it, and reads the bytes of the allowed items under the read lock again, as one step: the answer holds what memory holds once every item was asked. Before, `CheckRead` ran under the read lock and must not call `Read`, `Write` or `Close`.
+- **`server.Config.OnRequest` runs with no lock held** and may call `Read` and `Write` of the server. The facts of a Write Var job without `OnWrite` are reported once the job is applied, in the same order; before, they were reported under the write lock, between the items. A panic of a hook or an observer is logged with no lock held.
 
 ### Documentation
 
-- The comments of `Close`, `Logger`, `Dialer` and the package (docs/api regenerated); API.md, ERRORS.md, OBSERVABILITY.md, ARCHITECTURE.md; TESTING.md rows L3, L9 and L11 name the new tests.
+- The comments of `Close`, `Logger`, `Dialer` and the package, of `server.Config.CheckRead`, `server.Config.OnRequest` and the server's memory (docs/api regenerated); API.md, ERRORS.md, OBSERVABILITY.md, ARCHITECTURE.md, SECURITY.md; TESTING.md rows L3, L9 and L11 name the new tests.
 
 ### Tests
 
 - `client/turn_callbacks_test.go` (`testing/synctest`, gated callbacks, no sleeps; the bubble requires every goroutine to have returned when a test ends): `TestCloseEndsACallWaitingBehindADialer` (C1, C11: behind a held `Dialer` that ignores its context, every kind of call and a second `Connect` return `ErrClosed` when `Close` is called, with nothing sent, and `Close` does not wait for the `Dialer`); `TestABlockedLoggerDoesNotHoldTheTurn` (C1: another call is answered and `Close` returns while the `Logger` is held); `TestALoggerMayCallAnOperationOfItsClient` (C2); `TestACallAfterCloseIsNotEndedByIt`; `TestUploadCleanupLogsItsOutcome` (the cleanup logs a sent and a failed end-upload after the turn).
+- `server/hooks_unlocked_test.go`: `TestCheckReadMayCallReadAndWrite` and `TestOnRequestMayCallReadAndWrite` (C3, C8: each fact of a read and a write job, a DBREAD item and a job too large; a write's fact sees the job applied); `TestABlockedCheckReadHoldsOnlyItsJob` and `TestABlockedOnRequestHoldsNoLock` (C1, C8: while one is held on a gate, the lock is free, the host reads and writes, another connection is answered); `TestFailingCallbacksLeaveNoLockHeld` (C10: panic and `runtime.Goexit`, the panic logged with no lock held). `TestUnsetRequestPathAllocations` (C12) unchanged: a Read Var job allocates 6 times and a Write Var job 4 with nothing set (go1.27.4; one more for the read under the race detector); the items of a read job are planned in a stack array of 20.
 
 ---
 

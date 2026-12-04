@@ -61,7 +61,7 @@ Package `server` reports facts as typed values to two optional callbacks of `Con
 
 No fact says that an answer reached the client or that a device acted: the server reports the stages it decides. A Read Var or Write Var item with no hook set and no refusal is served without a fact.
 
-- **Delivery.** Synchronously, on the connection's goroutine; a refusal at the connection limit on the goroutine of `Serve`, which accepts nothing meanwhile. The callback must return at once: the connection (or `Serve`) waits for it. The library owns no queue; an application that forwards facts elsewhere owns its queue and its drop count.
+- **Delivery.** Synchronously, on the connection's goroutine, with no lock held (the callback may call the server's `Read` and `Write`); a refusal at the connection limit on the goroutine of `Serve`, which accepts nothing meanwhile. The callback must return at once: the connection (or `Serve`) waits for it. The library owns no queue; an application that forwards facts elsewhere owns its queue and its drop count.
 - **It cannot change an outcome.** A panic in a callback is recovered and logged at Error; the server goes on as if it had returned. Its argument is a copy (the TSAP slices too).
 - **Configured means active.** The callbacks are fields of `Config`, found by no type assertion: set is in use.
 - **Identifiers.** `Peer.Conn` counts the connections of one `Server` from 1 and lives as long as the connection; `Seq` counts its PDUs. Neither is a metric label: they have as many values as connections and PDUs.
