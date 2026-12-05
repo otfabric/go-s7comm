@@ -158,7 +158,25 @@ func WithLogger(l Logger) Option {
 // of a connection the Dialer returned. One that has not returned then is
 // counted (Client.AbandonedCloses) until it returns; meanwhile Connect waits
 // for it at most that bound and returns ErrCloseInProgress, so the client
-// never runs two such Closes at once.
+// never runs two such Closes at once, the Close of a connection a Connect
+// replaced included.
+//
+// The methods of the connection the Dialer returned (Read, Write, the
+// deadline and address methods, and the methods of the errors they return)
+// run on goroutines of the client, never on the goroutine of an operation,
+// which holds the client's turn. The operation waits for Read or Write
+// until the deadline the client set on the connection, or, without one,
+// the bound of WithTimeout (5 s when it is 0), plus 100 ms. A method that
+// has not returned by then abandons the connection: the operation returns
+// an error that matches os.ErrDeadlineExceeded and ends the session, and
+// the connection is counted (Client.AbandonedConns) until its methods
+// return. A method that panics or calls runtime.Goexit fails the operation
+// with an error. An error the connection returned matches through errors.Is
+// what it matched before (io.EOF, net.ErrClosed, os.ErrDeadlineExceeded,
+// syscall errors) during the operation, and reaches the connection's own
+// error through errors.Is and errors.As once the operation has returned.
+// An operation called when no session is in place returns ErrNotConnected
+// without waiting for the client's turn. Since v0.26.0.
 type Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // WithDialer sets the function that opens the TCP connection of Connect, for

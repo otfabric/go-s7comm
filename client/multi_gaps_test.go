@@ -86,7 +86,7 @@ func TestEncoderRefusalsSendNothing(t *testing.T) {
 func TestRatePauseAfterClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := New("plc")
-		if err := c.beginCall(context.Background()); err != nil {
+		if err := c.takeTurn(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		defer c.endCall()

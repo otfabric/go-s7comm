@@ -5,6 +5,8 @@ package client
 import (
 	"errors"
 	"fmt"
+
+	"github.com/otfabric/go-s7comm/internal/panicval"
 )
 
 // errScanCallbackExited is the failure of application code (a Dialer, or a
@@ -25,5 +27,5 @@ func scanCallbackFailure(r any) error {
 	if r == nil {
 		return errScanCallbackExited
 	}
-	return fmt.Errorf("application code panicked: %v", r)
+	return fmt.Errorf("application code panicked: %s", panicval.String(r))
 }

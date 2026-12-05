@@ -126,7 +126,9 @@
 // progress with ErrClosed, and does not wait for them. It waits at most the
 // bound of WithTimeout for the Close of a connection a Dialer returned; one
 // that has not returned then is counted by AbandonedCloses until it does,
-// and meanwhile Connect returns ErrCloseInProgress after that bound.
+// and meanwhile Connect returns ErrCloseInProgress after that bound. The
+// methods of a connection a Dialer returned run off the caller's turn and
+// within a bound of the client (see Dialer).
 //
 // A Dialer runs on a goroutine of the client, without the turn. It may call
 // any method of its client: an operation runs on the session in place,
