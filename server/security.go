@@ -292,7 +292,7 @@ func (s *Server) admit(ctx context.Context, p Peer) (err error, unknown bool, fa
 // refusals' reporter when c is nil. A panic in the callback is recovered
 // and logged: it changes nothing the server does.
 func (s *Server) observeConn(c *connection, ev ConnectionEvent) {
-	if s.cfg.OnConnection == nil {
+	if s.cfg.OnConnection == nil || s.closeReturned.Load() {
 		return
 	}
 	log := s.cfg.Logger
