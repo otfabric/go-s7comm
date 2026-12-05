@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -557,9 +558,11 @@ func (s *Server) refuseApart(raw net.Conn) {
 	go func() {
 		defer s.endGoroutine()
 		defer s.endRefusal()
+		// Counted also when Close or RemoteAddr ends the goroutine.
+		var remote net.Addr
+		defer func() { s.refused.count(cloneAddr(remote), s.reportRefusals) }()
 		s.closeApp(raw)
-		remote, _, _ := s.remoteOf(raw)
-		s.refused.count(cloneAddr(remote), s.reportRefusals)
+		remote, _, _, _ = s.remoteOf(raw)
 	}()
 }
 
@@ -580,33 +583,56 @@ func (s *Server) endRefusal() {
 	s.mu.Unlock()
 }
 
-// closeApp closes the application's connection as application code. A
-// panic in it is recovered.
-func (s *Server) closeApp(raw net.Conn) {
+// closeApp closes the application's connection as application code, on a
+// goroutine of the server counted live.
+// A panic in it is recovered; a runtime.Goexit ends that goroutine, whose
+// deferred calls release what it holds.
+func (s *Server) closeApp(c io.Closer) {
 	s.enterApp()
 	defer s.leaveApp()
-	defer func() { _ = recover() }()
-	_ = raw.Close()
+	closeContained(c)
 }
+
+// appConn is the application's connection as the connection goroutine
+// hands it to go-cotp: its Close runs as application code (closeApp).
+type appConn struct {
+	net.Conn
+	s *Server
+}
+
+func (c appConn) Close() error {
+	c.s.closeApp(c.Conn)
+	return nil
+}
+
+// closeContained closes c, recovering a panic in its Close.
+func closeContained(c io.Closer) {
+	defer func() { _ = recover() }()
+	_ = c.Close()
+}
+
+// errAddressFailed refuses a connection whose RemoteAddr, or the String of
+// its address, panicked.
+var errAddressFailed = errors.New("s7 server: reading the connection's address panicked")
 
 // remoteOf returns the connection's remote address, its text and its
 // source (sourceOf), as application code: RemoteAddr and the address's
 // String are the application's, and a listener may read the address from
-// the peer (a PROXY header). A panic in them is recovered: the address is
-// then unknown.
-func (s *Server) remoteOf(raw net.Conn) (remote net.Addr, text, src string) {
+// the peer (a PROXY header). A panic in them is recovered: ok is then false
+// and the address unknown.
+func (s *Server) remoteOf(raw net.Conn) (remote net.Addr, text, src string, ok bool) {
 	s.enterApp()
 	defer s.leaveApp()
 	defer func() {
 		if recover() != nil {
-			remote, text, src = nil, "", ""
+			remote, text, src, ok = nil, "", "", false
 		}
 	}()
 	remote = raw.RemoteAddr()
 	if remote != nil {
 		text = remote.String()
 	}
-	return remote, text, sourceOf(remote)
+	return remote, text, sourceOf(remote), true
 }
 
 // endPending removes a connection from those in their handshake.
@@ -728,7 +754,7 @@ func (s *Server) removeConn(c net.Conn) {
 	s.mu.Lock()
 	delete(s.conns, c)
 	s.mu.Unlock()
-	_ = c.Close()
+	s.closeApp(c)
 }
 
 // connection is what serveConn knows of a connection: the peer, once its
@@ -790,15 +816,25 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 	stopWatch := context.AfterFunc(hctx, func() {
 		defer close(watched)
 		if s.expire(c) {
-			_ = raw.Close()
+			closeContained(raw)
 		}
 	})
 	// The connection's address, read within the handshake's deadline: a
 	// listener may read it from the peer.
-	remote, text, src := s.remoteOf(raw)
+	remote, text, src, ok := s.remoteOf(raw)
 	c.peer.Remote, c.source = cloneAddr(remote), src
 	c.log = s.connLogger(text, c)
 	log := c.log
+	if !ok {
+		// RemoteAddr, or the address's String, panicked: the connection
+		// is refused.
+		log.Warn("s7 connection refused: its address could not be read")
+		s.observeConn(c, ConnectionEvent{State: ConnRefused, Peer: c.peer, Err: errAddressFailed})
+		if !stopWatch() {
+			<-watched
+		}
+		return
+	}
 	if !s.takeShare(c) {
 		// Its source has its share of the handshakes: closed, and counted
 		// for the refusals' reporter.
@@ -808,7 +844,9 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 		}
 		return
 	}
-	conn, err := cotp.Accept(hctx, raw, cotp.ServerConfig{
+	// go-cotp closes the connection it is given when the handshake fails,
+	// and when the COTP connection is closed: through appConn.
+	conn, err := cotp.Accept(hctx, appConn{Conn: raw, s: s}, cotp.ServerConfig{
 		MaxTPDULength: defaultMaxTPDULen,
 		MaxTSDULength: s.cfg.MaxPDUSize,
 		OnConnect:     s.admitter(c),

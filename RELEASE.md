@@ -12,7 +12,7 @@ Closes GHSA-5fh9-xc3q-2gg6.
 ### Fixed
 
 - **A connection whose address the listener reads from the peer holds only itself.** `Serve` called the accepted connection's `RemoteAddr` before it accepted the next connection, and its `Close` when it refused the connection at the bound of the handshakes. A listener may read the address from the peer in `RemoteAddr` (a PROXY-protocol header), and a connection may flush to the peer on `Close`: a client that sent or read nothing then held `Serve`, and no other client was accepted until that call returned. Now the connection's goroutine reads its address, within `HandshakeTimeout`, and a refused connection is closed on a goroutine of its own.
-- **A `RemoteAddr` that panics or calls `runtime.Goexit` ends only its connection.** A panic leaves the address unknown (`Peer.Remote` nil) and the client is served; a `runtime.Goexit` refuses the connection with `ErrCallbackExited`. Before, a panic ended the process and a `runtime.Goexit` ended `Serve`'s goroutine.
+- **A `RemoteAddr` or `Close` of a connection that panics or calls `runtime.Goexit` ends only that connection, and `Serve` goes on accepting.** A `RemoteAddr` (or the `String` of its address) that panics refuses the connection (`ConnRefused`, an error naming the address) and one that calls `runtime.Goexit` refuses it with `ErrCallbackExited`. A `Close` that panics or calls `runtime.Goexit` is contained wherever the server calls it on its own goroutines: the connection's goroutine (also when go-cotp closes the connection), the handshake deadline, and the goroutine that closes a refused connection, whose refusal is still counted. Before, a panic in either ended the process, and a `runtime.Goexit` at the bound of the handshakes ended `Serve`'s goroutine.
 
 ### Changed
 
@@ -33,7 +33,7 @@ Who notices: a host whose listener's `RemoteAddr` or `Close` blocks, which now h
   - C1: `TestAConnectionWaitingForItsAddressHoldsOnlyItself`: a listener whose `RemoteAddr` reads a header from a peer that sends nothing; another client is served at once, and the silent one is closed at the handshake deadline. `TestConnectionsWaitingForTheirAddressDoNotAddUp`: behind six such clients, a client is served at once (v0.24.0: after 60 s).
   - C1, C11: `TestARefusedConnectionIsClosedApart`: a refused connection whose `Close` blocks on its peer; a client is served once the places are free, `AbandonedCallbacks` counts that `Close` after `Close` and the refusal is counted once it returned.
   - C5: `TestServeWaitsForAPlaceOrARefusal`, `TestCloseWhileServeWaitsForAPlace`.
-  - C10: `TestAFailingRemoteAddr`: a `RemoteAddr` that panics or calls `runtime.Goexit`.
+  - C10: `TestAFailingRemoteAddr`, `TestAFailingCloseOfARefusedConnection`, `TestAFailingCloseOfAConnection` (panic and `runtime.Goexit` each): the connection ends and is reported or counted, and the next client is served. The `runtime.Goexit` case of `TestAFailingCloseOfAConnection` passes on v0.24.0.
 
 ---
 

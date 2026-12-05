@@ -35,12 +35,12 @@ type headerConn struct {
 func (c *headerConn) RemoteAddr() net.Addr {
 	c.once.Do(func() {
 		c.remote = c.Conn.RemoteAddr()
-		_ = c.Conn.SetReadDeadline(time.Now().Add(headerTimeout))
-		defer func() { _ = c.Conn.SetReadDeadline(time.Time{}) }()
+		_ = c.SetReadDeadline(time.Now().Add(headerTimeout))
+		defer func() { _ = c.SetReadDeadline(time.Time{}) }()
 		var line []byte
 		b := make([]byte, 1)
 		for {
-			if _, err := c.Conn.Read(b); err != nil {
+			if _, err := c.Read(b); err != nil {
 				return
 			}
 			if b[0] == '\n' {
@@ -273,8 +273,8 @@ func TestServeWaitsForAPlaceOrARefusal(t *testing.T) {
 		}()
 		synctest.Wait()
 		select {
-		case <-result:
-			t.Fatal("served with every place taken")
+		case err := <-result:
+			t.Fatalf("served with every place taken (%v)", err)
 		default:
 		}
 		time.Sleep(placesConfig.HandshakeTimeout)
@@ -324,64 +324,127 @@ func TestCloseWhileServeWaitsForAPlace(t *testing.T) {
 	})
 }
 
-// failingAddrConn's RemoteAddr panics, or ends its goroutine.
-type failingAddrConn struct {
-	net.Conn
-	exit bool
-}
-
-func (c failingAddrConn) RemoteAddr() net.Addr {
-	if c.exit {
+// failing ends the calling goroutine with a panic or runtime.Goexit.
+func failing(exit bool) {
+	if exit {
 		runtime.Goexit()
 	}
-	panic("remote address")
+	panic("application transport")
 }
 
-type failingAddrListener struct {
-	*pipeListener
+var failModes = []struct {
+	name string
 	exit bool
+}{{"panic", false}, {"Goexit", true}}
+
+// failIP is the client whose transport fails.
+const failIP = "203.0.113.7"
+
+// failingConn is the server end of a pipe from failIP whose RemoteAddr, or
+// Close, panics or calls runtime.Goexit.
+type failingConn struct {
+	addrConn
+	exit, addr bool
 }
 
-func (l failingAddrListener) Accept() (net.Conn, error) {
+func (c failingConn) RemoteAddr() net.Addr {
+	if c.addr {
+		failing(c.exit)
+	}
+	return c.addrConn.RemoteAddr()
+}
+
+func (c failingConn) Close() error {
+	_ = c.addrConn.Close()
+	if !c.addr {
+		failing(c.exit)
+	}
+	return nil
+}
+
+// failingListener hands out the connections from failIP as failingConns.
+type failingListener struct {
+	*pipeListener
+	exit, addr bool
+}
+
+func (l failingListener) Accept() (net.Conn, error) {
 	c, err := l.pipeListener.Accept()
 	if err != nil {
 		return nil, err
 	}
-	return failingAddrConn{Conn: c, exit: l.exit}, nil
+	if a, ok := c.(addrConn); ok && a.remote.(*net.TCPAddr).IP.String() == failIP {
+		return failingConn{addrConn: a, exit: l.exit, addr: l.addr}, nil
+	}
+	return c, nil
 }
 
-// A RemoteAddr that panics leaves the address unknown, and the client is
-// served; one that ends its goroutine ends that connection only, which is
-// reported refused.
+// eventLog records the connection events.
+type eventLog struct {
+	mu     sync.Mutex
+	events []ConnectionEvent
+}
+
+func (e *eventLog) record(ev ConnectionEvent) {
+	e.mu.Lock()
+	e.events = append(e.events, ev)
+	e.mu.Unlock()
+}
+
+func (e *eventLog) refused() []ConnectionEvent {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []ConnectionEvent
+	for _, ev := range e.events {
+		if ev.State == ConnRefused {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// requireServes checks that a client from another address is served.
+func requireServes(t *testing.T, pl *pipeListener) {
+	t.Helper()
+	result := make(chan error, 1)
+	go func() {
+		_, err := connectFrom(t, pl, "192.0.2.2")
+		result <- err
+	}()
+	synctest.Wait()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Errorf("the next client: %v", err)
+		}
+	default:
+		t.Fatal("the next client is not served")
+	}
+}
+
+// A RemoteAddr that panics or ends its goroutine ends that connection
+// only: it is refused and reported, and Serve goes on accepting.
 func TestAFailingRemoteAddr(t *testing.T) {
-	for _, exit := range []bool{false, true} {
-		name := map[bool]string{false: "panic", true: "Goexit"}[exit]
-		t.Run(name, func(t *testing.T) {
+	for _, mode := range failModes {
+		t.Run(mode.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				var events []ConnectionEvent
-				var mu sync.Mutex
+				var log eventLog
 				pl := newPipeListener()
-				cfg := Config{OnConnection: func(ev ConnectionEvent) {
-					mu.Lock()
-					events = append(events, ev)
-					mu.Unlock()
-				}}
-				srv, serveResult := servingOn(t, cfg, failingAddrListener{pl, exit})
-				client, server := net.Pipe()
-				t.Cleanup(func() { _ = client.Close() })
-				go func() { pl.conns <- server }()
-				_, err := cotpConnect(client)
+				srv, serveResult := servingOn(t, Config{OnConnection: log.record}, failingListener{pl, mode.exit, true})
+				_, err := connectFrom(t, pl, failIP)
 				synctest.Wait()
-				mu.Lock()
-				got := append([]ConnectionEvent(nil), events...)
-				mu.Unlock()
-				if !exit {
-					if err != nil || len(got) != 1 || got[0].State != ConnOpened || got[0].Peer.Remote != nil {
-						t.Errorf("connect %v, events %+v; want served, the address unknown", err, got)
-					}
-				} else if err == nil || len(got) != 1 || got[0].State != ConnRefused || !errors.Is(got[0].Err, ErrCallbackExited) {
-					t.Errorf("connect %v, events %+v; want refused with ErrCallbackExited", err, got)
+				if err == nil {
+					t.Error("the connection whose RemoteAddr failed was served")
 				}
+				refused := log.refused()
+				want := errAddressFailed
+				if mode.exit {
+					want = ErrCallbackExited
+				}
+				if len(refused) != 1 || !errors.Is(refused[0].Err, want) {
+					t.Errorf("refusals %+v, want one with %v", refused, want)
+				}
+				requireServes(t, pl)
 				_ = srv.Close()
 				requireClosed(t, srv, serveResult)
 			})
@@ -389,3 +452,66 @@ func TestAFailingRemoteAddr(t *testing.T) {
 	}
 }
 
+// A refused connection whose Close panics or ends its goroutine: the
+// refusal is counted and Serve goes on accepting.
+func TestAFailingCloseOfARefusedConnection(t *testing.T) {
+	for _, mode := range failModes {
+		t.Run(mode.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pl := newPipeListener()
+				srv, serveResult := servingOn(t, placesConfig, failingListener{pl, mode.exit, false})
+				fillPlaces(t, pl)
+				pl.dialFrom(t, failIP)
+				synctest.Wait()
+				if n := srv.HandshakeRefusals(); n != 1 {
+					t.Errorf("HandshakeRefusals = %d, want 1", n)
+				}
+				time.Sleep(placesConfig.HandshakeTimeout)
+				synctest.Wait()
+				requireServes(t, pl)
+				_ = srv.Close()
+				requireClosed(t, srv, serveResult)
+				if n := srv.AbandonedCallbacks(); n != 0 {
+					t.Errorf("AbandonedCallbacks = %d, want 0", n)
+				}
+			})
+		})
+	}
+}
+
+// A connection whose Close panics or ends its goroutine, closed at the
+// handshake deadline, or by its goroutine once the client left: the
+// connection ends, and Serve goes on accepting.
+func TestAFailingCloseOfAConnection(t *testing.T) {
+	for _, mode := range failModes {
+		t.Run(mode.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var log eventLog
+				pl := newPipeListener()
+				cfg := Config{HandshakeTimeout: time.Second, OnConnection: log.record}
+				srv, serveResult := servingOn(t, cfg, failingListener{pl, mode.exit, false})
+				pl.dialFrom(t, failIP) // silent: closed at the deadline
+				time.Sleep(cfg.HandshakeTimeout)
+				synctest.Wait()
+				if pending, _ := handshakeCounts(srv); pending != 0 {
+					t.Errorf("%d connections in their handshake after the deadline, want 0", pending)
+				}
+				conn, err := connectFrom(t, pl, failIP) // served, then leaves
+				if err != nil {
+					t.Fatalf("connect: %v", err)
+				}
+				_ = conn.Close()
+				synctest.Wait()
+				srv.mu.Lock()
+				open := len(srv.conns)
+				srv.mu.Unlock()
+				if open != 0 {
+					t.Errorf("%d connections registered after both ended, want 0", open)
+				}
+				requireServes(t, pl)
+				_ = srv.Close()
+				requireClosed(t, srv, serveResult)
+			})
+		})
+	}
+}
