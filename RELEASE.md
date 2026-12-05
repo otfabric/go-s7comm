@@ -1,5 +1,23 @@
 # go-s7comm Releases
 
+## v0.26.1
+
+**Date:** 2026-12-05
+**Previous release:** v0.26.0
+
+Patch release. go-cotp v1.4.4. No exported identifier is added, removed or changed, and what goes on the wire is unchanged.
+
+### Dependencies
+
+- `go-cotp` v1.4.2 → v1.4.4 (go-cotp RELEASE.md, v1.4.3 and v1.4.4). `go-tpkt` stays at v1.2.2.
+  - v1.4.4: a failed `Connect` or `Accept` closes the stream before it clears the handshake's deadline, so a `Close` that flushes to the peer and honours deadlines returns by that deadline, or at once after a cancellation.
+    - The server hands `cotp.Accept` the connection inside its handshake context, which `HandshakeTimeout` bounds and `Close` ends. Since v0.26.0 the server's own watch already closed such a connection at that deadline, after setting a past deadline on it. Now go-cotp's `Close` is bounded by the same deadline, so the bound and the counts are unchanged.
+    - The client's `Connect` uses a TCP connection, whose `Close` does not wait for the peer, or a custom `Dialer`'s connection, whose `Close` the client bounds itself.
+    - This module therefore has no test of its own for the change; go-cotp's `TestHandshake_FailedHandshakeClosesUnderItsDeadline` covers it.
+  - v1.4.3: `Accept` does not apply an `OnConnect` decision returned after its context ended, and a stream method that panics leaves no lock or reference held. The server's `Admit` runs inside `OnConnect`. The server already refuses what `Admit` returns after the handshake's deadline or `Close` (`TestAdmitAllowingAfterCloseRefuses`, `TestAHandshakeCompletedAfterItsDeadlineIsDiscarded`), and that does not change.
+
+---
+
 ## v0.26.0
 
 **Date:** 2026-12-05
