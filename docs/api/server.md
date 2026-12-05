@@ -496,6 +496,11 @@ type Server struct {
 	// at most pendingCap, under mu. placeCond, on mu, signals a place or a
 	// refusal given back, and Close, to an addConn that waits for one.
 
+	// unresolved counts the connections in their handshake whose address
+	// their goroutine has not read yet (takeShare), under mu: the share of
+	// their source is not known, so addConn waits for them before it
+	// refuses a connection at the bound.
+
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 
 	// refused counts and reports the connections closed on accept.
