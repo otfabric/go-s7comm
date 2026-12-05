@@ -172,8 +172,14 @@ type Config struct {
 	// an IPv6 /64, which holds every address one host can take. A
 	// connection past the bound in all is closed on accept, one past its
 	// source's share once its goroutine has read its address; both are
-	// reported with ErrConnectionLimit. HandshakeTimeout bounds how long
-	// one holds its place.
+	// reported with ErrConnectionLimit. At most as many refused connections
+	// are closed at once as there are places; a further one refused on
+	// accept is queued, and closed once one of them returns, or at Close,
+	// and one past its source's share keeps its place until then. At most
+	// as many are queued as there are places: then Serve stops accepting
+	// until one of them returns (Server.AcceptPauses), and new connections
+	// wait in the listener. HandshakeTimeout bounds
+	// how long one holds its place.
 	MaxConnections int
 	// MaxHandshakesPerSource is the number of connections in their COTP
 	// handshake one source (an IPv4 address or an IPv6 /64) may have at
@@ -192,8 +198,9 @@ type Config struct {
 	// on it; what Admit returns then refuses. Its goroutine lingers until
 	// Admit returns and keeps its source's share. As many goroutines may
 	// linger as connections may be in their handshake; while all of them
-	// linger, a further connection at its deadline keeps its place until
-	// its goroutine returns. Zero means DefaultHandshake.
+	// linger, a further connection at its deadline keeps its place for at
+	// most one more HandshakeTimeout, then gives it back and lingers too
+	// (since v0.26.0). Zero means DefaultHandshake.
 	HandshakeTimeout time.Duration
 	// IdleTimeout closes a connection that sends no request for this long,
 	// or that does not take a response within this long. Zero means no limit.
@@ -211,7 +218,8 @@ type Config struct {
 	// It runs on a connection's goroutine as application code (Close does
 	// not wait for it). The line about a listener that Serve starts on is
 	// written by a goroutine of the server: such lines wait for it in a
-	// queue of 16; past that, and at Close, a line is dropped and counted
+	// queue of 16; past that, at Close, and once a Logger ended that
+	// goroutine (runtime.Goexit), a line is dropped and counted
 	// (Server.DroppedLogRecords).
 	Logger *slog.Logger
 	// Admit, when set, decides each connection once its COTP connection
@@ -503,6 +511,10 @@ type Server struct {
 	// across application code; acctCond signals a change of busy, live or
 	// closers.
 
+	// closeReturned is set when a call of Close returns: from then on no
+	// ConnectionEvent is reported and the application's Logger is not
+	// called (the facts of an abandoned call, OnRequest, still are).
+
 	// appLog is set when Config.Logger is the application's: its handler
 	// is then run as application code (appHandler).
 
@@ -512,20 +524,32 @@ type Server struct {
 	// source (sourceOf), under mu: at most pendingCap, and pendingPerSource
 	// from one source. pendingBy also counts lingering connections, whose
 	// handshake ended at its deadline while their goroutine still runs;
-	// lingering counts those, at most pendingCap.
+	// lingering counts those: pendingCap of them at the deadline, and past
+	// that those overdue (expire).
 
-	// refusing counts the refused connections being closed (refuseApart),
-	// at most pendingCap, under mu. placeCond, on mu, signals a place or a
-	// refusal given back, and Close, to an addConn that waits for one.
+	// refusing counts the refused connections being closed (refuseApart,
+	// startRefusal), at most pendingCap, under mu; deferred holds those
+	// refused while pendingCap were being closed, in their order: each
+	// refusal that ends closes the first (endRefusal). placeCond, on mu,
+	// signals a place or a refusal given back, an address read, a
+	// handshake expired, and Close, to addConn and startRefusal.
+
+	// at most pendingCap: Serve does not accept meanwhile (waitQueue)
 
 	// unresolved counts the connections in their handshake whose address
 	// their goroutine has not read yet (takeShare), under mu: the share of
 	// their source is not known, so addConn waits for them before it
-	// refuses a connection at the bound.
+	// refuses a connection at the bound. starting counts the connections
+	// refused at their source's share that still hold their place, under
+	// mu: while fewer than pendingCap refusals are being closed, each gives
+	// its place back at once (startRefusal), so addConn waits for them too.
 
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 
 	// refused counts and reports the connections closed on accept.
+
+	// acceptPauses counts the waits of Serve for the queue of refusals
+	// (waitQueue).
 
 	// notes writes the Logger's lines about listeners (Serve).
 
@@ -550,15 +574,23 @@ func (s *Server) AbandonedCallbacks() int
 
 AbandonedCallbacks returns, once Close has been called, the goroutines still running that Close did not wait for: connection goroutines that were running application code (Config.Admit, a hook, an observer, the Logger, a method of the error Admit returned, or the Close of their connection) when Close returned, or that were still reading a connection whose Close had not returned within Config.CloseTimeout; those closing a connection refused at the bound of the handshakes; the goroutines running the Close of an application's listener or connection that has not returned; the goroutine that writes the lines about listeners, while it is in the Logger; and the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. Each ends soon after that code returns. Zero before Close, and once every such goroutine has ended. A test, or a host that must know when no code of the server runs any more, polls it after Close. Since v0.23.0; the Closes, the reading goroutines and the lines about listeners since v0.25.0.
 
+#### func (Server) AcceptPauses
+
+```go
+func (s *Server) AcceptPauses() uint64
+```
+
+AcceptPauses returns the number of times Serve stopped accepting because as many refused connections were queued as there are places for connections in their handshake (Config.MaxConnections), all waiting for one of the refusals being closed to end. It accepts again once one has ended, or returns at Close; meanwhile new connections wait in the listener. Since v0.26.0.
+
 #### func (Server) Close
 
 ```go
 func (s *Server) Close() error
 ```
 
-Close stops all listeners and closes every connection, concurrently, then waits until no connection goroutine runs library code and every such Close has returned, at most Config.CloseTimeout. A connection goroutine that is running application code (Config.Admit, a method of the error Admit returned, a hook, an observer, the Logger or the Close of its connection) is not waited for. Those, the Closes that have not returned within the bound, and the connection goroutines still reading a connection whose Close has not returned, are abandoned, and counted by AbandonedCallbacks until they end, as is the goroutine that writes the lines about listeners while in the Logger. So is the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. What an abandoned call returns changes nothing: an Admit refuses, a CheckRead or OnWrite allow refuses the item and nothing is read or applied, and no further hook is asked; the goroutine then closes its connection and ends without serving another request. Its observers and Logger may still be called after Close returned, about that connection.
+Close stops all listeners and closes every connection, concurrently, then waits until no connection goroutine runs library code and every such Close has returned, at most Config.CloseTimeout. A connection goroutine that is running application code (Config.Admit, a method of the error Admit returned, a hook, an observer, the Logger or the Close of its connection) is not waited for. Those, the Closes that have not returned within the bound, and the connection goroutines still reading a connection whose Close has not returned, are abandoned, and counted by AbandonedCallbacks until they end, as is the goroutine that writes the lines about listeners while in the Logger. So is the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. What an abandoned call returns changes nothing: an Admit refuses, a CheckRead or OnWrite allow refuses the item and nothing is read or applied, and no further hook is asked; the goroutine then closes its connection and ends without serving another request. Its OnRequest may still be called after Close returned, about that connection; once Close has returned, OnConnection and the application's Logger are not called (since v0.26.0).
 
-Close ends the context of Admit, CheckReadContext and OnWrite. It may be called from any callback, and from a goroutine a callback waits for: it does not wait for the callback that runs it. It is safe to call more than once and from multiple goroutines; every call waits as above and returns nil. A closed Server does not serve again. Since v0.23.0 Close does not wait for application code; before, it waited for every connection goroutine. Since v0.25.0 it closes the listeners and connections concurrently, and its wait is bounded by Config.CloseTimeout; before, it closed them one after another and waited without a bound.
+Close ends the context of Admit, CheckReadContext and OnWrite. It may be called from any callback, and from a goroutine a callback waits for: it does not wait for the callback that runs it. It may also be called from the Close of a listener or connection that the server runs: it then waits for that Close too, at most Config.CloseTimeout, and returns with that Close counted by AbandonedCallbacks until it returns. It is safe to call more than once and from multiple goroutines; every call waits as above and returns nil. A closed Server does not serve again. Since v0.23.0 Close does not wait for application code; before, it waited for every connection goroutine. Since v0.25.0 it closes the listeners and connections concurrently, and its wait is bounded by Config.CloseTimeout; before, it closed them one after another and waited without a bound.
 
 #### func (Server) DroppedLogRecords
 

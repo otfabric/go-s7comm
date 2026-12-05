@@ -29,12 +29,14 @@ Current release: **v0.7.5** (see [RELEASE.md](RELEASE.md)).
 | Request larger than negotiated PDU | `client.ErrRequestExceedsPDU` |
 | Malformed protocol framing | Often wraps `client.ErrProtocolFailure` |
 | An answer longer than the negotiated PDU size, of a message type that does not answer the request, of another user data function, or of another SZL list | Wraps `client.ErrProtocolFailure`; the session stays open |
-| A call given up after its request was sent (context ended, request timeout, transport failed) | The context or transport error; the session ends and later calls return `client.ErrNotConnected` |
+| A call given up after its request was sent (context ended, request timeout, transport failed) | The context or transport error; the session ends and later calls return `client.ErrNotConnected`. For a write (`WriteArea`, `WriteDB`, `WriteMulti` and the other calls that send Write Var) it also matches `client.ErrOutcomeUnknown`: the PLC may have applied it |
+| A `Read` or `Write` of a connection a custom `Dialer` returned that does not return within the deadline set on it (without one, the bound of `WithTimeout`) plus 100 ms | An error that matches `os.ErrDeadlineExceeded`; the session ends and the connection is counted by `AbandonedConns` until its methods return |
 | A call in flight when `Close` is called (also one waiting for its turn, and `Connect`) | Wraps `client.ErrClosed` (on reads: `ReadStatusTransportErr`); later calls return `client.ErrNotConnected` |
 | A call whose context ends while it waits for its turn behind another call | The context error (on reads: `ReadStatusTimeout` for a deadline); nothing is sent and the session stays open |
 | An operation called while no session is in place, also during a first `Connect` | `client.ErrNotConnected` at once; it does not wait for the `Connect` |
 | A `Connect` that waits for another `Connect` of the client beyond the bound of `WithTimeout` | `client.ErrConnectInProgress`; the session in place is unchanged |
 | A `Connect` while the `Close` of an earlier connection the `Dialer` returned has not returned, beyond the bound of `WithTimeout` | `client.ErrCloseInProgress`; nothing is installed |
+| A `Connect` while two connections the `Dialer` returned are abandoned with a method still running (`AbandonedConns`) | An error that matches `client.ErrCloseInProgress`, at once; nothing is dialled |
 | PLC header / item reject | `*wire.S7Error` (on reads: `ReadStatusRejected` + `ReturnCode`) |
 
 Prefer:
@@ -128,7 +130,8 @@ func (r *ReadResult) Err() error    // nil | ErrNilReadResult | *ReadOutcomeErro
 | `ErrNotConnected` | sentinel | No active session: before `Connect`, after `Close`, and after a call that ended the session (see [Context, reconnect, and concurrency](#context-reconnect-and-concurrency)) |
 | `ErrClosed` | sentinel | The call was in flight when `Close` was called (running, waiting for its turn, or `Connect`); a call made after `Close` returns `ErrNotConnected` instead. A call that was waiting for the peer also matches go-cotp's `cotp.ErrClosed` |
 | `ErrConnectInProgress` | sentinel | `Connect` waited for another `Connect` of the client (possibly one whose `Dialer` has not returned) for the bound of `WithTimeout` (5 s when 0) and gave up; nothing was dialled and the session in place is unchanged |
-| `ErrCloseInProgress` | sentinel | `Connect` waited for the `Close` of an earlier connection the `Dialer` returned (`AbandonedCloses`) for the bound of `WithTimeout` (5 s when 0) and gave up, or found it running when it would install its session; nothing was installed. Since v0.25.0 |
+| `ErrCloseInProgress` | sentinel | `Connect` waited for the `Close` of an earlier connection the `Dialer` returned (`AbandonedCloses`) for the bound of `WithTimeout` (5 s when 0) and gave up, or found it running when it would install its session; nothing was installed. Since v0.25.0. Since v0.26.0 also returned, at once and without dialling, while two connections the `Dialer` returned are abandoned with a method still running (`AbandonedConns`) |
+| `ErrOutcomeUnknown` | sentinel | Matched, besides the context or transport error that ended it, by the error of a write job given up after its request was sent (for `WriteMulti`: by the error of each item of the request in flight). The PLC may have applied the write, or not. A write refused before it was sent, or whose answer arrived, does not match it. Since v0.26.0 |
 | `ErrInDialer` | sentinel | `Connect` was called from the `Dialer` of the client's `Connect` in progress, with the Dialer's context; best-effort (with another context: `ErrConnectInProgress`) |
 | `ErrRequestExceedsPDU` | sentinel | Request size > negotiated PDU |
 | `ErrProtocolFailure` | sentinel | Advanced/diagnostic; often wrapped on handshake/`sendReceive`/bit decode failures |
@@ -372,7 +375,23 @@ For CLIs (e.g. s7commctl) that must map library outcomes to exit codes:
   an error that matches `context.DeadlineExceeded`. That `Close` is counted
   by `AbandonedCloses` until it returns; meanwhile `Connect` waits for it at
   most the bound of `WithTimeout` and returns `ErrCloseInProgress`, and no
-  session is installed, so such `Close` calls do not accumulate.
+  session is installed, so such `Close` calls do not accumulate. The `Close`
+  of a connection a `Connect` replaced is one of them (since v0.26.0).
+- The other methods of a connection a custom `Dialer` returned (`Read`,
+  `Write`, deadlines, addresses, and the methods of the errors they return)
+  run on goroutines of the client, not on the goroutine of the call, which
+  holds the client's turn. A `Read` or `Write` that has not returned within
+  the deadline set on the connection (without one, the bound of
+  `WithTimeout`) plus 100 ms ends the call with an error that matches
+  `os.ErrDeadlineExceeded` and ends the session; the connection is counted
+  by `AbandonedConns` until its methods return, and while two are, `Connect`
+  returns an error that matches `ErrCloseInProgress` at once. During the
+  call, an error of the connection matches through `errors.Is` the
+  sentinels it matched (`io.EOF`, `net.ErrClosed`,
+  `os.ErrDeadlineExceeded`, the `syscall` errors of a reset or a timeout);
+  once the call has returned, `errors.Is` and `errors.As` also reach the
+  connection's own error. A method that panics or calls `runtime.Goexit`
+  fails the call with an error. Since v0.26.0.
 - A `Logger` runs on the goroutine of the call that logs, after that call
   has given the client's turn back: it may call any method of the client.
   A `Logger` that does not return normally is not recovered by the client:
