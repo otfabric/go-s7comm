@@ -2,12 +2,10 @@
 
 ## v0.24.1
 
-**Date:** 2026-12-04
+**Date:** 2026-12-05
 **Previous release:** v0.24.0
 
 Patch release: `Serve` calls no method of a connection its listener accepted. No exported identifier is added, removed or changed (gorelease against v0.24.0: compatible).
-
-Closes GHSA-5fh9-xc3q-2gg6.
 
 ### Fixed
 
