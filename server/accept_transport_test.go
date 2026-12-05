@@ -172,8 +172,10 @@ func TestConnectionsWaitingForTheirAddressDoNotAddUp(t *testing.T) {
 }
 
 // flushConn flushes a record to the peer on Close and blocks until the
-// peer reads it.
+// peer reads it. It ignores deadlines.
 type flushConn struct{ net.Conn }
+
+func (flushConn) SetDeadline(time.Time) error { return nil }
 
 func (c flushConn) Close() error {
 	_, _ = c.Write([]byte{0})
@@ -254,9 +256,10 @@ func TestARefusedConnectionIsClosedApart(t *testing.T) {
 	})
 }
 
-// With the places and as many refusals being closed taken, Serve waits:
-// the next connection takes the first place given back.
-func TestServeWaitsForAPlaceOrARefusal(t *testing.T) {
+// With the places and as many refusals being closed taken, Serve refuses
+// the next connections at once, without waiting: each is closed, and
+// counted, once a refusal being closed has ended.
+func TestServeRefusesAtOnceWhileRefusalsAreClosed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pl := newPipeListener()
 		srv, serveResult := servingOn(t, placesConfig, flushListener{pl})
@@ -266,42 +269,46 @@ func TestServeWaitsForAPlaceOrARefusal(t *testing.T) {
 			held = append(held, pl.dialFrom(t, flushIP))
 		}
 		synctest.Wait()
-		result := make(chan error, 1)
+		// pipeListener hands a connection over only when Serve accepts it:
+		// both are accepted although nothing was given back.
+		accepted := make(chan net.Conn, 2)
 		go func() {
-			_, err := connectFrom(t, pl, "192.0.2.2")
-			result <- err
+			for _, ip := range []string{"192.0.2.2", "192.0.2.3"} {
+				accepted <- pl.dialFrom(t, ip)
+			}
 		}()
 		synctest.Wait()
-		select {
-		case err := <-result:
-			t.Fatalf("served with every place taken (%v)", err)
-		default:
+		if n := len(accepted); n != 2 {
+			t.Fatalf("Serve accepted %d of 2 connections while the refusals were being closed, want both at once", n)
 		}
-		time.Sleep(placesConfig.HandshakeTimeout)
-		synctest.Wait()
-		select {
-		case err := <-result:
-			if err != nil {
-				t.Errorf("client: %v", err)
+		queued := []net.Conn{<-accepted, <-accepted}
+		if n := srv.HandshakeRefusals(); n != 0 {
+			t.Errorf("HandshakeRefusals = %d before a Close returned, want 0", n)
+		}
+		for i, c := range queued {
+			_, _ = held[i].Read(make([]byte, 1)) // a refusal being closed ends
+			synctest.Wait()
+			if _, err := c.Read(make([]byte, 1)); err == nil {
+				t.Errorf("queued connection %d is open once a refusal ended", i)
 			}
-		default:
-			t.Fatal("the waiting connection did not take a place given back")
 		}
 		_ = srv.Close()
 		requireClosed(t, srv, serveResult)
-		for _, c := range held {
+		for _, c := range held[2:] {
 			_, _ = c.Read(make([]byte, 1))
 		}
 		synctest.Wait()
-		if n := srv.HandshakeRefusals(); n != 4 {
-			t.Errorf("HandshakeRefusals = %d, want 4", n)
+		if n := srv.HandshakeRefusals(); n != 6 {
+			t.Errorf("HandshakeRefusals = %d, want 6", n)
+		}
+		if n := srv.AbandonedCallbacks(); n != 0 {
+			t.Errorf("AbandonedCallbacks = %d, want 0", n)
 		}
 	})
 }
 
-// Close while Serve waits for a place: the connection it holds is closed
-// apart and Serve returns.
-func TestCloseWhileServeWaitsForAPlace(t *testing.T) {
+// Close with refused connections queued: they are closed, and counted.
+func TestCloseClosesTheQueuedRefusals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pl := newPipeListener()
 		srv, serveResult := servingOn(t, Config{MaxConnections: 4, MaxHandshakesPerSource: 4}, flushListener{pl})
@@ -311,15 +318,25 @@ func TestCloseWhileServeWaitsForAPlace(t *testing.T) {
 			held = append(held, pl.dialFrom(t, flushIP))
 		}
 		synctest.Wait()
-		waiting := pl.dialFrom(t, "192.0.2.2")
+		queued := pl.dialFrom(t, "192.0.2.2")
 		synctest.Wait()
+		if n := srv.AbandonedCallbacks(); n != 0 {
+			t.Errorf("AbandonedCallbacks before Close = %d, want 0", n)
+		}
 		_ = srv.Close()
 		requireClosed(t, srv, serveResult)
-		if _, err := waiting.Read(make([]byte, 1)); err == nil {
-			t.Error("the connection Serve held is open after Close")
+		if _, err := queued.Read(make([]byte, 1)); err == nil {
+			t.Error("the queued refusal is open after Close")
+		}
+		if n := srv.AbandonedCallbacks(); n != 4 {
+			t.Errorf("AbandonedCallbacks = %d with 4 refusals' Close held, want 4", n)
 		}
 		for _, c := range held {
 			_, _ = c.Read(make([]byte, 1))
+		}
+		synctest.Wait()
+		if n := srv.HandshakeRefusals(); n != 5 {
+			t.Errorf("HandshakeRefusals = %d, want 5", n)
 		}
 	})
 }

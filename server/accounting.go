@@ -23,7 +23,9 @@ import (
 // until busy and closers are 0, at most Config.CloseTimeout: every live
 // goroutine is then inside application code, and is abandoned. Past the
 // bound, what still runs (a Close that has not returned, a goroutine
-// reading a connection whose Close has not returned) is abandoned too.
+// reading a connection whose Close has not returned) is abandoned too: a
+// Close of the server called from the Close of an application's listener
+// or connection is one of those, and returns at the bound, counted.
 
 // startGoroutine counts a new connection goroutine. The caller holds mu.
 func (s *Server) startGoroutine() {
@@ -87,8 +89,8 @@ func (s *Server) closeApart(c io.Closer) {
 	}()
 }
 
-// waitLibrary waits until no connection goroutine runs library code and no
-// Close of an application's listener or connection runs, at most d.
+// waitLibrary waits until no connection goroutine runs library code and
+// no Close of an application's listener or connection runs, at most d.
 func (s *Server) waitLibrary(d time.Duration) {
 	expired := false
 	timer := time.AfterFunc(d, func() {
@@ -147,6 +149,9 @@ type appHandler struct {
 }
 
 func (a appHandler) Enabled(ctx context.Context, l slog.Level) (on bool) {
+	if a.s.afterClose() {
+		return false // nothing is logged once Close has returned
+	}
 	a.s.enterApp()
 	defer a.s.leaveApp()
 	defer func() {

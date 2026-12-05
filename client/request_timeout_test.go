@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -140,18 +141,19 @@ func TestRequestTimeoutBoundsEachKindOfRequest(t *testing.T) {
 }
 
 // The earlier deadline wins: the request timeout, or the deadline of the
-// call's context. Without a request timeout (the default) a call to a peer
-// that does not answer is bounded by its context alone: here it is still in
-// flight after an hour, until Close ends it.
+// call's context. Without either, a Read of a Dialer's connection waits at
+// most the bound of WithTimeout (5 s by default) plus dialerConnGrace: then
+// the connection is abandoned and the read fails with a timeout. Before
+// v0.26.0 such a call was still in flight after an hour, until Close ended
+// it.
 func TestRequestTimeoutAndTheCallsDeadline(t *testing.T) {
-	const never = time.Duration(-1)
 	cases := []struct {
 		name            string
 		requestTimeout  time.Duration // 0: the option is not set
 		callDeadline    time.Duration // 0: the context has none
 		wantReturnAfter time.Duration
 	}{
-		{"default, no deadline", 0, 0, never},
+		{"default, no deadline", 0, 0, defaultConnectBound + dialerConnGrace},
 		{"request timeout", 2 * time.Second, 0, 2 * time.Second},
 		{"call deadline earlier", 10 * time.Second, time.Second, time.Second},
 		{"request timeout earlier", time.Second, 10 * time.Second, time.Second},
@@ -186,29 +188,16 @@ func TestRequestTimeoutAndTheCallsDeadline(t *testing.T) {
 					done <- result{res, time.Since(start)}
 				}()
 
-				if tc.wantReturnAfter == never {
-					time.Sleep(time.Hour)
-					synctest.Wait()
-					select {
-					case r := <-done:
-						t.Fatalf("the read returned after %v: %+v; want it in flight", r.elapsed, r.res)
-					default:
-					}
-					if err := c.Close(); err != nil {
-						t.Fatalf("Close: %v", err)
-					}
-					r := <-done
-					if r.res.Status != ReadStatusTransportErr || !errors.Is(r.res.Err(), ErrClosed) {
-						t.Errorf("after Close: status %s, %v; want transport-error, ErrClosed", r.res.Status, r.res.Err())
-					}
-					return
-				}
 				r := <-done
 				if r.elapsed != tc.wantReturnAfter {
 					t.Errorf("the read returned after %v, want %v", r.elapsed, tc.wantReturnAfter)
 				}
-				if r.res.Status != ReadStatusTimeout || !errors.Is(r.res.Err(), context.DeadlineExceeded) {
-					t.Errorf("status %s, %v; want timeout, context.DeadlineExceeded", r.res.Status, r.res.Err())
+				want := context.DeadlineExceeded
+				if tc.requestTimeout == 0 && tc.callDeadline == 0 {
+					want = os.ErrDeadlineExceeded
+				}
+				if r.res.Status != ReadStatusTimeout || !errors.Is(r.res.Err(), want) {
+					t.Errorf("status %s, %v; want timeout, %v", r.res.Status, r.res.Err(), want)
 				}
 			})
 		})

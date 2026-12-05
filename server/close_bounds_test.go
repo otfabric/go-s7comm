@@ -351,6 +351,13 @@ func TestC10ALoggerThatEndsTheNotices(t *testing.T) {
 		if srv.notes.running() {
 			t.Error("the notices goroutine runs after its Logger ended it")
 		}
+		// A line about a further listener is dropped and counted at once,
+		// not left queued until Close.
+		go func() { _ = srv.Serve(t.Context(), newPipeListener()) }()
+		synctest.Wait()
+		if n := srv.DroppedLogRecords(); n != 1 {
+			t.Errorf("DroppedLogRecords = %d after the notices goroutine ended, want 1", n)
+		}
 		_ = srv.Close()
 		requireClosed(t, srv, serveResult)
 	})

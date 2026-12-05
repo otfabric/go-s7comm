@@ -352,7 +352,12 @@ func TestHooksAreNotAskedAfterClose(t *testing.T) {
 	if asked != 0 || !bytes.Equal(before, s.snapshot(t)) {
 		t.Errorf("asked %d times, memory changed %v", asked, !bytes.Equal(before, s.snapshot(t)))
 	}
-	if len(f) != 2 || f[0].Outcome != OutcomeItemLate || f[1].Outcome != OutcomeItemLate {
-		t.Errorf("facts %+v", f)
+	// Both items are refused as late (HW fault, above); nothing is reported
+	// after Close, and both facts are counted.
+	if len(f) != 0 {
+		t.Errorf("facts after Close %+v, want none", f)
+	}
+	if n := s.srv.ObservationsAfterClose(); n != 2 {
+		t.Errorf("ObservationsAfterClose = %d, want 2", n)
 	}
 }

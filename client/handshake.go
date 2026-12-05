@@ -77,15 +77,6 @@ func connectCOTP(ctx context.Context, raw net.Conn, timeout time.Duration, local
 	})
 }
 
-// dialCOTP dials TCP and completes the TP0 handshake for the given TSAPs.
-func dialCOTP(ctx context.Context, address string, timeout time.Duration, dial Dialer, localTSAP, remoteTSAP uint16) (*cotp.Conn, error) {
-	raw, err := dialTCP(ctx, address, timeout, dial)
-	if err != nil {
-		return nil, err
-	}
-	return connectCOTP(ctx, raw, timeout, localTSAP, remoteTSAP)
-}
-
 // closeCOTP closes a TP0 connection and maps successful local close (cotp.ErrClosed) to nil.
 func closeCOTP(conn *cotp.Conn) error {
 	if conn == nil {

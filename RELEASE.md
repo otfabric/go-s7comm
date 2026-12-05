@@ -1,5 +1,111 @@
 # go-s7comm Releases
 
+## v0.26.0
+
+**Date:** 2026-12-05
+**Previous release:** v0.25.0
+
+Minor release. What the application's transport does no longer holds the client's turn or the server's accept loop.
+
+Package `client`:
+- the methods of a connection a custom `Dialer` returned run on goroutines of the client, within a bound the client owns, never on the goroutine of a call that holds the turn;
+- the `Close` of the connection a `Connect` replaced is bounded, counted and run one at a time like every other `Close` of a `Dialer`'s connection;
+- a write given up after its request was sent matches the new `ErrOutcomeUnknown`.
+
+Package `server`:
+- the places of the connections in their handshake, and the closing of refused connections, have bounds the server owns, whatever the application's connection does in `RemoteAddr` or `Close`;
+- `Close` called from the `Close` of a listener or connection waits for that `Close` too, at most `CloseTimeout`, and returns with it counted; once `Close` has returned, nothing is reported (`OnRequest`, `OnConnection`, the `Logger`); what is not delivered is counted (`ObservationsAfterClose`).
+
+One error and three methods are added to the exported API (gorelease: compatible). Behaviour changes are listed under "Breaking"; no option restores the previous behaviour.
+
+### Breaking
+
+- **The `Read` and `Write` of a connection a custom `Dialer` returned are bounded by the client.** Before, go-cotp called them, and the methods of the errors they returned, on the goroutine of the call, which held the client's turn: a `Read` that ignored its deadline and `Close`, or an error whose methods blocked, held every later call, also after `Close`.
+  - Now each method of the connection runs on a goroutine of the connection's own. A call waits for `Read` or `Write` until the deadline set on the connection (go-cotp sets it from the call's context and `WithRequestTimeout`), or, when none is set, the bound of `WithTimeout` (5 s when it is 0), plus 100 ms. Then it returns an error that matches `os.ErrDeadlineExceeded`, the session ends, and the connection is counted by `AbandonedConns` until its methods return. While two connections are counted, `Connect` returns an error that matches `ErrCloseInProgress` at once and dials nothing.
+  - Who notices: an application with a custom `Dialer` that runs a call with neither a deadline on its context nor `WithRequestTimeout` (for example a long upload): such a call now ends after the bound of `WithTimeout` plus 100 ms instead of waiting without bound.
+  - Migration: set `WithRequestTimeout`, or a deadline on the call's context, longer than the longest call; or raise `WithTimeout`. Without a custom `Dialer` nothing changes.
+- **The errors of a connection a custom `Dialer` returned are classified by the client.** The call's error keeps its text and matches, through `errors.Is`, the sentinels it matched (`io.EOF`, `io.ErrUnexpectedEOF`, `io.ErrClosedPipe`, `net.ErrClosed`, `os.ErrDeadlineExceeded`, `context.Canceled`, `context.DeadlineExceeded`, and `ETIMEDOUT`, `ECONNRESET`, `ECONNABORTED`, `EPIPE`), and its `Timeout` and `Temporary` as a `net.Error`. Once the call has returned, `errors.Is` and `errors.As` also reach the connection's own error, one wrapper further down.
+  - Who notices: an application that matches an error of its transport other than those sentinels while the call still runs (from its own connection's methods), or that unwraps the error by a fixed depth.
+  - Migration: use `errors.Is` or `errors.As` on the error the call returned.
+- **The `Close` of the connection a `Connect` replaced waits for, and is counted like, every other `Close` of a `Dialer`'s connection.** Before, it ran on the attempt's goroutine, neither bounded nor counted, and beside another such `Close`. Now it runs one at a time with the others, is waited for at most the bound of `WithTimeout`, is counted by `AbandonedCloses`, and keeps the client from installing a new session until it returns.
+  - Who notices: an application whose `Dialer`'s connections have a `Close` that blocks and that replaces live sessions with `Connect`: a later `Connect` may return `ErrCloseInProgress`.
+  - Migration: retry `Connect` on `ErrCloseInProgress`.
+- **A write given up after its request was sent matches `ErrOutcomeUnknown`**, besides the context or transport error that ended it, and its text ends with `: outcome unknown: the write request was sent, its answer was not read`. This applies to `WriteArea`, `WriteDB`, `WriteDBBit`, `WriteBit`, `WriteMulti` (each item of the request in flight) and the other calls that send Write Var.
+  - Who notices: log processing or tests that match the full text of such an error.
+  - Migration: match with `errors.Is`.
+- **`server`: at the bound of the refused connections being closed, `Serve` refuses at once.** Since v0.24.1, while the places for handshakes and as many refused connections being closed were all taken, `Serve` waited for one of them. Now it accepts the next connection and queues it; it is closed once a refusal being closed has returned, or by `Close`, and counted then (`HandshakeRefusals`, `ConnRefused`). At most as many are queued as there are places; with the queue full, `Serve` stops calling `Accept` until a refusal being closed has returned, and counts each such pause (`AcceptPauses`): new connections wait in the listener's backlog.
+  - Who notices: a test that reads `HandshakeRefusals` right after a refusal while the `Close` of refused connections is held.
+  - Migration: wait for the count.
+- **`server`: a connection past its source's share is closed among the refusals being closed.** Before, each was closed at once on a goroutine of its own. Now it keeps its place until one of the refusals being closed (as many as there are places) has returned, at most until its handshake deadline, and is counted and reported as before.
+  - Who notices: a host that opens many more connections from one source than its share while the `Close` of refused connections blocks.
+- **`server`: before it closes a refused or expired connection, the server sets a deadline in the past on it.** A `Close` that flushes to the peer and honours deadlines (a `crypto/tls` connection) then returns at once instead of waiting for the peer to read.
+  - Who notices: a host whose connection must deliver a final record (a TLS close_notify) to a peer the server refused or whose handshake expired.
+- **`server`: a connection at its handshake deadline gives its place back at most one `HandshakeTimeout` later.** Before, while as many goroutines lingered as there are places (an `Admit` past its deadline that had not returned), a further connection at its deadline kept its place until its goroutine returned. Now it gives the place back one `HandshakeTimeout` later, and its goroutine lingers too, keeping its source's share.
+  - Who notices: a host whose `Admit` ignores its context: more of its goroutines may linger.
+  - Migration: return from `Admit` when its context ends.
+
+- **`server`: once `Close` has returned, nothing is reported.** `OnRequest`, `OnConnection` and the application's `Logger` are not called after a call of `Close` has returned; what they would have been told is counted by `ObservationsAfterClose`. Before, a connection goroutine that `Close` had abandoned in application code (a `CheckRead` or `OnWrite` that had not returned, or the `Close` of its connection) could still report its items (`OutcomeItemLate`, `OutcomeItemDenied`, `OutcomeItemRefused`), its end, and log, after `Close` returned. What reaches the client is unchanged: such items are refused (`0x01`) and nothing is applied.
+  - Who notices: a host that expects an `OutcomeItemLate` fact, or a closed event, for a call `Close` abandoned.
+  - Migration: read `ObservationsAfterClose` for what was not reported, and `AbandonedCallbacks` for what was still running at `Close`.
+
+### Added
+
+- `client.ErrOutcomeUnknown`: matched by the error of a write given up after its request was sent; the PLC may have applied it.
+- `server.Server.ObservationsAfterClose`: the `OnRequest` facts, `OnConnection` events and `Logger` records not delivered because `Close` had returned.
+- `server.Server.AcceptPauses`: the times `Serve` stopped accepting because the queue of refused connections was full.
+- `client.Client.AbandonedConns`: the connections a `Dialer` returned that the client abandoned while one of their methods was still running.
+
+### Changed
+
+- `client`: an operation called while no session is in place returns `ErrNotConnected` without waiting for the client's turn.
+- `server`: the `Logger`'s lines about listeners queued after a `Logger` ended the goroutine that writes them (`runtime.Goexit`) are dropped and counted by `DroppedLogRecords`.
+
+### Fixed
+
+- `client`: a method of a `Dialer`'s connection, or of an error it returned, that blocked held the client's turn: every later call, also after `Close`, waited for it, and `Connect` did not install a new session.
+- `client`: the `Close` of the connection a `Connect` replaced was not bounded or counted, and could run beside another `Close` of a `Dialer`'s connection.
+- `client`: the value of a panic in a `Dialer`, or in a method of its connection, was formatted with `fmt`, which runs its `String` or `Error` method; one that blocked held `Connect`. It is now rendered without calling its methods.
+- `server`: a connection whose handshake expired while its `RemoteAddr` had not returned still counted as waiting for its address, and `Serve` waited for it: the next connection got no answer.
+- `server`: connections refused at their source's share were each closed on a goroutine of their own, beyond the bound on the refused connections being closed.
+- `server`: connections whose handshake failed, and refused connections, whose `Close` waited for the peer kept their place or their slot among the refusals being closed, and `Serve` waited for them: the next connection got no answer.
+- `server`: a line about a listener queued after a `Logger` ended the goroutine that writes them was neither written nor counted.
+- `server`: `Close` called from the `Close` of a connection at its handshake deadline returned at the bound, but the connection's goroutine then reported its end and logged after `Close` had returned.
+
+### Correction to v0.24.1
+
+v0.24.1 was released as a patch, but its "Changed" section held behaviour changes: the share of a source taken once the address is read, `Serve` waiting while the places and the refused connections being closed were taken, the bound of `HandshakeTimeout` on the reading of the address, and the goroutines `AbandonedCallbacks` counts. They belonged under "Breaking" in a minor release. This release replaces the waiting of `Serve` with an immediate refusal (see "Breaking").
+
+### Correction to v0.25.0
+
+The notes and doc comments of v0.25.0 said that `AbandonedCloses` is 0 or 1 and that the client never runs two `Close` calls of a `Dialer`'s connections at once. That did not hold in v0.25.0: the `Close` of the connection a `Connect` replaced ran apart, neither bounded nor counted. It holds from v0.26.0.
+
+### Documentation
+
+- API.md, ARCHITECTURE.md (the connection a `Dialer` returned, the accept loop, refused and expired connections, `Close` from a transport's `Close`), ERRORS.md (`ErrOutcomeUnknown`, `ErrCloseInProgress`, `AbandonedConns`, the errors of a `Dialer`'s connection), LIMITATIONS.md, OBSERVABILITY.md; the comments of `Dialer`, `Connect`, `AbandonedCloses`, `ErrCloseInProgress`, `Config.MaxConnections`, `Config.HandshakeTimeout` and `Config.Logger` (docs/api regenerated).
+- TESTING.md: rows C1, C4, C5, C6, C10, L6, and a row for the `Close` of a replaced session.
+
+### Tests
+
+Each fails on v0.25.0 unless marked as a guard (it passes on both and checks that nothing is given back, counted or matched twice).
+- `server/accept_bounds_test.go` (synctest): `TestAnExpiredConnectionLeavesTheNextOneAnswered`, `TestRefusalsAtTheShareAreClosedWithinTheBudget`, `TestHandshakesThatFailLeaveTheNextConnectionAnswered`.
+- `server/accept_budget_test.go` (synctest): `TestAFloodWhoseCloseBlocksIsHeldWithinTheBound` (ten times the places from one source, each connection's `Close` ignoring deadlines and blocking: the server holds at most three times the places, `AcceptPauses` counts the pause, and everything is closed once the `Close` calls return), `TestAnOverdueHandshakeGivesBackItsPlace`, `TestRefusalsAtTheShareWhoseCloseIgnoresDeadlines` (the peer reads, the deadline, `Close`); guards: `TestAHandshakeThatReturnsBeforeItIsOverdue`, `TestAFailingCloseOfARefusalAtTheShare`.
+- `server/accept_transport_test.go`: `TestServeRefusesAtOnceWhileRefusalsAreClosed` and `TestCloseClosesTheQueuedRefusals` replace `TestServeWaitsForAPlaceOrARefusal` and `TestCloseWhileServeWaitsForAPlace`.
+- `server/security_test.go`, `server/security_internal_test.go`: `TestCheckReadAllowingAfterCloseIsRefused`, `TestOnWriteAllowingAfterCloseIsNotApplied` and `TestHooksAreNotAskedAfterClose` now check that no fact arrives after `Close` and that `ObservationsAfterClose` counts them.
+- `server/close_reentry_test.go` (synctest): `TestC4CloseFromATransportCloseIsBoundedAndCounted` (from the listener's `Close`, and from a connection's `Close` at `Close` and at its deadline: within `CloseTimeout`, the self-call counted, nothing reported after `Close`; the deadline case fails on v0.25.0, the other two are guards).
+- `server/close_bounds_test.go`: `TestC10ALoggerThatEndsTheNotices` also checks the line dropped after the goroutine ended.
+- `client/dialer_conn_bounds_test.go` (synctest): `TestC1DialerConnectionMethodsDoNotHoldTheTurn` (a held `Read`, held error methods), `TestC11ReplacedConnectionCloseIsCounted`.
+- `client/dialer_conn_test.go` (synctest): `TestC6AbandonedConnectionsAreCountedAndBounded`, `TestC10APanicValueOfTheDialerIsNotFormatted`; guard: `TestC1TheConnectionsErrorReachesTheCaller`; for the new code: `TestTransportErrorClassification`, `TestC1TheConnectionsOtherMethodsAreBounded`, `TestAnAbandonedCloseThatAlreadyReturnedIsNotCounted`.
+- `client/outcome_unknown_test.go` (synctest): `TestAWriteGivenUpAfterItWasSentHasAnUnknownOutcome` (`WriteDB`, `WriteArea`, `WriteDBBit`, `WriteMulti`; timeout, peer left, not sent, answered); guard: `TestAReadGivenUpDoesNotHaveAnUnknownOutcome`.
+- `client/request_timeout_test.go`: `TestRequestTimeoutAndTheCallsDeadline` "default, no deadline" now expects the call to end after the bound of `WithTimeout` plus 100 ms with a custom `Dialer`.
+
+### Consumers
+
+Every otfabric module that requires go-s7comm (go.mod files of the organisation), both on v0.25.0:
+- s7commctl v0.13.4: uses the client only. It sets a `Dialer` only with `--source-addr` or `--proxy` (`internal/app/netdial`: TCP, optionally through SOCKS5), whose connections honour deadlines, and passes `--timeout` (5 s by default) as `WithRequestTimeout` unless `--request-timeout` is given. With `--request-timeout 0` and a `Dialer`, a request now ends after `--timeout` plus 100 ms. Its exit codes are classified with `errors.Is` and `errors.As` after the call returned (`cmd/s7commctl/exit.go`) and do not change; a write given up after it was sent keeps its exit code, and its message gains the `ErrOutcomeUnknown` text. No code change required; it moves to v0.26.0 in its own change.
+- snap7-interop v0.7.3, `own/go-s7comm`: runs the server with `Serve` on a TCP listener, with no `Admit` and no `Config.Logger`; refused and expired TCP connections close at once. No code change needed when it moves.
+
+---
+
 ## v0.25.0
 
 **Date:** 2026-12-05
@@ -38,7 +144,7 @@ One field, one constant, two methods and one error are added to the exported API
 
 - `server.Config.CloseTimeout` and `server.DefaultCloseTimeout`: the bound of `Close`.
 - `server.Server.DroppedLogRecords`: the lines about listeners the `Logger` did not get.
-- `client.Client.AbandonedCloses`: the `Close` calls of a `Dialer`'s connection that the client stopped waiting for and that have not returned (0 or 1).
+- `client.Client.AbandonedCloses`: the `Close` calls of a `Dialer`'s connection that the client stopped waiting for and that have not returned (0 or 1; see "Correction to v0.25.0" under v0.26.0).
 - `client.ErrCloseInProgress`: `Connect` gave up waiting for such a `Close`, or found it running when it would install its session; nothing was installed.
 
 ### Fixed

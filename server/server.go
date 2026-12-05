@@ -64,8 +64,14 @@ type Config struct {
 	// an IPv6 /64, which holds every address one host can take. A
 	// connection past the bound in all is closed on accept, one past its
 	// source's share once its goroutine has read its address; both are
-	// reported with ErrConnectionLimit. HandshakeTimeout bounds how long
-	// one holds its place.
+	// reported with ErrConnectionLimit. At most as many refused connections
+	// are closed at once as there are places; a further one refused on
+	// accept is queued, and closed once one of them returns, or at Close,
+	// and one past its source's share keeps its place until then. At most
+	// as many are queued as there are places: then Serve stops accepting
+	// until one of them returns (Server.AcceptPauses), and new connections
+	// wait in the listener. HandshakeTimeout bounds
+	// how long one holds its place.
 	MaxConnections int
 	// MaxHandshakesPerSource is the number of connections in their COTP
 	// handshake one source (an IPv4 address or an IPv6 /64) may have at
@@ -84,8 +90,9 @@ type Config struct {
 	// on it; what Admit returns then refuses. Its goroutine lingers until
 	// Admit returns and keeps its source's share. As many goroutines may
 	// linger as connections may be in their handshake; while all of them
-	// linger, a further connection at its deadline keeps its place until
-	// its goroutine returns. Zero means DefaultHandshake.
+	// linger, a further connection at its deadline keeps its place for at
+	// most one more HandshakeTimeout, then gives it back and lingers too
+	// (since v0.26.0). Zero means DefaultHandshake.
 	HandshakeTimeout time.Duration
 	// IdleTimeout closes a connection that sends no request for this long,
 	// or that does not take a response within this long. Zero means no limit.
@@ -103,7 +110,8 @@ type Config struct {
 	// It runs on a connection's goroutine as application code (Close does
 	// not wait for it). The line about a listener that Serve starts on is
 	// written by a goroutine of the server: such lines wait for it in a
-	// queue of 16; past that, and at Close, a line is dropped and counted
+	// queue of 16; past that, at Close, and once a Logger ended that
+	// goroutine (runtime.Goexit), a line is dropped and counted
 	// (Server.DroppedLogRecords).
 	Logger *slog.Logger
 	// Admit, when set, decides each connection once its COTP connection
@@ -263,11 +271,16 @@ type Server struct {
 	// Guarded by acctMu, which is taken inside mu (addConn) and never
 	// across application code; acctCond signals a change of busy, live or
 	// closers.
-	acctMu   sync.Mutex
-	acctCond sync.Cond
-	live     int
-	busy     int
-	closers  int
+	acctMu sync.Mutex
+	// closeReturned is set when a call of Close returns: from then on no
+	// observer and not the application's Logger is called; what they
+	// would have been told is counted in afterCloseCount (afterClose).
+	closeReturned   atomic.Bool
+	afterCloseCount atomic.Uint64
+	acctCond        sync.Cond
+	live            int
+	busy            int
+	closers         int
 	// appLog is set when Config.Logger is the application's: its handler
 	// is then run as application code (appHandler).
 	appLog bool
@@ -277,22 +290,31 @@ type Server struct {
 	// source (sourceOf), under mu: at most pendingCap, and pendingPerSource
 	// from one source. pendingBy also counts lingering connections, whose
 	// handshake ended at its deadline while their goroutine still runs;
-	// lingering counts those, at most pendingCap.
+	// lingering counts those: pendingCap of them at the deadline, and past
+	// that those overdue (expire).
 	pending          int
 	pendingBy        map[string]int
 	pendingCap       int
 	pendingPerSource int
 	lingering        int
-	// refusing counts the refused connections being closed (refuseApart),
-	// at most pendingCap, under mu. placeCond, on mu, signals a place or a
-	// refusal given back, and Close, to an addConn that waits for one.
+	// refusing counts the refused connections being closed (refuseApart,
+	// startRefusal), at most pendingCap, under mu; deferred holds those
+	// refused while pendingCap were being closed, in their order: each
+	// refusal that ends closes the first (endRefusal). placeCond, on mu,
+	// signals a place or a refusal given back, an address read, a
+	// handshake expired, and Close, to addConn and startRefusal.
 	refusing  int
+	deferred  []net.Conn // at most pendingCap: Serve does not accept meanwhile (waitQueue)
 	placeCond sync.Cond
 	// unresolved counts the connections in their handshake whose address
 	// their goroutine has not read yet (takeShare), under mu: the share of
 	// their source is not known, so addConn waits for them before it
-	// refuses a connection at the bound.
+	// refuses a connection at the bound. starting counts the connections
+	// refused at their source's share that still hold their place, under
+	// mu: while fewer than pendingCap refusals are being closed, each gives
+	// its place back at once (startRefusal), so addConn waits for them too.
 	unresolved int
+	starting   int
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 	hooks    context.Context
 	endHooks context.CancelFunc
@@ -300,6 +322,9 @@ type Server struct {
 	nextConn atomic.Uint64
 	// refused counts and reports the connections closed on accept.
 	refused *refusals
+	// acceptPauses counts the waits of Serve for the queue of refusals
+	// (waitQueue).
+	acceptPauses atomic.Uint64
 	// notes writes the Logger's lines about listeners (Serve).
 	notes *notices
 
@@ -398,6 +423,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		s.notes.add(ln)
 	}
 	for {
+		s.waitQueue() // after Close, Accept of the closed listener fails
 		raw, err := ln.Accept()
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -419,6 +445,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		case connLimit:
 			s.refuseApart(raw)
 			continue
+		case connDeferred:
+			// Refused: closed once a refusal being closed has ended.
+			continue
 		case connClosed:
 			s.closeAccepted(raw)
 			return ErrServerClosed
@@ -432,7 +461,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		go func() {
 			defer s.endGoroutine() // counted by addConn
 			defer s.release(c)
-			defer s.removeConn(raw)
+			defer s.removeConn(raw, c)
 			s.serveConn(raw, c)
 		}()
 	}
@@ -452,12 +481,18 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // What an abandoned call returns changes nothing: an Admit refuses, a
 // CheckRead or OnWrite allow refuses the item and nothing is read or
 // applied, and no further hook is asked; the goroutine then closes its
-// connection and ends without serving another request. Its observers and
-// Logger may still be called after Close returned, about that connection.
+// connection and ends without serving another request. Nothing is
+// reported after Close has returned: OnRequest, OnConnection and the
+// application's Logger are not called, and what they would have been told
+// is counted (ObservationsAfterClose). Before v0.26.0 the observers and the
+// Logger could still be called about such a connection.
 //
 // Close ends the context of Admit, CheckReadContext and OnWrite. It may be
 // called from any callback, and from a goroutine a callback waits for: it
-// does not wait for the callback that runs it. It is safe to call more
+// does not wait for the callback that runs it. It may also be called from
+// the Close of a listener or connection that the server runs: it then
+// waits for that Close too, at most Config.CloseTimeout, and returns with
+// that Close counted by AbandonedCallbacks until it returns. It is safe to call more
 // than once and from multiple goroutines; every call waits as above and
 // returns nil. A closed Server does not serve again. Since v0.23.0 Close
 // does not wait for application code; before, it waited for every
@@ -468,13 +503,14 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 func (s *Server) Close() error {
 	s.mu.Lock()
 	var lns []net.Listener
-	var conns []net.Conn
+	var conns, deferred []net.Conn
 	if !s.closed {
 		s.closed = true
 		s.placeCond.Broadcast()
 		s.endHooks()
 		lns = slices.Collect(maps.Keys(s.listeners))
 		conns = slices.Collect(maps.Keys(s.conns))
+		deferred, s.deferred = s.deferred, nil
 	}
 	s.mu.Unlock()
 	// Listeners and connections may be the application's: they are closed
@@ -486,9 +522,18 @@ func (s *Server) Close() error {
 	for _, c := range conns {
 		s.closeApart(c)
 	}
+	// Refused connections whose Close had not started are closed too, and
+	// counted as refusals.
+	for _, c := range deferred {
+		s.closeApart(refusedConn{Conn: c, s: s})
+	}
 	s.refused.close()
 	s.notes.close()
+	// A Close called from the Close of a listener or connection that the
+	// server runs waits for that Close too: it returns at the bound, and
+	// that Close is counted (AbandonedCallbacks) until it returns.
 	s.waitLibrary(s.cfg.CloseTimeout)
+	s.closeReturned.Store(true)
 	return nil
 }
 
@@ -497,6 +542,52 @@ func (s *Server) Close() error {
 // for it already, or because Close came first. Since v0.25.0.
 func (s *Server) DroppedLogRecords() uint64 {
 	return s.notes.droppedCount()
+}
+
+// waitQueue waits, before Serve accepts, while pendingCap refused
+// connections are queued for a refusal being closed to end (deferred):
+// the connections that arrive meanwhile wait in the listener's backlog. It
+// counts each such wait (AcceptPauses). Close ends the wait.
+func (s *Server) waitQueue() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed && len(s.deferred) >= s.pendingCap {
+		s.acceptPauses.Add(1)
+		for !s.closed && len(s.deferred) >= s.pendingCap {
+			s.placeCond.Wait()
+		}
+	}
+}
+
+// AcceptPauses returns the number of times Serve stopped accepting
+// because as many refused connections were queued as there are places for
+// connections in their handshake (Config.MaxConnections), all waiting for
+// one of the refusals being closed to end. It accepts again once one has
+// ended, or returns at Close; meanwhile new connections wait in the
+// listener. Since v0.26.0.
+func (s *Server) AcceptPauses() uint64 {
+	return s.acceptPauses.Load()
+}
+
+// afterClose reports whether a call of Close has returned, and then counts
+// the observation or Logger record its caller does not deliver
+// (ObservationsAfterClose).
+func (s *Server) afterClose() bool {
+	if !s.closeReturned.Load() {
+		return false
+	}
+	s.afterCloseCount.Add(1)
+	return true
+}
+
+// ObservationsAfterClose returns the number of OnRequest facts,
+// OnConnection events and records of the application's Logger that were
+// not delivered because a call of Close had returned: nothing is reported
+// after Close. A connection goroutine that Close abandoned in application
+// code may still decide items when that code returns (it refuses them, and
+// applies nothing); those facts are counted here. Since v0.26.0.
+func (s *Server) ObservationsAfterClose() uint64 {
+	return s.afterCloseCount.Load()
 }
 
 // HandshakeRefusals returns the number of connections Serve has closed on
@@ -556,28 +647,32 @@ func (s *Server) untrack(ln net.Listener) {
 const (
 	connAdded = iota
 	connLimit
+	connDeferred
 	connClosed
 )
 
 // addConn registers c as a connection in its handshake and counts its
 // goroutine (startGoroutine), unless the server is closed (connClosed) or
 // the connections in their handshake are at their bound (connLimit): then
-// it counts the goroutine that closes c (refuseApart, closeAccepted). The
-// count is taken under mu, which Close holds while it marks the server
-// closed: Close therefore counts every connection it finds registered,
-// also one whose goroutine has not started yet. The share of c's source
-// is taken on its goroutine, once its address is known (takeShare).
+// it counts the goroutine that closes c (refuseApart, closeAccepted). At
+// the bound, while pendingCap refused connections are being closed
+// already, c is refused at once and queued (connDeferred): the refusal
+// that ends first closes it (endRefusal). The count is taken under mu,
+// which Close holds while it marks the server closed: Close therefore
+// counts every connection it finds registered, also one whose goroutine
+// has not started yet. The share of c's source is taken on its goroutine,
+// once its address is known (takeShare).
 //
 // At the bound, addConn waits while a place is held by a connection whose
 // address has not been read (it may be past its source's share, and give
-// its place back), and while pendingCap refused connections are being
-// closed; until a place or a refusal is given back, an address read, or
-// Close. Places are given back at the handshake deadline, and addresses
-// are read within it, so the wait is bounded by HandshakeTimeout.
+// its place back), until a place is given back, an address read, or Close.
+// A connection's address counts as read at its handshake deadline
+// (expire), whether or not its RemoteAddr has returned, so the wait is
+// bounded by HandshakeTimeout.
 func (s *Server) addConn(c net.Conn) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for !s.closed && s.pending >= s.pendingCap && (s.unresolved > 0 || s.refusing >= s.pendingCap) {
+	for !s.closed && s.pending >= s.pendingCap && (s.unresolved > 0 || s.starting > 0 && s.refusing < s.pendingCap) {
 		s.placeCond.Wait()
 	}
 	if s.closed {
@@ -585,6 +680,10 @@ func (s *Server) addConn(c net.Conn) int {
 		return connClosed
 	}
 	if s.pending >= s.pendingCap {
+		if s.refusing >= s.pendingCap {
+			s.deferred = append(s.deferred, c)
+			return connDeferred
+		}
 		s.refusing++
 		s.startGoroutine()
 		return connLimit
@@ -607,14 +706,15 @@ func (s *Server) resolveLocked(c *connection) {
 
 // takeShare takes, for a connection in its handshake whose source is now
 // known, a share of that source (MaxHandshakesPerSource). False: the
-// source has its share, and the connection is refused; its place is given
-// back at once.
+// source has its share, and the connection is refused; it keeps its place
+// until its Close can start (startRefusal).
 func (s *Server) takeShare(c *connection) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resolveLocked(c)
 	if s.pendingBy[c.source] >= s.pendingPerSource {
-		s.releasePlaceLocked(c)
+		c.starting = true
+		s.starting++
 		return false
 	}
 	s.pendingBy[c.source]++
@@ -623,7 +723,8 @@ func (s *Server) takeShare(c *connection) bool {
 }
 
 // refuseApart closes a connection refused at the bound of the handshakes,
-// on a goroutine addConn counted, and counts the refusal for the
+// on a goroutine addConn (or endRefusal) counted, holding one of the
+// pendingCap refusals being closed, and counts the refusal for the
 // refusals' reporter. The connection's Close and RemoteAddr are the
 // application's: they run as application code, Close first, so that a
 // RemoteAddr that reads from the peer returns.
@@ -634,9 +735,39 @@ func (s *Server) refuseApart(raw net.Conn) {
 		// Counted also when Close or RemoteAddr ends the goroutine.
 		var remote net.Addr
 		defer func() { s.refused.count(cloneAddr(remote), s.reportRefusals) }()
-		s.closeApp(raw)
+		s.closeRefused(raw)
 		remote, _, _, _ = s.remoteOf(raw)
 	}()
+}
+
+// startRefusal moves a connection refused at its source's share from its
+// place to the refusals being closed, once fewer than pendingCap are; until
+// then it keeps its place. False: the handshake ended first (its deadline,
+// or Close), and the connection is closed as any other is.
+func (s *Server) startRefusal(c *connection) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for !s.closed && c.state == handshaking && s.refusing >= s.pendingCap {
+		s.placeCond.Wait()
+	}
+	s.endStartingLocked(c)
+	if s.closed || c.state != handshaking {
+		return false
+	}
+	c.state = handshaken // the watcher no longer closes it
+	c.closedApart = true // removeConn does not close it again
+	s.refusing++
+	s.releasePlaceLocked(c)
+	return true
+}
+
+// endStartingLocked ends the count of c in starting. The caller holds mu.
+func (s *Server) endStartingLocked(c *connection) {
+	if c.starting {
+		c.starting = false
+		s.starting--
+		s.placeCond.Broadcast()
+	}
 }
 
 // closeAccepted closes a connection accepted after Close, on a goroutine
@@ -648,12 +779,62 @@ func (s *Server) closeAccepted(raw net.Conn) {
 	}()
 }
 
-// endRefusal gives back the place of a refusal being closed.
+// endRefusal ends a refusal being closed. A refused connection queued
+// meanwhile (connDeferred) takes its place, closed on a goroutine of its
+// own; with none, the place is given back.
 func (s *Server) endRefusal() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.deferred) > 0 {
+		next := s.deferred[0]
+		s.deferred[0] = nil
+		s.deferred = s.deferred[1:]
+		if len(s.deferred) == 0 {
+			s.deferred = nil
+		}
+		s.startGoroutine()
+		s.refuseApart(next)
+		s.placeCond.Broadcast() // Serve waiting for the queue (waitQueue)
+		return
+	}
 	s.refusing--
 	s.placeCond.Broadcast()
-	s.mu.Unlock()
+}
+
+// pastDeadline is the deadline a refused or expired connection is given
+// before its Close.
+var pastDeadline = time.Unix(1, 0)
+
+// closeRefused closes the application's connection of a refused
+// connection, or one whose handshake ended at its deadline, as application
+// code. Nothing is to be sent on it: its deadline is set in the past
+// first, so that a Close that flushes to the peer gives up at once when it
+// honours the deadline. A panic in either is recovered.
+func (s *Server) closeRefused(raw net.Conn) {
+	s.enterApp()
+	defer s.leaveApp()
+	expireContained(raw)
+	closeContained(raw)
+}
+
+// refusedConn is a refused connection that Close closes apart: its
+// deadline is set in the past first (closeRefused), and it is counted as a
+// refusal once its Close has returned.
+type refusedConn struct {
+	net.Conn
+	s *Server
+}
+
+func (c refusedConn) Close() error {
+	defer c.s.refused.count(nil, c.s.reportRefusals)
+	expireContained(c.Conn)
+	return c.Conn.Close()
+}
+
+// expireContained sets the deadline of c in the past, recovering a panic.
+func expireContained(c net.Conn) {
+	defer func() { _ = recover() }()
+	_ = c.SetDeadline(pastDeadline)
 }
 
 // closeApp closes the application's connection as application code, on a
@@ -746,9 +927,13 @@ func (s *Server) endHandshake(c *connection) bool {
 }
 
 // expire ends the handshake of c at its deadline or at Close if it has not
-// ended, and reports whether it did. Its place is given back at once,
-// while its goroutine may still run Admit, unless pendingCap goroutines
-// linger already; it keeps its source's share until its goroutine ends.
+// ended, and reports whether it did. Its address counts as read from then
+// on, whether or not its RemoteAddr has returned. Its place is given back
+// at once, while its goroutine may still run application code, unless
+// pendingCap goroutines linger already: then it is given back one
+// HandshakeTimeout later if the goroutine still runs (overdue), and that
+// goroutine lingers past the pendingCap. It keeps its source's share until
+// its goroutine ends.
 func (s *Server) expire(c *connection) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -756,12 +941,32 @@ func (s *Server) expire(c *connection) bool {
 		return false
 	}
 	c.state = expired
+	s.resolveLocked(c)
+	s.placeCond.Broadcast() // a refusal waiting in startRefusal
 	if s.lingering < s.pendingCap {
-		s.lingering++
-		c.lingering = true
-		s.releasePlaceLocked(c)
+		s.lingerLocked(c)
+	} else {
+		c.overdue = time.AfterFunc(s.cfg.HandshakeTimeout, func() { s.overdue(c) })
 	}
 	return true
+}
+
+// lingerLocked gives back the place of c, whose handshake has expired
+// while its goroutine still runs, and counts that goroutine as lingering.
+func (s *Server) lingerLocked(c *connection) {
+	s.lingering++
+	c.lingering = true
+	s.releasePlaceLocked(c)
+}
+
+// overdue gives back the place of c one HandshakeTimeout after its
+// deadline, if its goroutine still runs.
+func (s *Server) overdue(c *connection) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.place {
+		s.lingerLocked(c)
+	}
 }
 
 // admitSession moves an allowed connection from those in their handshake to
@@ -783,7 +988,11 @@ func (s *Server) admitSession(c *connection) bool {
 func (s *Server) release(c *connection) {
 	s.mu.Lock()
 	c.state = handshaken // a callback ended the goroutine in its handshake
+	if c.overdue != nil {
+		c.overdue.Stop()
+	}
 	s.resolveLocked(c)
+	s.endStartingLocked(c)
 	s.endPendingLocked(c)
 	if c.lingering {
 		c.lingering = false
@@ -824,11 +1033,15 @@ func sourceOf(a net.Addr) string {
 	return ip.String()
 }
 
-func (s *Server) removeConn(c net.Conn) {
+// removeConn unregisters raw and closes it, unless it was closed as a
+// refusal (startRefusal).
+func (s *Server) removeConn(raw net.Conn, c *connection) {
 	s.mu.Lock()
-	delete(s.conns, c)
+	delete(s.conns, raw)
 	s.mu.Unlock()
-	s.closeApp(c)
+	if !c.closedApart {
+		s.closeApp(raw)
+	}
 }
 
 // connection is what serveConn knows of a connection: the peer, once its
@@ -848,7 +1061,14 @@ type connection struct {
 	place     bool // one of the places of the connections in their handshake
 	share     bool // a share of its source in pendingBy
 	lingering bool // counted in lingering
-	resolved  bool // its address was read, or its goroutine ended (unresolved)
+	resolved  bool // its address was read, its handshake expired, or its goroutine ended (unresolved)
+	starting  bool // refused at its source's share, its place not yet given back (starting)
+	// overdue gives the place back one HandshakeTimeout after the deadline
+	// (expire), when pendingCap goroutines lingered then.
+	overdue *time.Timer
+	// closedApart: closed as a refusal at its source's share; belongs to
+	// the connection's goroutine.
+	closedApart bool
 }
 
 type handshakeState int
@@ -896,6 +1116,7 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 			// counted while its Close runs, and a panic in it is contained.
 			s.startCloser()
 			defer s.endCloser()
+			expireContained(raw)
 			closeContained(raw)
 		}
 	})
@@ -924,9 +1145,17 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 		return
 	}
 	if !s.takeShare(c) {
-		// Its source has its share of the handshakes: closed, and counted
-		// for the refusals' reporter.
+		// Its source has its share of the handshakes: counted for the
+		// refusals' reporter, and closed as a refusal at the bound is, once
+		// fewer than pendingCap are being closed; its place is kept until
+		// then.
 		s.refused.count(cloneAddr(remote), s.reportRefusals)
+		if s.startRefusal(c) {
+			endWatch()
+			defer s.endRefusal()
+			s.closeRefused(raw)
+			return
+		}
 		endWatch()
 		return
 	}

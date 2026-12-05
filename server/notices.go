@@ -25,6 +25,7 @@ type notices struct {
 	dropped uint64         // lines dropped: the queue was full, or Close came first
 	started bool           // the goroutine was started
 	stopped bool           // Close stopped the goroutine: nothing more is written
+	ended   bool           // the goroutine ended: a Logger ended it (runtime.Goexit), or Close
 	inApp   bool           // the goroutine is running application code
 	wake    chan struct{}
 	stop    chan struct{}
@@ -36,11 +37,11 @@ func newNotices(announce func(ln net.Listener)) *notices {
 }
 
 // add queues the line about ln, or drops and counts it when maxNotices
-// wait already or Close has stopped the goroutine. It does not block and
-// runs no application code.
+// wait already, or the goroutine has ended or Close has stopped it. It does
+// not block and runs no application code.
 func (n *notices) add(ln net.Listener) {
 	n.mu.Lock()
-	if n.stopped || len(n.queue) >= maxNotices {
+	if n.stopped || n.ended || len(n.queue) >= maxNotices {
 		n.dropped++
 		n.mu.Unlock()
 		return
@@ -58,9 +59,18 @@ func (n *notices) add(ln net.Listener) {
 	}
 }
 
-// run writes the lines queued at each wake-up, until Close.
+// run writes the lines queued at each wake-up, until Close. When it ends,
+// also because a Logger ended the goroutine, the lines still queued are
+// dropped and counted, and so are those added later.
 func (n *notices) run() {
 	defer close(n.done)
+	defer func() {
+		n.mu.Lock()
+		n.ended = true
+		n.dropped += uint64(len(n.queue))
+		n.queue = nil
+		n.mu.Unlock()
+	}()
 	for {
 		select {
 		case <-n.stop:
@@ -76,22 +86,29 @@ func (n *notices) run() {
 // deliver writes the lines queued. It returns false when Close stopped the
 // goroutine: then it writes nothing more, and counts the lines it did not
 // write as dropped. A line whose Logger panics is recovered by announce
-// itself; one that ends the goroutine (runtime.Goexit) ends it, and the
-// lines queued after it are dropped at Close.
+// itself; one that ends the goroutine (runtime.Goexit) ends it: the lines
+// after it are dropped and counted then, as are those queued later (run).
 func (n *notices) deliver() bool {
 	n.mu.Lock()
 	queue := n.queue
 	n.queue = nil
 	n.inApp = len(queue) > 0
 	n.mu.Unlock()
+	written := 0 // lines whose Logger returned
+	stopped := false
 	defer func() {
 		n.mu.Lock()
 		n.inApp = false
+		if !stopped && written < len(queue) {
+			// A Logger ended the goroutine: the lines after its own are
+			// dropped.
+			n.dropped += uint64(len(queue) - written - 1)
+		}
 		n.mu.Unlock()
 	}()
 	for i, ln := range queue {
 		n.mu.Lock()
-		stopped := n.stopped
+		stopped = n.stopped
 		if stopped {
 			n.dropped += uint64(len(queue) - i)
 		}
@@ -100,6 +117,7 @@ func (n *notices) deliver() bool {
 			return false
 		}
 		n.announce(ln)
+		written++
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()

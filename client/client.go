@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-cotp"
+	"github.com/otfabric/go-s7comm/internal/panicval"
 	"github.com/otfabric/go-s7comm/model"
 	"github.com/otfabric/go-s7comm/wire"
 )
@@ -25,6 +26,17 @@ var ErrNotConnected = errors.New("not connected")
 // ended it. A call made after Close
 // returns ErrNotConnected until Connect succeeds again.
 var ErrClosed = errors.New("client closed")
+
+// ErrOutcomeUnknown is matched (errors.Is), besides the error that ended
+// the exchange, by the error of a write job (WriteArea, WriteMulti, and the
+// other calls that send Write Var) that the client gave up after its
+// request was sent: its context ended, WithRequestTimeout passed, or the
+// transport failed (the session ends, see Connect). The PLC may have
+// applied the write, or not: the client cannot know. For WriteMulti it is
+// matched by the error of each item of the request in flight. A write
+// refused before anything was sent, or whose answer arrived, does not
+// match it. Since v0.26.0.
+var ErrOutcomeUnknown = errors.New("outcome unknown: the write request was sent, its answer was not read")
 
 // ErrProtocolFailure marks errors from COTP/S7 decode, parse, or header validation (for ReadStatus classification).
 var ErrProtocolFailure = errors.New("protocol failure")
@@ -61,8 +73,11 @@ var ErrConnectInProgress = errors.New("another connect of the client is in progr
 // connection that the client's Dialer returned has not returned: the
 // client waited for it at most the bound of WithTimeout (5 s when WithTimeout
 // is 0) and gave up. Nothing was installed. The client never runs two such
-// Closes at once, so they do not accumulate (Client.AbandonedCloses).
-// Since v0.25.0.
+// Closes at once: one that the client starts while another runs waits for
+// it, so they do not accumulate (Client.AbandonedCloses). It is also
+// returned, without waiting, by a Connect while two connections the Dialer
+// returned are abandoned with a method still running (Client.AbandonedConns).
+// Since v0.25.0; the abandoned connections since v0.26.0.
 var ErrCloseInProgress = errors.New("the close of an earlier connection of the client has not returned")
 
 // Locking. reqLock is the call turn: it serialises the operations, which
@@ -79,8 +94,11 @@ var ErrCloseInProgress = errors.New("the close of an earlier connection of the c
 // waits for a call. Application code never runs while mu is held. The
 // Dialer, and the handshake on the connection it returned, run with the
 // connect slot only, never with the turn. An operation holds the turn while
-// it reads and writes its connection, and the Close of a connection the
-// Dialer returned is bounded (closeConn).
+// it reads and writes its connection: the methods of a connection the
+// Dialer returned run on goroutines of that connection, within a bound the
+// client owns (dialerConn), and the Close of such a connection is bounded
+// (closeConn). An operation checks that a session is in place before it
+// waits for the turn.
 
 // Client is an S7 protocol client. rack and slot hold the negotiated/detected values
 // for the current connection; options are immutable after construction.
@@ -111,13 +129,29 @@ type Client struct {
 	closers     int
 	abandoned   int
 	closersIdle chan struct{}
+	// closeQueue holds the Closes waiting for the one that runs
+	// (closeRunning): they run one at a time, in their order. Guarded by mu.
+	closeQueue   []*pendingClose
+	closeRunning bool
+	// abandonedConns counts the Dialer's connections abandoned with a
+	// method still running (dialerConn).
+	abandonedConns atomic.Int64
+	// heldErrs are the errors of the session's connection returned while
+	// operations held the turn: endCall opens them (transportError).
+	errMu    sync.Mutex
+	heldErrs []*transportError
 }
 
 // pendingClose is one Close of a connection the Dialer returned, run by
-// closeConn on a goroutine of its own. Guarded by the client's mu.
+// closeConn on a goroutine of its own. Its fields are guarded by the
+// client's mu.
 type pendingClose struct {
-	returned  bool // the connection's Close returned (or failed)
-	abandoned bool // closeConn stopped waiting for it
+	conn      *cotp.Conn
+	done      chan error // its outcome; buffered, one value
+	started   bool       // the connection's Close was called
+	returned  bool       // the connection's Close returned (or failed)
+	abandoned bool       // closeConn stopped waiting for it
+	counted   bool       // counted in abandoned
 }
 
 // connectAttempt is the dial and setup of one Connect. It runs on a
@@ -130,6 +164,8 @@ type connectAttempt struct {
 	installed bool               // it made its session the client's
 	abandoned bool               // its Connect returned first: it installs nothing
 	old       *cotp.Conn         // the connection of the session it replaced
+	// dialed are the Dialer's connections it opened, on its goroutine only.
+	dialed []*dialerConn
 }
 
 // dialerKey marks the context a Dialer receives with its client, so that a
@@ -183,11 +219,23 @@ func (l *requestLock) lock(ctx context.Context, closing <-chan struct{}) error {
 
 func (l *requestLock) unlock() { <-l.ch }
 
-// beginCall waits for the client's turn until ctx ends or Close is called,
+// beginCall returns ErrNotConnected at once when no session is in place;
+// otherwise it waits for the client's turn (takeTurn).
+func (c *Client) beginCall(ctx context.Context) error {
+	c.mu.RLock()
+	connected := c.conn != nil
+	c.mu.RUnlock()
+	if !connected {
+		return ErrNotConnected
+	}
+	return c.takeTurn(ctx)
+}
+
+// takeTurn waits for the client's turn until ctx ends or Close is called,
 // and records which Close the call started after (callGen). A Close while
 // it waits returns ErrClosed at once, also when the call in flight does
 // not return (a peer that does not answer). endCall gives the turn back.
-func (c *Client) beginCall(ctx context.Context) error {
+func (c *Client) takeTurn(ctx context.Context) error {
 	c.mu.RLock()
 	gen, closing := c.closeGen, c.closing
 	c.mu.RUnlock()
@@ -198,7 +246,12 @@ func (c *Client) beginCall(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) endCall() { c.reqLock.unlock() }
+// endCall opens the errors the session's connection returned during the
+// call (transportError) and gives the turn back.
+func (c *Client) endCall() {
+	c.openErrors()
+	c.reqLock.unlock()
+}
 
 // closedLocked reports whether Close was called since the call holding
 // reqLock started. The caller holds mu.
@@ -256,7 +309,11 @@ func New(host string, opts ...Option) *Client {
 // the Close of an earlier connection the Dialer returned has not returned
 // (Close and a failed call wait for it at most the bound of WithTimeout),
 // Connect waits for it at most that bound and then returns
-// ErrCloseInProgress; the client never runs two such Closes at once.
+// ErrCloseInProgress. The client runs one such Close at a time, the Close
+// of the connection a Connect replaced included. While two connections the
+// Dialer returned are abandoned with a method still running
+// (AbandonedConns), Connect returns an error that matches
+// ErrCloseInProgress at once and dials nothing.
 func (c *Client) Connect(ctx context.Context) error {
 	port := c.opts.port
 	timeout := c.opts.timeout
@@ -417,13 +474,14 @@ func (c *Client) abandon(a *connectAttempt, err error) error {
 
 // runAttempt runs attempt a. It holds the connect slot until everything it
 // runs has returned: the Dialer, the handshake and setup on the connection
-// the Dialer returned, and the Close of the connection a replaced.
+// the Dialer returned; and until the Close of the connection a replaced has
+// returned, or closeConn stopped waiting for it.
 func (c *Client) runAttempt(ctx context.Context, a *connectAttempt, rack, slot int, auto bool) {
 	defer c.connectSlot.unlock()
 	c.attemptSession(ctx, a, rack, slot, auto)
 	// No operation uses the old connection any more: the install took the
 	// turn. a.old is written once, before the outcome was reported.
-	_ = closeContained(a.old)
+	_ = c.closeConn(a.old)
 }
 
 // attemptSession dials, sets up and installs a session, and reports the
@@ -435,6 +493,9 @@ func (c *Client) attemptSession(ctx context.Context, a *connectAttempt, rack, sl
 	defer func() {
 		if !returned {
 			err = scanCallbackFailure(recover())
+		}
+		for _, d := range a.dialed {
+			d.openErrors()
 		}
 		a.cancel()
 		c.mu.Lock()
@@ -505,7 +566,22 @@ func (c *Client) connectOnce(ctx context.Context, a *connectAttempt, rack, slot 
 			return &ValidationError{Message: err.Error()}
 		}
 	}
-	conn, err := dialCOTP(ctx, addr, timeout, c.opts.dialer, local, remote)
+	var dc *dialerConn
+	if c.opts.dialer != nil {
+		if n := c.abandonedConns.Load(); n >= maxAbandonedConns {
+			return fmt.Errorf("%w: %d connections the Dialer returned still run a method the client stopped waiting for", ErrCloseInProgress, n)
+		}
+	}
+	raw, err := dialTCP(ctx, addr, timeout, c.opts.dialer)
+	if err != nil {
+		return err
+	}
+	if c.opts.dialer != nil {
+		dc = newDialerConn(raw, c)
+		a.dialed = append(a.dialed, dc)
+		raw = dc
+	}
+	conn, err := connectCOTP(ctx, raw, timeout, local, remote)
 	if err != nil {
 		return err
 	}
@@ -524,7 +600,7 @@ func (c *Client) connectOnce(ctx context.Context, a *connectAttempt, rack, slot 
 	if err != nil {
 		return fmt.Errorf("S7 setup: %w", err)
 	}
-	if err := c.install(ctx, a, session{conn: conn, rack: rack, slot: slot, local: local, remote: remote, setup: setup}); err != nil {
+	if err := c.install(ctx, a, session{conn: conn, dc: dc, rack: rack, slot: slot, local: local, remote: remote, setup: setup}); err != nil {
 		return err
 	}
 	installed = true
@@ -534,6 +610,7 @@ func (c *Client) connectOnce(ctx context.Context, a *connectAttempt, rack, slot 
 // session is a set-up connection and what was negotiated on it.
 type session struct {
 	conn          *cotp.Conn
+	dc            *dialerConn // the Dialer's connection under conn; nil without a Dialer
 	rack, slot    int
 	local, remote uint16
 	setup         *wire.SetupCommResponse
@@ -549,7 +626,7 @@ func (c *Client) install(ctx context.Context, a *connectAttempt, s session) erro
 	bound := c.connectBound()
 	turnCtx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	if err := c.beginCall(turnCtx); err != nil {
+	if err := c.takeTurn(turnCtx); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			return fmt.Errorf("the call in flight on the session in place did not end within %v: %w", bound, err)
 		}
@@ -571,6 +648,9 @@ func (c *Client) install(ctx context.Context, a *connectAttempt, s session) erro
 		return ErrCloseInProgress
 	}
 	a.installed = true
+	if s.dc != nil {
+		s.dc.install()
+	}
 	a.old = c.conn
 	c.conn = s.conn
 	c.rack, c.slot = s.rack, s.slot
@@ -586,7 +666,7 @@ func (c *Client) install(ctx context.Context, a *connectAttempt, s session) erro
 func closeContained(conn *cotp.Conn) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("close of the connection panicked: %v", r)
+			err = fmt.Errorf("close of the connection panicked: %s", panicval.String(r))
 		}
 	}()
 	return closeCOTP(conn)
@@ -594,12 +674,14 @@ func closeContained(conn *cotp.Conn) (err error) {
 
 // closeConn closes conn, the connection of a session the caller has
 // detached, with no lock held. The connection of a Dialer may block in its
-// Close: it is closed on a goroutine of its own, counted in closers, and
+// Close: it is closed on a goroutine of the client, counted in closers, and
 // closeConn waits for it at most connectBound. Past that it returns an
 // error that matches context.DeadlineExceeded and counts the Close as
-// abandoned; that goroutine ends when the connection's Close returns. While
-// it runs, no session is installed (waitCloses, install), so the client
-// runs at most one.
+// abandoned; that goroutine ends when the connection's Close returns. The
+// Closes run one at a time: one started while another runs waits for it,
+// and is counted as abandoned once it starts if closeConn stopped waiting
+// for it by then. While any is pending, no session is installed
+// (waitCloses, install).
 func (c *Client) closeConn(conn *cotp.Conn) error {
 	if conn == nil {
 		return nil
@@ -607,21 +689,28 @@ func (c *Client) closeConn(conn *cotp.Conn) error {
 	if c.opts.dialer == nil {
 		return closeCOTP(conn)
 	}
-	p := c.startClose()
-	done := make(chan error, 1)
-	go func() {
-		err := errors.New("close of the connection ended its goroutine")
-		defer func() {
-			c.endClose(p)
-			done <- err
-		}()
-		err = closeContained(conn)
-	}()
+	p := &pendingClose{conn: conn, done: make(chan error, 1)}
+	c.mu.Lock()
+	if c.closers == 0 {
+		c.closersIdle = make(chan struct{})
+	}
+	c.closers++
+	run := !c.closeRunning
+	if run {
+		c.closeRunning = true
+		p.started = true
+	} else {
+		c.closeQueue = append(c.closeQueue, p)
+	}
+	c.mu.Unlock()
+	if run {
+		go c.runClose(p)
+	}
 	bound := c.connectBound()
 	timer := time.NewTimer(bound)
 	defer timer.Stop()
 	select {
-	case err := <-done:
+	case err := <-p.done:
 		return err
 	case <-timer.C:
 		c.abandonClose(p)
@@ -629,44 +718,68 @@ func (c *Client) closeConn(conn *cotp.Conn) error {
 	}
 }
 
-func (c *Client) startClose() *pendingClose {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closers == 0 {
-		c.closersIdle = make(chan struct{})
-	}
-	c.closers++
-	return &pendingClose{}
+// runClose runs the Close of p on a goroutine of the client, then hands the
+// next Close waiting to a goroutine of its own (endClose).
+func (c *Client) runClose(p *pendingClose) {
+	err := errors.New("close of the connection ended its goroutine")
+	defer func() { c.endClose(p, err) }()
+	err = closeContained(p.conn)
 }
 
-func (c *Client) endClose(p *pendingClose) {
+// endClose records the end of the Close of p and starts the next one.
+func (c *Client) endClose(p *pendingClose, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p.returned = true
-	if p.abandoned {
+	p.done <- err
+	if p.counted {
 		c.abandoned--
 	}
 	if c.closers--; c.closers == 0 {
 		close(c.closersIdle)
 		c.closersIdle = nil
 	}
+	if len(c.closeQueue) == 0 {
+		c.closeRunning = false
+		c.closeQueue = nil
+		return
+	}
+	next := c.closeQueue[0]
+	c.closeQueue[0] = nil
+	c.closeQueue = c.closeQueue[1:]
+	next.started = true
+	if next.abandoned {
+		next.counted = true
+		c.abandoned++
+	}
+	go c.runClose(next)
 }
 
+// abandonClose records that closeConn stopped waiting for p: a Close that
+// runs is counted as abandoned until it returns; one still waiting is
+// counted once it starts.
 func (c *Client) abandonClose(p *pendingClose) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !p.returned {
-		p.abandoned = true
+	if p.returned {
+		return
+	}
+	p.abandoned = true
+	if p.started {
+		p.counted = true
 		c.abandoned++
 	}
 }
 
 // AbandonedCloses returns the number of Closes of a connection the Dialer
 // returned that the client stopped waiting for, after the bound of
-// WithTimeout, and that have not returned yet: 0 or 1. Each is counted
-// until it returns, across Close and Connect. While one runs, Connect waits
-// for it at most the bound of WithTimeout and then returns
-// ErrCloseInProgress, so they do not accumulate. Since v0.25.0.
+// WithTimeout, and that have not returned yet: 0 or 1, as the client runs
+// one at a time, the Close of the connection a Connect replaced included
+// (since v0.26.0). Each is counted until it returns, across Close and
+// Connect; one that waits for an earlier Close is counted once it starts.
+// While one is pending, Connect waits for it at most the bound of
+// WithTimeout and then returns ErrCloseInProgress, so they do not
+// accumulate. Since v0.25.0.
 func (c *Client) AbandonedCloses() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -757,6 +870,23 @@ func (c *Client) endSession(conn *cotp.Conn, err error) error {
 	return err
 }
 
+// giveUp ends the session of an exchange given up after its request was
+// sent (endSession). For a write job the error also matches
+// ErrOutcomeUnknown.
+func (c *Client) giveUp(conn *cotp.Conn, req []byte, err error) error {
+	err = c.endSession(conn, err)
+	if isWriteJob(req) {
+		err = fmt.Errorf("%w: %w", err, ErrOutcomeUnknown)
+	}
+	return err
+}
+
+// isWriteJob reports whether req is a Write Var job: a job whose function
+// code, after the S7 header, is wire.FuncWriteVar.
+func isWriteJob(req []byte) bool {
+	return len(req) > wire.S7HeaderSize && wire.ROSCTR(req[1]).IsJob() && req[wire.S7HeaderSize] == wire.FuncWriteVar
+}
+
 // sendReceive sends req and returns response param/data. When expectedPDURef is non-zero,
 // the response S7 header PDU reference must match (request/response correlation).
 //
@@ -796,17 +926,17 @@ func (c *Client) sendReceive(ctx context.Context, req []byte, expectedPDURef uin
 	}
 	if err := conn.WriteTSDU(ctx, req); err != nil {
 		if !requestNotSent(err) {
-			err = c.endSession(conn, err)
+			err = c.giveUp(conn, req, err)
 		}
 		return nil, nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, c.endSession(conn, err)
+		return nil, nil, c.giveUp(conn, req, err)
 	}
 
 	s7Data, err := conn.ReadTSDU(ctx)
 	if err != nil {
-		return nil, nil, c.endSession(conn, err)
+		return nil, nil, c.giveUp(conn, req, err)
 	}
 	if limit := answerLimit(pduSize, c.opts.maxPDU); len(s7Data) > limit {
 		return nil, nil, fmt.Errorf("answer of %d bytes exceeds the negotiated PDU size %d: %w", len(s7Data), limit, ErrProtocolFailure)
