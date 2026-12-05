@@ -265,6 +265,11 @@ type Server struct {
 	// refusal given back, and Close, to an addConn that waits for one.
 	refusing  int
 	placeCond sync.Cond
+	// unresolved counts the connections in their handshake whose address
+	// their goroutine has not read yet (takeShare), under mu: the share of
+	// their source is not known, so addConn waits for them before it
+	// refuses a connection at the bound.
+	unresolved int
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 	hooks    context.Context
 	endHooks context.CancelFunc
@@ -510,14 +515,16 @@ const (
 // also one whose goroutine has not started yet. The share of c's source
 // is taken on its goroutine, once its address is known (takeShare).
 //
-// At most pendingCap refused connections are being closed at once. While
-// both bounds are reached, addConn waits until a place or a refusal is
-// given back, or Close: the places are given back at the handshake
-// deadline, so the wait is bounded by HandshakeTimeout.
+// At the bound, addConn waits while a place is held by a connection whose
+// address has not been read (it may be past its source's share, and give
+// its place back), and while pendingCap refused connections are being
+// closed; until a place or a refusal is given back, an address read, or
+// Close. Places are given back at the handshake deadline, and addresses
+// are read within it, so the wait is bounded by HandshakeTimeout.
 func (s *Server) addConn(c net.Conn) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for !s.closed && s.pending >= s.pendingCap && s.refusing >= s.pendingCap {
+	for !s.closed && s.pending >= s.pendingCap && (s.unresolved > 0 || s.refusing >= s.pendingCap) {
 		s.placeCond.Wait()
 	}
 	if s.closed {
@@ -530,18 +537,31 @@ func (s *Server) addConn(c net.Conn) int {
 		return connLimit
 	}
 	s.pending++
+	s.unresolved++
 	s.conns[c] = struct{}{}
 	s.startGoroutine()
 	return connAdded
 }
 
+// resolveLocked counts the address of c as read. The caller holds mu.
+func (s *Server) resolveLocked(c *connection) {
+	if !c.resolved {
+		c.resolved = true
+		s.unresolved--
+		s.placeCond.Broadcast()
+	}
+}
+
 // takeShare takes, for a connection in its handshake whose source is now
 // known, a share of that source (MaxHandshakesPerSource). False: the
-// source has its share, and the connection is refused.
+// source has its share, and the connection is refused; its place is given
+// back at once.
 func (s *Server) takeShare(c *connection) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.resolveLocked(c)
 	if s.pendingBy[c.source] >= s.pendingPerSource {
+		s.releasePlaceLocked(c)
 		return false
 	}
 	s.pendingBy[c.source]++
@@ -710,6 +730,7 @@ func (s *Server) admitSession(c *connection) bool {
 func (s *Server) release(c *connection) {
 	s.mu.Lock()
 	c.state = handshaken // a callback ended the goroutine in its handshake
+	s.resolveLocked(c)
 	s.endPendingLocked(c)
 	if c.lingering {
 		c.lingering = false
@@ -773,6 +794,7 @@ type connection struct {
 	place     bool // one of the places of the connections in their handshake
 	share     bool // a share of its source in pendingBy
 	lingering bool // counted in lingering
+	resolved  bool // its address was read, or its goroutine ended (unresolved)
 }
 
 type handshakeState int

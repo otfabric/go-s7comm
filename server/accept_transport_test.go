@@ -176,7 +176,7 @@ func TestConnectionsWaitingForTheirAddressDoNotAddUp(t *testing.T) {
 type flushConn struct{ net.Conn }
 
 func (c flushConn) Close() error {
-	_, _ = c.Conn.Write([]byte{0})
+	_, _ = c.Write([]byte{0})
 	return c.Conn.Close()
 }
 

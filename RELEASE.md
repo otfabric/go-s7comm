@@ -17,7 +17,7 @@ Closes GHSA-5fh9-xc3q-2gg6.
 ### Changed
 
 - **The share of a source is taken once the connection's address is read.** A connection past the share of its source (`MaxHandshakesPerSource`) is closed by its own goroutine after it read its address, and counted and reported as before (`ErrConnectionLimit`, `HandshakeRefusals`). A connection past the bound of all handshakes is still refused without reading its address; its refusal is counted once its `Close` returned.
-- **At most as many refused connections are closed at once as there are places for handshakes.** While those and the places are all taken, `Serve` waits until one is given back, or `Close`; the places are given back at the handshake deadline.
+- **At most as many refused connections are closed at once as there are places for handshakes.** While those and the places are all taken, or a place is held by a connection whose address has not been read yet (it may be past its source's share), `Serve` waits until one is given back or the address read, or `Close`, instead of refusing; the places are given back, and the addresses read, within the handshake deadline.
 - **`HandshakeTimeout` bounds the reading of the address.** At the deadline a connection whose `RemoteAddr` has not returned is closed and its place given back.
 - `AbandonedCallbacks` also counts the goroutines that close a refused connection, while that `Close` runs.
 
