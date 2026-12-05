@@ -34,6 +34,7 @@ Current release: **v0.7.5** (see [RELEASE.md](RELEASE.md)).
 | A call whose context ends while it waits for its turn behind another call | The context error (on reads: `ReadStatusTimeout` for a deadline); nothing is sent and the session stays open |
 | An operation called while no session is in place, also during a first `Connect` | `client.ErrNotConnected` at once; it does not wait for the `Connect` |
 | A `Connect` that waits for another `Connect` of the client beyond the bound of `WithTimeout` | `client.ErrConnectInProgress`; the session in place is unchanged |
+| A `Connect` while the `Close` of an earlier connection the `Dialer` returned has not returned, beyond the bound of `WithTimeout` | `client.ErrCloseInProgress`; nothing is installed |
 | PLC header / item reject | `*wire.S7Error` (on reads: `ReadStatusRejected` + `ReturnCode`) |
 
 Prefer:
@@ -127,6 +128,7 @@ func (r *ReadResult) Err() error    // nil | ErrNilReadResult | *ReadOutcomeErro
 | `ErrNotConnected` | sentinel | No active session: before `Connect`, after `Close`, and after a call that ended the session (see [Context, reconnect, and concurrency](#context-reconnect-and-concurrency)) |
 | `ErrClosed` | sentinel | The call was in flight when `Close` was called (running, waiting for its turn, or `Connect`); a call made after `Close` returns `ErrNotConnected` instead. A call that was waiting for the peer also matches go-cotp's `cotp.ErrClosed` |
 | `ErrConnectInProgress` | sentinel | `Connect` waited for another `Connect` of the client (possibly one whose `Dialer` has not returned) for the bound of `WithTimeout` (5 s when 0) and gave up; nothing was dialled and the session in place is unchanged |
+| `ErrCloseInProgress` | sentinel | `Connect` waited for the `Close` of an earlier connection the `Dialer` returned (`AbandonedCloses`) for the bound of `WithTimeout` (5 s when 0) and gave up, or found it running when it would install its session; nothing was installed. Since v0.25.0 |
 | `ErrInDialer` | sentinel | `Connect` was called from the `Dialer` of the client's `Connect` in progress, with the Dialer's context; best-effort (with another context: `ErrConnectInProgress`) |
 | `ErrRequestExceedsPDU` | sentinel | Request size > negotiated PDU |
 | `ErrProtocolFailure` | sentinel | Advanced/diagnostic; often wrapped on handshake/`sendReceive`/bit decode failures |
@@ -212,7 +214,7 @@ The reasons of a `ConnectionEvent` (`Config.OnConnection`), and the error `Confi
 |----------|-------|---------|
 | `server.ErrAddressUnknown` | returned (or wrapped) by `Admit` | Refuse with COTP disconnect reason 3 (address unknown) instead of 0 (not specified) |
 | `server.ErrNotAdmitted` | `ConnRefused` | `Admit` refused; joined to the error it returned |
-| `server.ErrDecisionFailed` | `ConnRefused` | `Admit` panicked, or admitted after its context ended (handshake timeout, `Close`); closed without a disconnect request |
+| `server.ErrDecisionFailed` | `ConnRefused` | `Admit` (or a method of the error it returned) panicked, or `Admit` admitted after its context ended (handshake timeout, `Close`); closed without a disconnect request. The panic value is rendered without calling its methods: a value of an application type as `panic value of type T` |
 | `server.ErrConnectionLimit` | `ConnRefused` | closed on accept, before COTP, when the connections in their handshake are at their bound (in all, or from its source: an IPv4 address or an IPv6 /64, lingering connections included), reported off the accept loop, those since the previous report together (`ConnectionEvent.Count`), and counted by `Server.HandshakeRefusals`; or refused with COTP disconnect reason 1 (congestion at TSAP) after `Admit` allowed it, when `MaxConnections` admitted clients were being served |
 | `server.ErrMalformedPDU` | `ConnClosed` | A PDU whose S7 header cannot be read |
 | `server.ErrCallbackExited` | `ConnRefused`, `ConnClosed` | A callback ended the connection's goroutine (`runtime.Goexit`); the connection was released |
@@ -367,7 +369,10 @@ For CLIs (e.g. s7commctl) that must map library outcomes to exit codes:
   in place is kept and the next `Connect` dials again.
 - With a custom `Dialer`, `Close` and the end of a session wait at most the
   bound of `WithTimeout` for the connection's `Close`; `Close` then returns
-  an error that matches `context.DeadlineExceeded`.
+  an error that matches `context.DeadlineExceeded`. That `Close` is counted
+  by `AbandonedCloses` until it returns; meanwhile `Connect` waits for it at
+  most the bound of `WithTimeout` and returns `ErrCloseInProgress`, and no
+  session is installed, so such `Close` calls do not accumulate.
 - A `Logger` runs on the goroutine of the call that logs, after that call
   has given the client's turn back: it may call any method of the client.
   A `Logger` that does not return normally is not recovered by the client:

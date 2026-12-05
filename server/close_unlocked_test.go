@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -34,10 +35,11 @@ func (l *heldCloseListener) Close() error {
 	return l.pipeListener.Close()
 }
 
-// C1. While the listener's Close is held inside Server.Close, the server's
-// other methods return: AbandonedCallbacks, a second Close, Read and Write.
+// C1, C11. While the listener's Close is held, the server's other methods
+// return: AbandonedCallbacks, a second Close, Read and Write; and Close
+// itself returns after Config.CloseTimeout, counting the held Close.
 func TestAHeldListenerCloseHoldsOnlyClose(t *testing.T) {
-	srv, err := New(Config{})
+	srv, err := New(Config{CloseTimeout: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +49,21 @@ func TestAHeldListenerCloseHoldsOnlyClose(t *testing.T) {
 	ln := &heldCloseListener{pipeListener: newPipeListener(), entered: make(chan struct{}), gate: make(chan struct{})}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(context.Background(), ln) }()
-	// Serve is running once a connection can be handed to it.
+	// Serve is running once a connection can be handed to it; wait until
+	// it has registered that connection and is back in Accept, so that the
+	// listener's first Close is the one Close starts.
 	ln.dial(t)
+	for deadline := time.Now().Add(2 * time.Second); ; runtime.Gosched() {
+		srv.mu.Lock()
+		n := len(srv.conns)
+		srv.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Serve did not register the connection")
+		}
+	}
 
 	closed := make(chan error, 1)
 	go func() { closed <- srv.Close() }()
@@ -70,10 +85,20 @@ func TestAHeldListenerCloseHoldsOnlyClose(t *testing.T) {
 		}
 	})
 	within("Write", func() { _ = srv.Write(AreaDB, 1, 0, []byte{1}) })
-	close(ln.gate)
-	if err := <-closed; err != nil {
-		t.Errorf("Close: %v", err)
+	within("Close", func() {
+		if err := <-closed; err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	// The connection Serve was handed ends once closed; the held Close
+	// stays counted.
+	for deadline := time.Now().Add(2 * time.Second); srv.AbandonedCallbacks() != 1 && time.Now().Before(deadline); {
+		runtime.Gosched()
 	}
+	if got := srv.AbandonedCallbacks(); got != 1 {
+		t.Errorf("AbandonedCallbacks after Close = %d, want 1: the held Close", got)
+	}
+	close(ln.gate)
 	if err := <-served; !errors.Is(err, ErrServerClosed) {
 		t.Errorf("Serve = %v, want ErrServerClosed", err)
 	}

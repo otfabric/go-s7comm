@@ -207,7 +207,7 @@ func TestAdmitFailures(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	srv, _ := New(Config{Admit: func(context.Context, Peer) error { return nil }})
-	if _, failed := srv.admit(ctx, Peer{}); !errors.Is(failed, ErrDecisionFailed) || !errors.Is(failed, context.Canceled) {
+	if _, _, failed := srv.admit(ctx, Peer{}); !errors.Is(failed, ErrDecisionFailed) || !errors.Is(failed, context.Canceled) {
 		t.Errorf("allow after the context ended: %v", failed)
 	}
 	srv.cfg.Admit = func(context.Context, Peer) error { panic("bug") }

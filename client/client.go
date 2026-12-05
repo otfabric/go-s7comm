@@ -57,6 +57,14 @@ var ErrInDialer = errors.New("connect called from the dialer of its own client")
 // Dialers at once.
 var ErrConnectInProgress = errors.New("another connect of the client is in progress")
 
+// ErrCloseInProgress is returned by a Connect while the Close of a
+// connection that the client's Dialer returned has not returned: the
+// client waited for it at most the bound of WithTimeout (5 s when WithTimeout
+// is 0) and gave up. Nothing was installed. The client never runs two such
+// Closes at once, so they do not accumulate (Client.AbandonedCloses).
+// Since v0.25.0.
+var ErrCloseInProgress = errors.New("the close of an earlier connection of the client has not returned")
+
 // Locking. reqLock is the call turn: it serialises the operations, which
 // hold it from beginCall to endCall, and the install of a new session by
 // Connect; callGen belongs to the holder. connectSlot serialises the
@@ -96,6 +104,20 @@ type Client struct {
 	closing       chan struct{}
 	cancelPause   context.CancelFunc
 	attempt       *connectAttempt
+	// closers counts the goroutines closing a connection the Dialer
+	// returned (closeConn), abandoned those of them closeConn stopped
+	// waiting for; closersIdle is closed when closers drops to 0, nil while
+	// it is 0. Guarded by mu. They belong to the client, across Connects.
+	closers     int
+	abandoned   int
+	closersIdle chan struct{}
+}
+
+// pendingClose is one Close of a connection the Dialer returned, run by
+// closeConn on a goroutine of its own. Guarded by the client's mu.
+type pendingClose struct {
+	returned  bool // the connection's Close returned (or failed)
+	abandoned bool // closeConn stopped waiting for it
 }
 
 // connectAttempt is the dial and setup of one Connect. It runs on a
@@ -230,7 +252,11 @@ func New(host string, opts ...Option) *Client {
 // ErrConnectInProgress. An abandoned attempt keeps its place until its
 // Dialer has returned, so the client never runs two Dialers at once. A
 // Connect called from the Dialer of the Connect in progress returns
-// ErrInDialer, or ErrConnectInProgress (see ErrInDialer).
+// ErrInDialer, or ErrConnectInProgress (see ErrInDialer). Likewise, while
+// the Close of an earlier connection the Dialer returned has not returned
+// (Close and a failed call wait for it at most the bound of WithTimeout),
+// Connect waits for it at most that bound and then returns
+// ErrCloseInProgress; the client never runs two such Closes at once.
 func (c *Client) Connect(ctx context.Context) error {
 	port := c.opts.port
 	timeout := c.opts.timeout
@@ -281,6 +307,9 @@ func (c *Client) connect(ctx context.Context, rack, slot int, auto bool) error {
 	c.mu.RLock()
 	gen, closing := c.closeGen, c.closing
 	c.mu.RUnlock()
+	if err := c.waitCloses(ctx, closing); err != nil {
+		return err
+	}
 	if err := c.takeConnectSlot(ctx, closing); err != nil {
 		return err
 	}
@@ -330,6 +359,30 @@ func (c *Client) takeConnectSlot(ctx context.Context, closing <-chan struct{}) e
 		return fmt.Errorf("%w (waited %v)", ErrConnectInProgress, bound)
 	}
 	return err
+}
+
+// waitCloses waits until no Close of a connection the Dialer returned runs,
+// at most connectBound, or until ctx ends or Close is called.
+func (c *Client) waitCloses(ctx context.Context, closing <-chan struct{}) error {
+	c.mu.RLock()
+	idle := c.closersIdle
+	c.mu.RUnlock()
+	if idle == nil {
+		return nil
+	}
+	bound := c.connectBound()
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-closing:
+		return ErrClosed
+	case <-timer.C:
+		return fmt.Errorf("%w (waited %v)", ErrCloseInProgress, bound)
+	}
 }
 
 // attemptError returns the outcome of attempt a, wrapped so that it matches
@@ -511,6 +564,12 @@ func (c *Client) install(ctx context.Context, a *connectAttempt, s session) erro
 	if a.abandoned {
 		return context.Canceled
 	}
+	if c.closers > 0 {
+		// The Close of an earlier connection the Dialer returned has not
+		// returned (the turn ends the wait of closeConn, so it is abandoned):
+		// no session is installed that could start a second one.
+		return ErrCloseInProgress
+	}
 	a.installed = true
 	a.old = c.conn
 	c.conn = s.conn
@@ -535,10 +594,12 @@ func closeContained(conn *cotp.Conn) (err error) {
 
 // closeConn closes conn, the connection of a session the caller has
 // detached, with no lock held. The connection of a Dialer may block in its
-// Close: it is closed on a goroutine of its own, and closeConn waits for it
-// at most connectBound. Past that it returns an error that matches
-// context.DeadlineExceeded, and that goroutine ends when the connection's
-// Close returns.
+// Close: it is closed on a goroutine of its own, counted in closers, and
+// closeConn waits for it at most connectBound. Past that it returns an
+// error that matches context.DeadlineExceeded and counts the Close as
+// abandoned; that goroutine ends when the connection's Close returns. While
+// it runs, no session is installed (waitCloses, install), so the client
+// runs at most one.
 func (c *Client) closeConn(conn *cotp.Conn) error {
 	if conn == nil {
 		return nil
@@ -546,10 +607,14 @@ func (c *Client) closeConn(conn *cotp.Conn) error {
 	if c.opts.dialer == nil {
 		return closeCOTP(conn)
 	}
+	p := c.startClose()
 	done := make(chan error, 1)
 	go func() {
 		err := errors.New("close of the connection ended its goroutine")
-		defer func() { done <- err }()
+		defer func() {
+			c.endClose(p)
+			done <- err
+		}()
 		err = closeContained(conn)
 	}()
 	bound := c.connectBound()
@@ -559,8 +624,53 @@ func (c *Client) closeConn(conn *cotp.Conn) error {
 	case err := <-done:
 		return err
 	case <-timer.C:
+		c.abandonClose(p)
 		return fmt.Errorf("close of the connection did not return within %v: %w", bound, context.DeadlineExceeded)
 	}
+}
+
+func (c *Client) startClose() *pendingClose {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closers == 0 {
+		c.closersIdle = make(chan struct{})
+	}
+	c.closers++
+	return &pendingClose{}
+}
+
+func (c *Client) endClose(p *pendingClose) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p.returned = true
+	if p.abandoned {
+		c.abandoned--
+	}
+	if c.closers--; c.closers == 0 {
+		close(c.closersIdle)
+		c.closersIdle = nil
+	}
+}
+
+func (c *Client) abandonClose(p *pendingClose) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !p.returned {
+		p.abandoned = true
+		c.abandoned++
+	}
+}
+
+// AbandonedCloses returns the number of Closes of a connection the Dialer
+// returned that the client stopped waiting for, after the bound of
+// WithTimeout, and that have not returned yet: 0 or 1. Each is counted
+// until it returns, across Close and Connect. While one runs, Connect waits
+// for it at most the bound of WithTimeout and then returns
+// ErrCloseInProgress, so they do not accumulate. Since v0.25.0.
+func (c *Client) AbandonedCloses() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.abandoned
 }
 
 // detachConnLocked clears the session and returns its connection, which the
@@ -753,7 +863,10 @@ func splitS7Payload(header *wire.S7Header, rest []byte) (param, data []byte, ok 
 // returns an error that matches ErrClosed (a read: status transport-error).
 // A call waiting for the peer returns at once, and so does one in a pause of
 // WithRateLimit, which sends nothing more, and one waiting for its turn,
-// also behind a Dialer that does not return. Close may be called from a
+// also behind a Dialer that does not return. With a custom Dialer, Close
+// waits at most the bound of WithTimeout for the connection's Close and then
+// returns an error that matches context.DeadlineExceeded; that Close is
+// counted by AbandonedCloses until it returns. Close may be called from a
 // Logger or a Dialer of this client. Calls made after Close return ErrNotConnected
 // until Connect succeeds again.
 func (c *Client) Close() error {

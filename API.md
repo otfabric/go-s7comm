@@ -55,6 +55,7 @@ import "github.com/otfabric/go-s7comm/client"
 func New(host string, opts ...Option) *Client
 func (c *Client) Connect(ctx context.Context) error
 func (c *Client) Close() error
+func (c *Client) AbandonedCloses() int // Closes of a Dialer's connection past the bound of WithTimeout, not yet returned: 0 or 1
 func (c *Client) ConnectionInfo() model.ConnectionInfo
 func (c *Client) PDUSize() int
 ```
@@ -66,7 +67,7 @@ Behavior notes:
 - An answer must be of a message type that answers the request: an acknowledgement (Ack-Data, or Ack) for a job, user data for a user data request. Anything else with the request's PDU reference is refused (`ErrProtocolFailure`).
 - A second Connect() on an already-connected client only replaces the session after the new handshake succeeds; a failed reconnect leaves the existing session intact.
 - Connect dials, completes the COTP handshake and runs S7 setup (for every candidate of auto rack/slot) without the client's call turn. Operations issued meanwhile run at once on the previously established session and reach the peer of the old connection; with no session in place they return `ErrNotConnected` at once. Connect takes the turn only to install the new session, after the operation in flight has ended, so the old connection is never closed under an operation; that wait is bounded by `WithTimeout`. The new connection need not reach the same device as the old one (DNS, a `Dialer`, auto rack/slot); `ConnectionInfo()` describes the session in place.
-- Connects of one client run one at a time. A Connect that waits for another returns `ErrConnectInProgress` after the bound of `WithTimeout` (5 s when it is 0), or earlier its context's error or `ErrClosed`. Connect returns when its context ends or Close is called, also while a `Dialer` has not returned; that attempt then installs nothing, closes the connection it opened and keeps the client's connect slot until its `Dialer` returns, so the client never runs two Dialers at once.
+- Connects of one client run one at a time. A Connect that waits for another returns `ErrConnectInProgress` after the bound of `WithTimeout` (5 s when it is 0), or earlier its context's error or `ErrClosed`. With a custom `Dialer`, a Connect also waits for the `Close` of an earlier connection that has not returned (`AbandonedCloses`) at most that bound, and then returns `ErrCloseInProgress`; no session is installed while such a `Close` runs, so the client runs at most one. Connect returns when its context ends or Close is called, also while a `Dialer` has not returned; that attempt then installs nothing, closes the connection it opened and keeps the client's connect slot until its `Dialer` returns, so the client never runs two Dialers at once.
 - **Context:** cancel (with or without deadline) is honored on dial (Connect returns; a custom `Dialer` stops only if it honors `ctx`), TSDU I/O via go-cotp, and while a call waits for its turn behind another call on the client (it then returns the context's error and sends nothing). A call whose context ends after its request was sent, or whose transport fails, ends the session: the connection is closed, `ConnectionInfo()` reports zero values and later calls return `ErrNotConnected` until `Connect` succeeds again. A context that has already ended sends nothing and leaves the session as it is. `WithTimeout` bounds Connect, not later PDUs; `WithRequestTimeout` bounds each request after Connect. See [ERRORS.md](ERRORS.md#context-reconnect-and-concurrency).
 - On setup failure of a new dial, that connection is closed; a prior healthy session is left intact until a successful swap.
 - Close maps a successful local go-cotp close (`cotp.ErrClosed`) to a nil error. It is safe to call more than once and from multiple goroutines, and returns nil on a client that is not connected. It ends the call in flight on the client and does not wait for it: every call in flight when Close is called (a read, a write, an upload, `Connect`, also one waiting for its turn) returns an error that matches `ErrClosed` (reads: status `transport-error`). A call waiting for the peer returns at once and also matches `cotp.ErrClosed`; one in a pause of `WithRateLimit` returns at once too, and sends nothing more; so does one waiting for its turn, and a `Connect`, also while its `Dialer` does not return. A `Connect` that Close ended leaves no session. With a custom `Dialer`, Close waits at most the bound of `WithTimeout` (5 s when it is 0) for the connection's `Close`, and then returns an error that matches `context.DeadlineExceeded`. Calls made after Close return `ErrNotConnected` until `Connect` succeeds again.
@@ -805,8 +806,9 @@ func (s *Server) Write(area Area, db, start int, data []byte) error           //
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error            // ErrServerClosed after Close, ctx.Err() when ctx ends
 func (s *Server) HandshakeRefusals() uint64                                   // connections closed on accept at the bound of the handshakes, since New
 func (s *Server) ListenAndServe(ctx context.Context, address string) error
-func (s *Server) Close() error                                                // closes listeners and connections, waits until no connection goroutine runs library code; abandons those in application code; safe from callbacks and multiple goroutines
-func (s *Server) AbandonedCallbacks() int                                    // after Close: goroutines still in application code (hooks, observers, Logger, the refusal reporter)
+func (s *Server) Close() error                                                // closes listeners and connections concurrently, waits at most CloseTimeout until no connection goroutine runs library code and those Closes returned; abandons those in application code; safe from callbacks and multiple goroutines
+func (s *Server) AbandonedCallbacks() int                                    // after Close: goroutines still in application code (hooks, observers, Logger, the error Admit returned, the reporter), Closes not returned, goroutines reading a connection whose Close has not returned
+func (s *Server) DroppedLogRecords() uint64                                  // lines about listeners the Logger did not get (queue of 16 full, or Close first), since New
 
 type Config struct {
     MaxPDUSize       int           // 240..4096, default 480: the largest PDU Setup Communication grants
@@ -814,7 +816,8 @@ type Config struct {
     MaxHandshakesPerSource int     // connections in their handshake per source, lingering ones included; 0 = an eighth of the places, at least 1 (4 by default); above the places = the places
     HandshakeTimeout time.Duration // COTP connect, Admit included, default 5s; at the deadline the connection is closed and its place given back, even while Admit runs
     IdleTimeout      time.Duration // close a connection with no request, or that takes no answer, for this long; 0 = none
-    Logger           *slog.Logger  // nil = silent
+    CloseTimeout     time.Duration // bound of Close, default 5s: listeners and connections closed concurrently; what still runs then is counted in AbandonedCallbacks
+    Logger           *slog.Logger  // nil = silent; the line about a listener by the server's reporter goroutine (queue of 16, then dropped and counted: DroppedLogRecords)
     Admit            func(ctx context.Context, p Peer) error                   // nil = any TSAP; asked once per connection after the COTP CR, before the CC; non-nil refuses with a COTP DR (reason 3 for ErrAddressUnknown, else 0); ctx: HandshakeTimeout, ended by Close; panic or allow after ctx = refused, no DR
     CheckRead        func(it Item) byte                                        // nil = none; asked per read item / DBREAD range on a registered area, no lock held; may call Read/Write/Close; the allowed items' bytes are read after all are asked, as one step; not RetCodeSuccess = that code instead of the data; panic or allow after Close = 0x01
     CheckReadContext func(ctx context.Context, it Item) byte                  // CheckRead with a context that Close ends; set one of the two
@@ -860,7 +863,7 @@ type Item struct {
 }
 type AreaOptions struct{ ReadOnly bool }
 type Area byte // AreaInputs, AreaOutputs, AreaMerkers, AreaDB, AreaTimers, AreaCounters (2 bytes per element; element n at byte 2n)
-// Constants: MinPDUSize, MaxPDUSize, DefaultPDUSize, DefaultMaxConns, DefaultHandshake, MaxAreaSize
+// Constants: MinPDUSize, MaxPDUSize, DefaultPDUSize, DefaultMaxConns, DefaultHandshake, DefaultCloseTimeout, MaxAreaSize
 // Errors: ErrServerClosed, ErrUnknownArea, ErrAreaExists, ErrOutOfRange; facts and Admit: ErrAddressUnknown, ErrNotAdmitted, ErrConnectionLimit, ErrMalformedPDU, ErrCallbackExited, ErrDecisionFailed (see ERRORS.md)
 ```
 

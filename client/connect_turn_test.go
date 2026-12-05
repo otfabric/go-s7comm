@@ -65,6 +65,8 @@ type appDialer struct {
 	gate   chan struct{}
 	held   chan int32
 	inDial func(ctx context.Context, n int32)
+	// closeGate, when set, holds the Close of every connection returned.
+	closeGate chan struct{}
 
 	dials, returned atomic.Int32
 	releaseOnce     sync.Once
@@ -117,7 +119,7 @@ func (d *appDialer) appDial(ctx context.Context, network, addr string) (net.Conn
 	if err != nil {
 		return nil, err
 	}
-	conn := &appConn{Conn: raw}
+	conn := &appConn{Conn: raw, closeGate: d.closeGate}
 	d.mu.Lock()
 	d.conns[n] = conn
 	d.peers = append(d.peers, peers)
