@@ -841,6 +841,12 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 			closeContained(raw)
 		}
 	})
+	// endWatch stops the watch, or waits for the watch that has started.
+	endWatch := func() {
+		if !stopWatch() {
+			<-watched
+		}
+	}
 	// The connection's address, read within the handshake's deadline: a
 	// listener may read it from the peer.
 	remote, text, src, ok := s.remoteOf(raw)
@@ -852,18 +858,14 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 		// is refused.
 		log.Warn("s7 connection refused: its address could not be read")
 		s.observeConn(c, ConnectionEvent{State: ConnRefused, Peer: c.peer, Err: errAddressFailed})
-		if !stopWatch() {
-			<-watched
-		}
+		endWatch()
 		return
 	}
 	if !s.takeShare(c) {
 		// Its source has its share of the handshakes: closed, and counted
 		// for the refusals' reporter.
 		s.refused.count(cloneAddr(remote), s.reportRefusals)
-		if !stopWatch() {
-			<-watched
-		}
+		endWatch()
 		return
 	}
 	// go-cotp closes the connection it is given when the handshake fails,
@@ -874,9 +876,7 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 		OnConnect:     s.admitter(c),
 	})
 	ended := s.endHandshake(c)
-	if !stopWatch() {
-		<-watched
-	}
+	endWatch()
 	if !ended {
 		// The result came after the handshake ended: it is discarded.
 		if err == nil {
