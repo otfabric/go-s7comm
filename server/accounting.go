@@ -67,7 +67,8 @@ func (s *Server) waitLibrary() {
 // AbandonedCallbacks returns, once Close has been called, the goroutines
 // still running that Close did not wait for: connection goroutines that
 // were running application code (Config.Admit, a hook, an observer or the
-// Logger) when Close returned, and the goroutine that reports connections
+// Logger) when Close returned, those closing a connection refused at the
+// bound of the handshakes, and the goroutine that reports connections
 // closed on accept, while it is in the Logger or OnConnection. Each ends
 // soon after that code returns. Zero before Close, and once every such
 // goroutine has ended. A test, or a host that must know when no code of
@@ -140,12 +141,12 @@ var errHandlerPanicked = errors.New("s7 server: log handler panicked")
 // connLogger is the logger of a connection goroutine, with the
 // connection's remote address and number. The application's Logger runs
 // as application code (appHandler); the default one is library code.
-func (s *Server) connLogger(raw net.Conn, c *connection) *slog.Logger {
+func (s *Server) connLogger(remote string, c *connection) *slog.Logger {
 	base := s.cfg.Logger
 	if s.appLog {
 		base = slog.New(appHandler{h: base.Handler(), s: s})
 	}
-	return base.With("remote", raw.RemoteAddr().String(), "conn", c.peer.Conn)
+	return base.With("remote", remote, "conn", c.peer.Conn)
 }
 
 // cloneAddr returns a copy of a that the server owns: the callbacks of a

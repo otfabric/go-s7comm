@@ -164,9 +164,10 @@ type Config struct {
 	// apart: as many as MaxConnections at once (at least 4), at most
 	// MaxHandshakesPerSource of them from one source: an IPv4 address, or
 	// an IPv6 /64, which holds every address one host can take. A
-	// connection past either bound is closed on accept and reported with
-	// ErrConnectionLimit. HandshakeTimeout bounds how long one holds its
-	// place.
+	// connection past the bound in all is closed on accept, one past its
+	// source's share once its goroutine has read its address; both are
+	// reported with ErrConnectionLimit. HandshakeTimeout bounds how long
+	// one holds its place.
 	MaxConnections int
 	// MaxHandshakesPerSource is the number of connections in their COTP
 	// handshake one source (an IPv4 address or an IPv6 /64) may have at
@@ -177,8 +178,10 @@ type Config struct {
 	// that opens many connections at once, at the cost of fewer sources
 	// filling the places. Since v0.21.0.
 	MaxHandshakesPerSource int
-	// HandshakeTimeout bounds the COTP connect of a new client, Admit
-	// included: at the deadline a connection still in its handshake is
+	// HandshakeTimeout bounds the COTP connect of a new client, the
+	// reading of its address (RemoteAddr, which a listener may read from
+	// the peer) and Admit included: at the deadline a connection still in
+	// its handshake is
 	// closed and its place given back, even while Admit is still running
 	// on it; what Admit returns then refuses. Its goroutine lingers until
 	// Admit returns and keeps its source's share. As many goroutines may
@@ -489,6 +492,15 @@ type Server struct {
 	// handshake ended at its deadline while their goroutine still runs;
 	// lingering counts those, at most pendingCap.
 
+	// refusing counts the refused connections being closed (refuseApart),
+	// at most pendingCap, under mu. placeCond, on mu, signals a place or a
+	// refusal given back, and Close, to an addConn that waits for one.
+
+	// unresolved counts the connections in their handshake whose address
+	// their goroutine has not read yet (takeShare), under mu: the share of
+	// their source is not known, so addConn waits for them before it
+	// refuses a connection at the bound.
+
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 
 	// refused counts and reports the connections closed on accept.
@@ -512,7 +524,7 @@ New returns a Server with no areas registered.
 func (s *Server) AbandonedCallbacks() int
 ```
 
-AbandonedCallbacks returns, once Close has been called, the goroutines still running that Close did not wait for: connection goroutines that were running application code (Config.Admit, a hook, an observer or the Logger) when Close returned, and the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. Each ends soon after that code returns. Zero before Close, and once every such goroutine has ended. A test, or a host that must know when no code of the server runs any more, polls it after Close. Since v0.23.0.
+AbandonedCallbacks returns, once Close has been called, the goroutines still running that Close did not wait for: connection goroutines that were running application code (Config.Admit, a hook, an observer or the Logger) when Close returned, those closing a connection refused at the bound of the handshakes, and the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. Each ends soon after that code returns. Zero before Close, and once every such goroutine has ended. A test, or a host that must know when no code of the server runs any more, polls it after Close. Since v0.23.0.
 
 #### func (Server) Close
 

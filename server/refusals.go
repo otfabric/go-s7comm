@@ -9,9 +9,11 @@ import (
 
 // refusals counts the connections Serve closes on accept at the bound of
 // the connections in their handshake, and reports them off the accept loop.
-// The accept loop only counts a refusal and wakes the reporter, a goroutine
-// the server starts at the first refusal and Close stops: Serve never runs
-// application code (Config.Logger, Config.OnConnection) for a refusal.
+// The goroutine that closed the refused connection only counts the
+// refusal and wakes the reporter, a goroutine the server starts at the
+// first refusal and Close stops: Serve never runs application code
+// (Config.Logger, Config.OnConnection, the connection's methods) for a
+// refusal.
 //
 // The reporter delivers what was counted since its previous report as one
 // ConnectionEvent (Count, and the Peer of the last refusal) and one Warn

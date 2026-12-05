@@ -1,5 +1,40 @@
 # go-s7comm Releases
 
+## v0.24.1
+
+**Date:** 2026-12-05
+**Previous release:** v0.24.0
+
+Patch release: `Serve` calls no method of a connection its listener accepted. No exported identifier is added, removed or changed (gorelease against v0.24.0: compatible).
+
+### Fixed
+
+- **A connection whose address the listener reads from the peer holds only itself.** `Serve` called the accepted connection's `RemoteAddr` before it accepted the next connection, and its `Close` when it refused the connection at the bound of the handshakes. A listener may read the address from the peer in `RemoteAddr` (a PROXY-protocol header), and a connection may flush to the peer on `Close`: a client that sent or read nothing then held `Serve`, and no other client was accepted until that call returned. Now the connection's goroutine reads its address, within `HandshakeTimeout`, and a refused connection is closed on a goroutine of its own.
+- **A `RemoteAddr` or `Close` of a connection that panics or calls `runtime.Goexit` ends only that connection, and `Serve` goes on accepting.** A `RemoteAddr` (or the `String` of its address) that panics refuses the connection (`ConnRefused`, an error naming the address) and one that calls `runtime.Goexit` refuses it with `ErrCallbackExited`. A `Close` that panics or calls `runtime.Goexit` is contained wherever the server calls it on its own goroutines: the connection's goroutine (also when go-cotp closes the connection), the handshake deadline, and the goroutine that closes a refused connection, whose refusal is still counted. Before, a panic in either ended the process, and a `runtime.Goexit` at the bound of the handshakes ended `Serve`'s goroutine.
+
+### Changed
+
+- **The share of a source is taken once the connection's address is read.** A connection past the share of its source (`MaxHandshakesPerSource`) is closed by its own goroutine after it read its address, and counted and reported as before (`ErrConnectionLimit`, `HandshakeRefusals`). A connection past the bound of all handshakes is still refused without reading its address; its refusal is counted once its `Close` returned.
+- **At most as many refused connections are closed at once as there are places for handshakes.** While those and the places are all taken, or a place is held by a connection whose address has not been read yet (it may be past its source's share), `Serve` waits until one is given back or the address read, or `Close`, instead of refusing; the places are given back, and the addresses read, within the handshake deadline.
+- **`HandshakeTimeout` bounds the reading of the address.** At the deadline a connection whose `RemoteAddr` has not returned is closed and its place given back.
+- `AbandonedCallbacks` also counts the goroutines that close a refused connection, while that `Close` runs.
+
+Who notices: a host whose listener's `RemoteAddr` or `Close` blocks, which now holds only that connection; a test that reads `HandshakeRefusals` at once after a refusal at the bound of all handshakes waits for that connection's `Close`. s7commctl does not use package `server`; the go-s7comm adapter of snap7-interop uses `ListenAndServe` (TCP connections).
+
+### Documentation
+
+- The comments of `Config.MaxConnections`, `Config.HandshakeTimeout` and `AbandonedCallbacks` (docs/api regenerated); ARCHITECTURE.md (the accept loop and the connections' methods).
+
+### Tests
+
+- `server/accept_transport_test.go` (`testing/synctest`, in-memory connections), each failing on v0.24.0:
+  - C1: `TestAConnectionWaitingForItsAddressHoldsOnlyItself`: a listener whose `RemoteAddr` reads a header from a peer that sends nothing; another client is served at once, and the silent one is closed at the handshake deadline. `TestConnectionsWaitingForTheirAddressDoNotAddUp`: behind six such clients, a client is served at once (v0.24.0: after 60 s).
+  - C1, C11: `TestARefusedConnectionIsClosedApart`: a refused connection whose `Close` blocks on its peer; a client is served once the places are free, `AbandonedCallbacks` counts that `Close` after `Close` and the refusal is counted once it returned.
+  - C5: `TestServeWaitsForAPlaceOrARefusal`, `TestCloseWhileServeWaitsForAPlace`.
+  - C10: `TestAFailingRemoteAddr`, `TestAFailingCloseOfARefusedConnection`, `TestAFailingCloseOfAConnection` (panic and `runtime.Goexit` each): the connection ends and is reported or counted, and the next client is served. The `runtime.Goexit` case of `TestAFailingCloseOfAConnection` passes on v0.24.0.
+
+---
+
 ## v0.24.0
 
 **Date:** 2026-12-04
