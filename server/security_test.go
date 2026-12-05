@@ -29,6 +29,13 @@ type facts struct {
 
 func newFacts() *facts { return &facts{changed: make(chan struct{}, 1)} }
 
+// count returns how many connection and request facts were reported.
+func (f *facts) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.conns) + len(f.reqs)
+}
+
 func (f *facts) conn(ev server.ConnectionEvent) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -302,10 +309,11 @@ func TestHooksThatEndTheirGoroutineReleaseTheConnection(t *testing.T) {
 
 func TestOnWriteAllowingAfterCloseIsNotApplied(t *testing.T) {
 	f := newFacts()
-	entered := make(chan struct{})
+	entered, closed := make(chan struct{}), make(chan struct{})
 	srv := newServer(t, f.observe(server.Config{OnWrite: func(ctx context.Context, _ server.Item, _ []byte) byte {
 		close(entered)
 		<-ctx.Done()
+		<-closed // returns once Close has returned
 		return wire.RetCodeSuccess
 	}}))
 	port := start(t, srv)
@@ -320,21 +328,22 @@ func TestOnWriteAllowingAfterCloseIsNotApplied(t *testing.T) {
 	}()
 	<-entered
 	_ = srv.Close()
+	reported := f.count()
+	close(closed)
 	if err := <-errc; err == nil {
 		t.Error("the write job succeeded after Close")
 	}
 	if b, _ := srv.Read(server.AreaDB, 1, 0, 2); !bytes.Equal(b, []byte{1, 2}) {
 		t.Errorf("a write allowed after Close was applied: DB1 = %v", b)
 	}
-	outs := f.outcomes()
-	late := 0
-	for _, o := range outs {
-		if o == server.OutcomeItemLate {
-			late++
-		}
+	// Nothing is reported after Close: the late allow, and the next item,
+	// which is not asked, are counted instead.
+	waitAbandoned(t, srv)
+	if n := f.count(); n != reported {
+		t.Errorf("%d facts reported after Close (outcomes %v), want none", n-reported, f.outcomes())
 	}
-	if late != 2 { // the late allow, and the next item, which is not asked
-		t.Errorf("outcomes %v, want two item-late", outs)
+	if n := srv.ObservationsAfterClose(); n < 2 {
+		t.Errorf("ObservationsAfterClose = %d, want at least the two item facts", n)
 	}
 }
 
@@ -359,11 +368,18 @@ func TestCheckReadAllowingAfterCloseIsRefused(t *testing.T) {
 		t.Errorf("Serve = %v", err)
 	}
 	<-closed // Close does not wait for the CheckRead it abandoned
+	reported := f.count()
 	close(release)
 	waitAbandoned(t, srv)
-	outs := f.outcomes()
-	if len(outs) != 2 || outs[1] != server.OutcomeItemLate {
-		t.Errorf("outcomes %v, want setup and item-late", outs)
+	if outs := f.outcomes(); len(outs) != 1 || outs[0] != server.OutcomeSetup {
+		t.Errorf("outcomes %v, want setup only: the late allow is not reported after Close", outs)
+	}
+	if n := f.count(); n != reported {
+		t.Errorf("%d facts reported after Close, want none", n-reported)
+	}
+	// The item-late fact and the connection's closed event, counted.
+	if n := srv.ObservationsAfterClose(); n != 2 {
+		t.Errorf("ObservationsAfterClose = %d, want 2", n)
 	}
 }
 

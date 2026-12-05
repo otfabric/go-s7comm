@@ -14,9 +14,9 @@ Package `client`:
 
 Package `server`:
 - the places of the connections in their handshake, and the closing of refused connections, have bounds the server owns, whatever the application's connection does in `RemoteAddr` or `Close`;
-- `Close` called from the `Close` of a listener or connection waits for that `Close` too, at most `CloseTimeout`, and returns with it counted; once `Close` has returned, no connection event or `Logger` line follows.
+- `Close` called from the `Close` of a listener or connection waits for that `Close` too, at most `CloseTimeout`, and returns with it counted; once `Close` has returned, nothing is reported (`OnRequest`, `OnConnection`, the `Logger`); what is not delivered is counted (`ObservationsAfterClose`).
 
-One error and two methods are added to the exported API (gorelease: compatible). Behaviour changes are listed under "Breaking"; no option restores the previous behaviour.
+One error and three methods are added to the exported API (gorelease: compatible). Behaviour changes are listed under "Breaking"; no option restores the previous behaviour.
 
 ### Breaking
 
@@ -44,13 +44,14 @@ One error and two methods are added to the exported API (gorelease: compatible).
   - Who notices: a host whose `Admit` ignores its context: more of its goroutines may linger.
   - Migration: return from `Admit` when its context ends.
 
-- **`server`: once `Close` has returned, `OnConnection` and the application's `Logger` are not called.** Before, a connection goroutine that `Close` had abandoned in application code (for example in the `Close` of its connection) could still report its end, and log, after `Close` returned. The `OnRequest` fact of an abandoned call (`OutcomeItemLate`) is still reported.
-  - Who notices: a host that counts the end of every connection through `OnConnection` after `Close`.
-  - Migration: read `AbandonedCallbacks` for what was still running at `Close`.
+- **`server`: once `Close` has returned, nothing is reported.** `OnRequest`, `OnConnection` and the application's `Logger` are not called after a call of `Close` has returned; what they would have been told is counted by `ObservationsAfterClose`. Before, a connection goroutine that `Close` had abandoned in application code (a `CheckRead` or `OnWrite` that had not returned, or the `Close` of its connection) could still report its items (`OutcomeItemLate`, `OutcomeItemDenied`, `OutcomeItemRefused`), its end, and log, after `Close` returned. What reaches the client is unchanged: such items are refused (`0x01`) and nothing is applied.
+  - Who notices: a host that expects an `OutcomeItemLate` fact, or a closed event, for a call `Close` abandoned.
+  - Migration: read `ObservationsAfterClose` for what was not reported, and `AbandonedCallbacks` for what was still running at `Close`.
 
 ### Added
 
 - `client.ErrOutcomeUnknown`: matched by the error of a write given up after its request was sent; the PLC may have applied it.
+- `server.Server.ObservationsAfterClose`: the `OnRequest` facts, `OnConnection` events and `Logger` records not delivered because `Close` had returned.
 - `server.Server.AcceptPauses`: the times `Serve` stopped accepting because the queue of refused connections was full.
 - `client.Client.AbandonedConns`: the connections a `Dialer` returned that the client abandoned while one of their methods was still running.
 
@@ -89,6 +90,7 @@ Each fails on v0.25.0 unless marked as a guard (it passes on both and checks tha
 - `server/accept_bounds_test.go` (synctest): `TestAnExpiredConnectionLeavesTheNextOneAnswered`, `TestRefusalsAtTheShareAreClosedWithinTheBudget`, `TestHandshakesThatFailLeaveTheNextConnectionAnswered`.
 - `server/accept_budget_test.go` (synctest): `TestAFloodWhoseCloseBlocksIsHeldWithinTheBound` (ten times the places from one source, each connection's `Close` ignoring deadlines and blocking: the server holds at most three times the places, `AcceptPauses` counts the pause, and everything is closed once the `Close` calls return), `TestAnOverdueHandshakeGivesBackItsPlace`, `TestRefusalsAtTheShareWhoseCloseIgnoresDeadlines` (the peer reads, the deadline, `Close`); guards: `TestAHandshakeThatReturnsBeforeItIsOverdue`, `TestAFailingCloseOfARefusalAtTheShare`.
 - `server/accept_transport_test.go`: `TestServeRefusesAtOnceWhileRefusalsAreClosed` and `TestCloseClosesTheQueuedRefusals` replace `TestServeWaitsForAPlaceOrARefusal` and `TestCloseWhileServeWaitsForAPlace`.
+- `server/security_test.go`, `server/security_internal_test.go`: `TestCheckReadAllowingAfterCloseIsRefused`, `TestOnWriteAllowingAfterCloseIsNotApplied` and `TestHooksAreNotAskedAfterClose` now check that no fact arrives after `Close` and that `ObservationsAfterClose` counts them.
 - `server/close_reentry_test.go` (synctest): `TestC4CloseFromATransportCloseIsBoundedAndCounted` (from the listener's `Close`, and from a connection's `Close` at `Close` and at its deadline: within `CloseTimeout`, the self-call counted, nothing reported after `Close`; the deadline case fails on v0.25.0, the other two are guards).
 - `server/close_bounds_test.go`: `TestC10ALoggerThatEndsTheNotices` also checks the line dropped after the goroutine ended.
 - `client/dialer_conn_bounds_test.go` (synctest): `TestC1DialerConnectionMethodsDoNotHoldTheTurn` (a held `Read`, held error methods), `TestC11ReplacedConnectionCloseIsCounted`.

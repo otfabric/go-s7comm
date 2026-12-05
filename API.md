@@ -809,6 +809,7 @@ func (s *Server) Write(area Area, db, start int, data []byte) error           //
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error            // ErrServerClosed after Close, ctx.Err() when ctx ends
 func (s *Server) HandshakeRefusals() uint64                                   // connections closed on accept at the bound of the handshakes, since New
 func (s *Server) AcceptPauses() uint64                                        // times Serve stopped accepting with the queue of refusals full (since v0.26.0)
+func (s *Server) ObservationsAfterClose() uint64                              // facts, events and Logger records not delivered because Close had returned (since v0.26.0)
 func (s *Server) ListenAndServe(ctx context.Context, address string) error
 func (s *Server) Close() error                                                // closes listeners and connections concurrently, waits at most CloseTimeout until no connection goroutine runs library code and those Closes returned; abandons those in application code; safe from callbacks and multiple goroutines
 func (s *Server) AbandonedCallbacks() int                                    // after Close: goroutines still in application code (hooks, observers, Logger, the error Admit returned, the reporter), Closes not returned, goroutines reading a connection whose Close has not returned

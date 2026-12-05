@@ -273,13 +273,14 @@ type Server struct {
 	// closers.
 	acctMu sync.Mutex
 	// closeReturned is set when a call of Close returns: from then on no
-	// ConnectionEvent is reported and the application's Logger is not
-	// called (the facts of an abandoned call, OnRequest, still are).
-	closeReturned atomic.Bool
-	acctCond      sync.Cond
-	live          int
-	busy          int
-	closers       int
+	// observer and not the application's Logger is called; what they
+	// would have been told is counted in afterCloseCount (afterClose).
+	closeReturned   atomic.Bool
+	afterCloseCount atomic.Uint64
+	acctCond        sync.Cond
+	live            int
+	busy            int
+	closers         int
 	// appLog is set when Config.Logger is the application's: its handler
 	// is then run as application code (appHandler).
 	appLog bool
@@ -480,10 +481,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // What an abandoned call returns changes nothing: an Admit refuses, a
 // CheckRead or OnWrite allow refuses the item and nothing is read or
 // applied, and no further hook is asked; the goroutine then closes its
-// connection and ends without serving another request. Its OnRequest may
-// still be called after Close returned, about that connection; once Close
-// has returned, OnConnection and the application's Logger are not called
-// (since v0.26.0).
+// connection and ends without serving another request. Nothing is
+// reported after Close has returned: OnRequest, OnConnection and the
+// application's Logger are not called, and what they would have been told
+// is counted (ObservationsAfterClose). Before v0.26.0 the observers and the
+// Logger could still be called about such a connection.
 //
 // Close ends the context of Admit, CheckReadContext and OnWrite. It may be
 // called from any callback, and from a goroutine a callback waits for: it
@@ -565,6 +567,27 @@ func (s *Server) waitQueue() {
 // listener. Since v0.26.0.
 func (s *Server) AcceptPauses() uint64 {
 	return s.acceptPauses.Load()
+}
+
+// afterClose reports whether a call of Close has returned, and then counts
+// the observation or Logger record its caller does not deliver
+// (ObservationsAfterClose).
+func (s *Server) afterClose() bool {
+	if !s.closeReturned.Load() {
+		return false
+	}
+	s.afterCloseCount.Add(1)
+	return true
+}
+
+// ObservationsAfterClose returns the number of OnRequest facts,
+// OnConnection events and records of the application's Logger that were
+// not delivered because a call of Close had returned: nothing is reported
+// after Close. A connection goroutine that Close abandoned in application
+// code may still decide items when that code returns (it refuses them, and
+// applies nothing); those facts are counted here. Since v0.26.0.
+func (s *Server) ObservationsAfterClose() uint64 {
+	return s.afterCloseCount.Load()
 }
 
 // HandshakeRefusals returns the number of connections Serve has closed on

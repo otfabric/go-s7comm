@@ -422,7 +422,8 @@ const (
 	OutcomeItemFailed
 	// OutcomeItemLate: CheckRead or OnWrite allowed after Close, or was not
 	// asked because Close had ended the hooks' context; the item is refused
-	// with Code wire.RetCodeHWFault.
+	// with Code wire.RetCodeHWFault. Reported only until Close returns:
+	// after that it is counted (Server.ObservationsAfterClose).
 	OutcomeItemLate
 )
 ```
@@ -512,8 +513,8 @@ type Server struct {
 	// closers.
 
 	// closeReturned is set when a call of Close returns: from then on no
-	// ConnectionEvent is reported and the application's Logger is not
-	// called (the facts of an abandoned call, OnRequest, still are).
+	// observer and not the application's Logger is called; what they
+	// would have been told is counted in afterCloseCount (afterClose).
 
 	// appLog is set when Config.Logger is the application's: its handler
 	// is then run as application code (appHandler).
@@ -588,7 +589,7 @@ AcceptPauses returns the number of times Serve stopped accepting because as many
 func (s *Server) Close() error
 ```
 
-Close stops all listeners and closes every connection, concurrently, then waits until no connection goroutine runs library code and every such Close has returned, at most Config.CloseTimeout. A connection goroutine that is running application code (Config.Admit, a method of the error Admit returned, a hook, an observer, the Logger or the Close of its connection) is not waited for. Those, the Closes that have not returned within the bound, and the connection goroutines still reading a connection whose Close has not returned, are abandoned, and counted by AbandonedCallbacks until they end, as is the goroutine that writes the lines about listeners while in the Logger. So is the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. What an abandoned call returns changes nothing: an Admit refuses, a CheckRead or OnWrite allow refuses the item and nothing is read or applied, and no further hook is asked; the goroutine then closes its connection and ends without serving another request. Its OnRequest may still be called after Close returned, about that connection; once Close has returned, OnConnection and the application's Logger are not called (since v0.26.0).
+Close stops all listeners and closes every connection, concurrently, then waits until no connection goroutine runs library code and every such Close has returned, at most Config.CloseTimeout. A connection goroutine that is running application code (Config.Admit, a method of the error Admit returned, a hook, an observer, the Logger or the Close of its connection) is not waited for. Those, the Closes that have not returned within the bound, and the connection goroutines still reading a connection whose Close has not returned, are abandoned, and counted by AbandonedCallbacks until they end, as is the goroutine that writes the lines about listeners while in the Logger. So is the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. What an abandoned call returns changes nothing: an Admit refuses, a CheckRead or OnWrite allow refuses the item and nothing is read or applied, and no further hook is asked; the goroutine then closes its connection and ends without serving another request. Nothing is reported after Close has returned: OnRequest, OnConnection and the application's Logger are not called, and what they would have been told is counted (ObservationsAfterClose). Before v0.26.0 the observers and the Logger could still be called about such a connection.
 
 Close ends the context of Admit, CheckReadContext and OnWrite. It may be called from any callback, and from a goroutine a callback waits for: it does not wait for the callback that runs it. It may also be called from the Close of a listener or connection that the server runs: it then waits for that Close too, at most Config.CloseTimeout, and returns with that Close counted by AbandonedCallbacks until it returns. It is safe to call more than once and from multiple goroutines; every call waits as above and returns nil. A closed Server does not serve again. Since v0.23.0 Close does not wait for application code; before, it waited for every connection goroutine. Since v0.25.0 it closes the listeners and connections concurrently, and its wait is bounded by Config.CloseTimeout; before, it closed them one after another and waited without a bound.
 
@@ -615,6 +616,14 @@ func (s *Server) ListenAndServe(ctx context.Context, address string) error
 ```
 
 ListenAndServe listens on the TCP address and serves until ctx ends or Close.
+
+#### func (Server) ObservationsAfterClose
+
+```go
+func (s *Server) ObservationsAfterClose() uint64
+```
+
+ObservationsAfterClose returns the number of OnRequest facts, OnConnection events and records of the application's Logger that were not delivered because a call of Close had returned: nothing is reported after Close. A connection goroutine that Close abandoned in application code may still decide items when that code returns (it refuses them, and applies nothing); those facts are counted here. Since v0.26.0.
 
 #### func (Server) Read
 

@@ -149,7 +149,7 @@ type appHandler struct {
 }
 
 func (a appHandler) Enabled(ctx context.Context, l slog.Level) (on bool) {
-	if a.s.closeReturned.Load() {
+	if a.s.afterClose() {
 		return false // nothing is logged once Close has returned
 	}
 	a.s.enterApp()

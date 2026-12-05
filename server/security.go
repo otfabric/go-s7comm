@@ -166,7 +166,8 @@ const (
 	OutcomeItemFailed
 	// OutcomeItemLate: CheckRead or OnWrite allowed after Close, or was not
 	// asked because Close had ended the hooks' context; the item is refused
-	// with Code wire.RetCodeHWFault.
+	// with Code wire.RetCodeHWFault. Reported only until Close returns:
+	// after that it is counted (Server.ObservationsAfterClose).
 	OutcomeItemLate
 )
 
@@ -292,7 +293,7 @@ func (s *Server) admit(ctx context.Context, p Peer) (err error, unknown bool, fa
 // refusals' reporter when c is nil. A panic in the callback is recovered
 // and logged: it changes nothing the server does.
 func (s *Server) observeConn(c *connection, ev ConnectionEvent) {
-	if s.cfg.OnConnection == nil || s.closeReturned.Load() {
+	if s.cfg.OnConnection == nil || s.afterClose() {
 		return
 	}
 	log := s.cfg.Logger
@@ -321,6 +322,9 @@ func recoverObserver(log *slog.Logger, name string) {
 
 // observe reports a request fact (see observeConn).
 func (s *session) observe(ev RequestEvent) {
+	if s.srv.afterClose() {
+		return
+	}
 	defer recoverObserver(s.log, "OnRequest")
 	ev.Conn, ev.Remote, ev.Seq, ev.PDURef = s.id, s.client, s.seq, s.ref
 	s.srv.enterApp()
