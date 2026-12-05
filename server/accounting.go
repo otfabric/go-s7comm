@@ -5,19 +5,25 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"slices"
+	"time"
 )
 
 // Accounting of the connection goroutines for Close. A connection goroutine
 // is counted live from addConn until it ends (endGoroutine), and busy while
 // it runs library code. Every call of application code on it (Admit, the
-// hooks, the observers, the Logger through appHandler) is bracketed by
-// enterApp and leaveApp, which take it out of busy for the call. Close
-// waits until busy is 0: every live goroutine is then inside application
-// code, and is abandoned. Library code on a connection goroutine never
-// blocks once Close has closed its connection, so that wait is bounded.
+// error Admit returned, the hooks, the observers, the Logger through
+// appHandler, the Close of its connection) is bracketed by enterApp and
+// leaveApp, which take it out of busy for the call. closers counts the
+// goroutines that run the Close of an application's listener or
+// connection for Close, or for the deadline of a handshake. Close waits
+// until busy and closers are 0, at most Config.CloseTimeout: every live
+// goroutine is then inside application code, and is abandoned. Past the
+// bound, what still runs (a Close that has not returned, a goroutine
+// reading a connection whose Close has not returned) is abandoned too.
 
 // startGoroutine counts a new connection goroutine. The caller holds mu.
 func (s *Server) startGoroutine() {
@@ -55,10 +61,45 @@ func (s *Server) leaveApp() {
 	s.acctMu.Unlock()
 }
 
-// waitLibrary waits until no connection goroutine runs library code.
-func (s *Server) waitLibrary() {
+// startCloser counts a goroutine that closes an application's listener or
+// connection until endCloser, which it defers.
+func (s *Server) startCloser() {
 	s.acctMu.Lock()
-	for s.busy > 0 {
+	s.closers++
+	s.acctMu.Unlock()
+}
+
+func (s *Server) endCloser() {
+	s.acctMu.Lock()
+	s.closers--
+	s.acctMu.Unlock()
+	s.acctCond.Broadcast()
+}
+
+// closeApart closes c, an application's listener or connection, on a
+// goroutine counted in closers. A panic of its Close is recovered there.
+func (s *Server) closeApart(c io.Closer) {
+	s.startCloser()
+	go func() {
+		defer s.endCloser()
+		defer func() { _ = recover() }()
+		_ = c.Close()
+	}()
+}
+
+// waitLibrary waits until no connection goroutine runs library code and no
+// Close of an application's listener or connection runs, at most d.
+func (s *Server) waitLibrary(d time.Duration) {
+	expired := false
+	timer := time.AfterFunc(d, func() {
+		s.acctMu.Lock()
+		expired = true
+		s.acctMu.Unlock()
+		s.acctCond.Broadcast()
+	})
+	defer timer.Stop()
+	s.acctMu.Lock()
+	for (s.busy > 0 || s.closers > 0) && !expired {
 		s.acctCond.Wait()
 	}
 	s.acctMu.Unlock()
@@ -66,21 +107,30 @@ func (s *Server) waitLibrary() {
 
 // AbandonedCallbacks returns, once Close has been called, the goroutines
 // still running that Close did not wait for: connection goroutines that
-// were running application code (Config.Admit, a hook, an observer or the
-// Logger) when Close returned, those closing a connection refused at the
-// bound of the handshakes, and the goroutine that reports connections
+// were running application code (Config.Admit, a hook, an observer, the
+// Logger, a method of the error Admit returned, or the Close of their
+// connection) when Close returned, or that were still reading a
+// connection whose Close had not returned within Config.CloseTimeout;
+// those closing a connection refused at the bound of the handshakes; the
+// goroutines running the Close of an application's listener or connection
+// that has not returned; the goroutine that writes the lines about
+// listeners, while it is in the Logger; and the goroutine that reports connections
 // closed on accept, while it is in the Logger or OnConnection. Each ends
 // soon after that code returns. Zero before Close, and once every such
 // goroutine has ended. A test, or a host that must know when no code of
-// the server runs any more, polls it after Close. Since v0.23.0.
+// the server runs any more, polls it after Close. Since v0.23.0; the
+// Closes, the reading goroutines and the lines about listeners since v0.25.0.
 func (s *Server) AbandonedCallbacks() int {
 	if !s.isClosed() {
 		return 0
 	}
 	s.acctMu.Lock()
-	n := s.live
+	n := s.live + s.closers
 	s.acctMu.Unlock()
 	if s.refused.running() {
+		n++
+	}
+	if s.notes.running() {
 		n++
 	}
 	return n

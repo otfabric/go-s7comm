@@ -124,7 +124,9 @@
 // Close is safe to call more than once and from multiple goroutines; it
 // ends the call in flight, a call waiting for its turn and a Connect in
 // progress with ErrClosed, and does not wait for them. It waits at most the
-// bound of WithTimeout for the Close of a connection a Dialer returned.
+// bound of WithTimeout for the Close of a connection a Dialer returned; one
+// that has not returned then is counted by AbandonedCloses until it does,
+// and meanwhile Connect returns ErrCloseInProgress after that bound.
 //
 // A Dialer runs on a goroutine of the client, without the turn. It may call
 // any method of its client: an operation runs on the session in place,
