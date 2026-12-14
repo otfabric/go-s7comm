@@ -17,10 +17,10 @@ import (
 	"time"
 )
 
-// Multi-arch index digests for snap7-interop v0.6.1.
+// Multi-arch index digests for snap7-interop v0.8.0.
 const (
-	defaultNativeImage = "ghcr.io/otfabric/snap7-interop-native@sha256:b2ac7b3d0d8cb1dc1ac5d7e465a118eb484a2506ea67b10be6ff7579ac5d5a97"
-	defaultPythonImage = "ghcr.io/otfabric/snap7-interop-python@sha256:7b2d7691e6f4ea95af6699025ad31946c542f237af543ccae686f6fe79b5cd5e"
+	defaultNativeImage = "ghcr.io/otfabric/snap7-interop-native@sha256:4b6230e29c5b56fbe02ae328b6facf364948114327426af48674ee4b948f058d"
+	defaultPythonImage = "ghcr.io/otfabric/snap7-interop-python@sha256:a1d820b8a5027dbbf22de93c543aa04f4324e48b66d2f19f72d1f621852228b3"
 )
 
 type serverEndpoint struct {
