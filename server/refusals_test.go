@@ -391,6 +391,35 @@ func TestCloseEndsTheRefusalReporter(t *testing.T) {
 	})
 }
 
+// C11 for the lines' reporter: one held in the Logger after Close is
+// counted by AbandonedCallbacks until it returns, and Close does not wait
+// for it.
+func TestCloseDoesNotWaitForARefusalLineHeldInTheLogger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := newRefusalSink()
+		defer sink.release()
+		srv, ln, serveResult := serving(t, sinkConfig(sink, true))
+		for range defaultShare + 1 {
+			ln.dialFrom(t, deniedAddr)
+		}
+		synctest.Wait() // the refusal line is held in the Logger
+		_ = srv.Close()
+		synctest.Wait()
+		if n := srv.AbandonedCallbacks(); n != 1 {
+			t.Errorf("AbandonedCallbacks = %d while the lines' reporter is held in the Logger after Close, want 1", n)
+		}
+		sink.release()
+		synctest.Wait()
+		if n := srv.AbandonedCallbacks(); n != 0 {
+			t.Errorf("AbandonedCallbacks = %d once the Logger returned, want 0", n)
+		}
+		if !reporterEnded(srv) {
+			t.Error("a reporter still runs once the Logger returned after Close")
+		}
+		requireClosed(t, srv, serveResult)
+	})
+}
+
 // C10. A report that panics is recovered and the next one is delivered; a
 // report that ends its goroutine (runtime.Goexit) ends the reporter, and
 // refusals are still counted and accepted.

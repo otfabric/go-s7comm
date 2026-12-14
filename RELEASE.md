@@ -21,7 +21,7 @@ Minor release for otfabric/engineering policy 1.11 (review rule OBS-R03, securit
 
 ### Tests
 
-- `TestARefusalReporterHeldLeavesTheOtherReporting` (`server/refusals_test.go`, synctest). With the `Logger` held on the refusal line, 51 refusals reach `OnConnection` in 51 events, and the reverse. Once released, the held consumer gets them all in one report, and `Close` ends both goroutines. The test fails with a single reporter. `reporterEnded` checks both goroutines.
+- `TestARefusalReporterHeldLeavesTheOtherReporting` (`server/refusals_test.go`, synctest). With the `Logger` held on the refusal line, 51 refusals reach `OnConnection` in 51 events, and the reverse. Once released, the held consumer gets them all in one report, and `Close` ends both goroutines. The test fails with a single reporter. `TestCloseDoesNotWaitForARefusalLineHeldInTheLogger`: the lines' reporter held in the `Logger` after `Close` is counted by `AbandonedCallbacks` until it returns. `reporterEnded` checks both goroutines.
 
 ### Documentation
 
