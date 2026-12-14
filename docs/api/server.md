@@ -285,12 +285,14 @@ type Config struct {
 	// connection's goroutine and must return at once. Connections closed on
 	// accept at the bound of the handshakes are reported apart, off the
 	// accept loop: by one goroutine of the server, which reports those
-	// counted since its previous report as one event (ConnectionEvent.Count)
-	// and one Warn line of the Logger. While that goroutine is in the
-	// Logger or OnConnection, refusals go on being counted
-	// (HandshakeRefusals) and are reported together once it returns; Close
-	// does not wait for it there, and nothing is reported after Close. Serve
-	// runs no application code for a refusal. They run with no lock
+	// counted since its previous report as one event (ConnectionEvent.Count);
+	// another writes their Warn line of the Logger the same way, so a Logger
+	// that blocks does not hold back the events, nor OnConnection the lines
+	// (since v0.27.0). While either goroutine is in the application's code,
+	// refusals go on being counted (HandshakeRefusals) and are reported
+	// together once it returns; Close does not wait for it there, and
+	// nothing is reported after Close. Serve runs no application code for a
+	// refusal. They run with no lock
 	// held: they may call Read, Write and Close of the server (Close does
 	// not wait for them: Server.AbandonedCallbacks). The facts of a Write Var job without
 	// OnWrite are reported once the job is applied. A panic in them is
@@ -547,7 +549,10 @@ type Server struct {
 
 	// hooks is the context Config.OnWrite runs with; Close ends it.
 
-	// refused counts and reports the connections closed on accept.
+	// refused counts the connections closed on accept and reports them to
+	// OnConnection; refusedLog writes their Warn line. Each has its own
+	// goroutine, so a Logger that blocks does not hold back the facts
+	// (policy 1.11, OBS-R03), nor an OnConnection that blocks the lines.
 
 	// acceptPauses counts the waits of Serve for the queue of refusals
 	// (waitQueue).
@@ -573,7 +578,7 @@ New returns a Server with no areas registered.
 func (s *Server) AbandonedCallbacks() int
 ```
 
-AbandonedCallbacks returns, once Close has been called, the goroutines still running that Close did not wait for: connection goroutines that were running application code (Config.Admit, a hook, an observer, the Logger, a method of the error Admit returned, or the Close of their connection) when Close returned, or that were still reading a connection whose Close had not returned within Config.CloseTimeout; those closing a connection refused at the bound of the handshakes; the goroutines running the Close of an application's listener or connection that has not returned; the goroutine that writes the lines about listeners, while it is in the Logger; and the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. Each ends soon after that code returns. Zero before Close, and once every such goroutine has ended. A test, or a host that must know when no code of the server runs any more, polls it after Close. Since v0.23.0; the Closes, the reading goroutines and the lines about listeners since v0.25.0.
+AbandonedCallbacks returns, once Close has been called, the goroutines still running that Close did not wait for: connection goroutines that were running application code (Config.Admit, a hook, an observer, the Logger, a method of the error Admit returned, or the Close of their connection) when Close returned, or that were still reading a connection whose Close had not returned within Config.CloseTimeout; those closing a connection refused at the bound of the handshakes; the goroutines running the Close of an application's listener or connection that has not returned; the goroutine that writes the lines about listeners, while it is in the Logger; and the two goroutines that report connections closed on accept, one while it is in OnConnection, the other while it is in the Logger. Each ends soon after that code returns. Zero before Close, and once every such goroutine has ended. A test, or a host that must know when no code of the server runs any more, polls it after Close. Since v0.23.0; the Closes, the reading goroutines and the lines about listeners since v0.25.0.
 
 #### func (Server) AcceptPauses
 

@@ -177,12 +177,14 @@ type Config struct {
 	// connection's goroutine and must return at once. Connections closed on
 	// accept at the bound of the handshakes are reported apart, off the
 	// accept loop: by one goroutine of the server, which reports those
-	// counted since its previous report as one event (ConnectionEvent.Count)
-	// and one Warn line of the Logger. While that goroutine is in the
-	// Logger or OnConnection, refusals go on being counted
-	// (HandshakeRefusals) and are reported together once it returns; Close
-	// does not wait for it there, and nothing is reported after Close. Serve
-	// runs no application code for a refusal. They run with no lock
+	// counted since its previous report as one event (ConnectionEvent.Count);
+	// another writes their Warn line of the Logger the same way, so a Logger
+	// that blocks does not hold back the events, nor OnConnection the lines
+	// (since v0.27.0). While either goroutine is in the application's code,
+	// refusals go on being counted (HandshakeRefusals) and are reported
+	// together once it returns; Close does not wait for it there, and
+	// nothing is reported after Close. Serve runs no application code for a
+	// refusal. They run with no lock
 	// held: they may call Read, Write and Close of the server (Close does
 	// not wait for them: Server.AbandonedCallbacks). The facts of a Write Var job without
 	// OnWrite are reported once the job is applied. A panic in them is
@@ -320,8 +322,12 @@ type Server struct {
 	endHooks context.CancelFunc
 
 	nextConn atomic.Uint64
-	// refused counts and reports the connections closed on accept.
-	refused *refusals
+	// refused counts the connections closed on accept and reports them to
+	// OnConnection; refusedLog writes their Warn line. Each has its own
+	// goroutine, so a Logger that blocks does not hold back the facts
+	// (policy 1.11, OBS-R03), nor an OnConnection that blocks the lines.
+	refused    *refusals
+	refusedLog *refusals
 	// acceptPauses counts the waits of Serve for the queue of refusals
 	// (waitQueue).
 	acceptPauses atomic.Uint64
@@ -351,6 +357,7 @@ func New(cfg Config) (*Server, error) {
 		sessions:         make(chan struct{}, cfg.MaxConnections),
 		pendingBy:        make(map[string]int),
 		refused:          newRefusals(),
+		refusedLog:       newRefusals(),
 		pendingCap:       pendingCap,
 		pendingPerSource: sourceShare(cfg.MaxHandshakesPerSource, pendingCap),
 	}
@@ -528,6 +535,7 @@ func (s *Server) Close() error {
 		s.closeApart(refusedConn{Conn: c, s: s})
 	}
 	s.refused.close()
+	s.refusedLog.close()
 	s.notes.close()
 	// A Close called from the Close of a listener or connection that the
 	// server runs waits for that Close too: it returns at the bound, and
@@ -599,18 +607,32 @@ func (s *Server) HandshakeRefusals() uint64 {
 	return s.refused.totalCount()
 }
 
+// countRefusal counts one refusal at the bound of the handshakes, from
+// remote, for both reporters: the facts (OnConnection) and the log lines.
+// It does not block and runs no application code.
+func (s *Server) countRefusal(remote net.Addr) {
+	s.refused.count(remote, s.reportRefusals)
+	s.refusedLog.count(remote, s.logRefusals)
+}
+
 // reportRefusals reports n refusals at the bound of the handshakes, the last
-// from last, on the refusals' reporter goroutine: one Warn line and one
-// ConnectionEvent with Count n. A panic in the Logger or the observer is
-// recovered; it ends this report only.
+// from last, on the goroutine of the facts' reporter: one ConnectionEvent
+// with Count n. A panic in the observer is recovered; it ends this report
+// only.
 func (s *Server) reportRefusals(n int, last net.Addr) {
+	s.observeConn(nil, ConnectionEvent{State: ConnRefused, Peer: peerOf(0, last, nil), Err: ErrConnectionLimit, Count: n})
+}
+
+// logRefusals writes the Warn line of n refusals at the bound of the
+// handshakes, the last from last, on the goroutine of the lines' reporter.
+// A panic in the Logger is recovered; it drops this line only.
+func (s *Server) logRefusals(n int, last net.Addr) {
 	defer func() { _ = recover() }()
 	remote := ""
 	if last != nil {
 		remote = last.String()
 	}
 	s.cfg.Logger.Warn("s7 connections refused: handshake limit reached", "count", n, "remote", remote, "limit", s.pendingCap, "perSource", s.pendingPerSource)
-	s.observeConn(nil, ConnectionEvent{State: ConnRefused, Peer: peerOf(0, last, nil), Err: ErrConnectionLimit, Count: n})
 }
 
 // reportListening logs the line about a listener Serve starts on, on the
@@ -725,7 +747,7 @@ func (s *Server) takeShare(c *connection) bool {
 // refuseApart closes a connection refused at the bound of the handshakes,
 // on a goroutine addConn (or endRefusal) counted, holding one of the
 // pendingCap refusals being closed, and counts the refusal for the
-// refusals' reporter. The connection's Close and RemoteAddr are the
+// refusals' reporters. The connection's Close and RemoteAddr are the
 // application's: they run as application code, Close first, so that a
 // RemoteAddr that reads from the peer returns.
 func (s *Server) refuseApart(raw net.Conn) {
@@ -734,7 +756,7 @@ func (s *Server) refuseApart(raw net.Conn) {
 		defer s.endRefusal()
 		// Counted also when Close or RemoteAddr ends the goroutine.
 		var remote net.Addr
-		defer func() { s.refused.count(cloneAddr(remote), s.reportRefusals) }()
+		defer func() { s.countRefusal(cloneAddr(remote)) }()
 		s.closeRefused(raw)
 		remote, _, _, _ = s.remoteOf(raw)
 	}()
@@ -826,7 +848,7 @@ type refusedConn struct {
 }
 
 func (c refusedConn) Close() error {
-	defer c.s.refused.count(nil, c.s.reportRefusals)
+	defer c.s.countRefusal(nil)
 	expireContained(c.Conn)
 	return c.Conn.Close()
 }
@@ -1146,10 +1168,10 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 	}
 	if !s.takeShare(c) {
 		// Its source has its share of the handshakes: counted for the
-		// refusals' reporter, and closed as a refusal at the bound is, once
+		// refusals' reporters, and closed as a refusal at the bound is, once
 		// fewer than pendingCap are being closed; its place is kept until
 		// then.
-		s.refused.count(cloneAddr(remote), s.reportRefusals)
+		s.countRefusal(cloneAddr(remote))
 		if s.startRefusal(c) {
 			endWatch()
 			defer s.endRefusal()

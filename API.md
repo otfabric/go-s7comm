@@ -812,7 +812,7 @@ func (s *Server) AcceptPauses() uint64                                        //
 func (s *Server) ObservationsAfterClose() uint64                              // facts, events and Logger records not delivered because Close had returned (since v0.26.0)
 func (s *Server) ListenAndServe(ctx context.Context, address string) error
 func (s *Server) Close() error                                                // closes listeners and connections concurrently, waits at most CloseTimeout until no connection goroutine runs library code and those Closes returned; abandons those in application code; safe from callbacks and multiple goroutines
-func (s *Server) AbandonedCallbacks() int                                    // after Close: goroutines still in application code (hooks, observers, Logger, the error Admit returned, the reporter), Closes not returned, goroutines reading a connection whose Close has not returned
+func (s *Server) AbandonedCallbacks() int                                    // after Close: goroutines still in application code (hooks, observers, Logger, the error Admit returned, the refusals' reporters), Closes not returned, goroutines reading a connection whose Close has not returned
 func (s *Server) DroppedLogRecords() uint64                                  // lines about listeners the Logger did not get (queue of 16 full, or Close first), since New
 
 type Config struct {

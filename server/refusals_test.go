@@ -242,13 +242,76 @@ func TestRefusalsAreCountedExactly(t *testing.T) {
 	}
 }
 
-// reporterEnded reports whether the reporter goroutine has ended.
+// reporterEnded reports whether both reporter goroutines, of the facts and
+// of the log lines, have ended.
 func reporterEnded(srv *Server) bool {
-	select {
-	case <-srv.refused.done:
-		return true
-	default:
-		return false
+	for _, r := range []*refusals{srv.refused, srv.refusedLog} {
+		select {
+		case <-r.done:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// OBS-R03 (policy 1.11). The facts of refusals at the bound of the
+// handshakes and their log lines have reporters of their own: a Logger held
+// on the refusal line (an ordinary consumer) does not hold back the facts,
+// and OnConnection held on a refusal does not hold back the lines. Under a
+// flood of refusals the free one reports every refusal, with Count adding
+// up to HandshakeRefusals, and the held one reports what it counted in one
+// report once released.
+func TestARefusalReporterHeldLeavesTheOtherReporting(t *testing.T) {
+	for _, heldLogger := range []bool{true, false} {
+		name := "Logger held"
+		if !heldLogger {
+			name = "OnConnection held"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				held, free := newRefusalSink(), newRefusalSink()
+				defer held.release()
+				free.release()
+				logSink, factSink := free, held
+				if heldLogger {
+					logSink, factSink = held, free
+				}
+				cfg := sinkConfig(factSink, false)
+				cfg.Logger = sinkConfig(logSink, true).Logger
+				srv, ln, serveResult := serving(t, cfg)
+
+				for range defaultShare + 1 {
+					ln.dialFrom(t, deniedAddr)
+				}
+				synctest.Wait()
+				if held.entered.Load() != 1 {
+					t.Fatalf("the held report was entered %d times, want 1", held.entered.Load())
+				}
+				const more = 50
+				for range more {
+					ln.dialFrom(t, deniedAddr)
+					synctest.Wait()
+				}
+				if refusals, reports := free.total(); refusals != more+1 || reports != more+1 {
+					t.Errorf("free reporter: %d refusals in %d reports while the other was held, want %d in %d", refusals, reports, more+1, more+1)
+				}
+				if got := srv.HandshakeRefusals(); got != more+1 {
+					t.Errorf("HandshakeRefusals = %d, want %d", got, more+1)
+				}
+
+				held.release()
+				synctest.Wait()
+				if refusals, reports := held.total(); refusals != more+1 || reports != 2 {
+					t.Errorf("held reporter: %d refusals in %d reports once released, want %d in 2", refusals, reports, more+1)
+				}
+				_ = srv.Close()
+				if !reporterEnded(srv) {
+					t.Error("a reporter still runs after Close returned")
+				}
+				requireClosed(t, srv, serveResult)
+			})
+		})
 	}
 }
 
