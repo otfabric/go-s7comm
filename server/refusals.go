@@ -15,11 +15,12 @@ import (
 // (Config.Logger, Config.OnConnection, the connection's methods) for a
 // refusal.
 //
-// The reporter delivers what was counted since its previous report as one
-// ConnectionEvent (Count, and the Peer of the last refusal) and one Warn
-// log line. While it is inside the application's code, further refusals
-// are counted and reported together once it returns. mu is never held
-// across application code.
+// The server has two: one delivers what was counted since its previous
+// report as one ConnectionEvent (Count, and the Peer of the last refusal),
+// the other as one Warn log line, so that neither consumer holds back the
+// other (policy 1.11, OBS-R03). While a reporter is inside the
+// application's code, further refusals are counted and reported together
+// once it returns. mu is never held across application code.
 type refusals struct {
 	mu      sync.Mutex
 	total   uint64   // refusals since New

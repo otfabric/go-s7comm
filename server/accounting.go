@@ -116,8 +116,9 @@ func (s *Server) waitLibrary(d time.Duration) {
 // those closing a connection refused at the bound of the handshakes; the
 // goroutines running the Close of an application's listener or connection
 // that has not returned; the goroutine that writes the lines about
-// listeners, while it is in the Logger; and the goroutine that reports connections
-// closed on accept, while it is in the Logger or OnConnection. Each ends
+// listeners, while it is in the Logger; and the two goroutines that report
+// connections closed on accept, one while it is in OnConnection, the other
+// while it is in the Logger. Each ends
 // soon after that code returns. Zero before Close, and once every such
 // goroutine has ended. A test, or a host that must know when no code of
 // the server runs any more, polls it after Close. Since v0.23.0; the
@@ -130,6 +131,9 @@ func (s *Server) AbandonedCallbacks() int {
 	n := s.live + s.closers
 	s.acctMu.Unlock()
 	if s.refused.running() {
+		n++
+	}
+	if s.refusedLog.running() {
 		n++
 	}
 	if s.notes.running() {

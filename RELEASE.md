@@ -1,5 +1,34 @@
 # go-s7comm Releases
 
+## v0.27.0
+
+**Date:** 2026-12-14
+**Previous release:** v0.26.1
+
+Minor release for otfabric/engineering policy 1.11 (review rule OBS-R03, security-event capacity). No exported identifier is added, removed or changed, and what goes on the wire is unchanged.
+
+### Breaking
+
+- **Package `server`: refusals at the bound of the handshakes are reported by two goroutines.** One goroutine of the server reported the connections closed on accept at the bound of the handshakes. It wrote the `Logger`'s Warn line and then called `OnConnection`. A `Logger` that blocked therefore held back every later `ConnRefused` fact: they were still counted by `HandshakeRefusals`, but never reported. Now the facts and the lines each have their own goroutine, and each coalesces what was counted while it was in the application's code. A `Logger` that blocks no longer holds back `OnConnection`, and an `OnConnection` that blocks no longer holds back the lines.
+  - What an application sees: the Warn line and the event of the same refusals may now arrive in either order, and their `count` and `Count` may group refusals differently. Both still add up to `HandshakeRefusals`.
+  - `AbandonedCallbacks` counts each of the two goroutines while it is in the application's code after `Close`, so it can be one higher than before.
+  - Migration: nothing to change, unless an application paired each Warn line with an event, or relied on the Warn line coming first. Such an application should pair them by count instead, or use the event alone.
+
+### Policy
+
+- Policy pin 1.11 (`.otfabric/policy.yaml`, AGENTS.md, the `policy-version` of docs.yml v1.11.2). The static rules pass at 1.11.
+- OBS-R03, a review rule: the server's three delivery mechanisms off a connection's goroutine are the refusal facts, the refusal lines and the lines about listeners. Each runs on its own goroutine. OBSERVABILITY.md, "Security-event capacity", says what each carries, how it is bounded and how its losses are counted. Every other fact is delivered synchronously on its own connection's goroutine. The client reports no facts. Policy 1.10 (API-R01, behaviour changes of a v1 minor release) does not apply to a v0 module.
+
+### Tests
+
+- `TestARefusalReporterHeldLeavesTheOtherReporting` (`server/refusals_test.go`, synctest). With the `Logger` held on the refusal line, 51 refusals reach `OnConnection` in 51 events, and the reverse. Once released, the held consumer gets them all in one report, and `Close` ends both goroutines. The test fails with a single reporter. `TestCloseDoesNotWaitForARefusalLineHeldInTheLogger`: the lines' reporter held in the `Logger` after `Close` is counted by `AbandonedCallbacks` until it returns. `reporterEnded` checks both goroutines.
+
+### Documentation
+
+- OBSERVABILITY.md (Delivery, Security-event capacity), ARCHITECTURE.md (the callback table), API.md, TESTING.md (row L12). The comments of `Config.OnConnection` and `AbandonedCallbacks` (docs/api regenerated).
+
+---
+
 ## v0.26.1
 
 **Date:** 2026-12-05
