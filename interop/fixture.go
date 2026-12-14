@@ -49,6 +49,12 @@ type Expectation struct {
 	WantOutcome Outcome
 	WantBytes   []byte
 	HasBytes    bool
+	// Schema 1.1.0 of snap7-interop.
+	WordLen       string
+	Items         []Expectation // the items of a multi-read or multi-write
+	PDUSize       int
+	NegotiatedPDU int
+	BlockCounts   map[string]int
 }
 
 func loadAllFixtures(dir string) ([]*CompiledFixture, error) {
@@ -126,6 +132,35 @@ func parseExpectation(m map[string]any) (Expectation, error) {
 			return exp, err
 		}
 		exp.Data = b
+	}
+	exp.WordLen = asString(m["wordLen"])
+	exp.PDUSize = asInt(m["pduSize"], 0)
+	exp.NegotiatedPDU = asInt(m["negotiatedPduSize"], 0)
+	if bc, ok := m["blockCounts"].(map[string]any); ok {
+		exp.BlockCounts = map[string]int{}
+		for k, v := range bc {
+			exp.BlockCounts[k] = asInt(v, -1)
+		}
+	}
+	if items, ok := m["items"].([]any); ok {
+		for j, raw := range items {
+			im, ok := raw.(map[string]any)
+			if !ok {
+				return exp, fmt.Errorf("items[%d]: not an object", j)
+			}
+			it, err := parseExpectation(im)
+			if err != nil {
+				return exp, fmt.Errorf("items[%d]: %w", j, err)
+			}
+			exp.Items = append(exp.Items, it)
+		}
+	}
+	if _, ok := m["result"]; !ok {
+		switch exp.Operation {
+		case "multi-read", "multi-write", "negotiate", "list-blocks":
+			exp.WantOutcome = OutcomeSuccess
+			return exp, nil
+		}
 	}
 	switch result := m["result"].(type) {
 	case string:

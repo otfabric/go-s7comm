@@ -37,7 +37,7 @@ The module is pure Go; go-cotp and go-tpkt are its only dependencies, apart from
 
 | Feature | API | Status | Fake server | Independent |
 |---|---|---|---|---|
-| Session setup (TCP, COTP TP0, S7 setup) | `Connect`, `Close`, `WithRackSlot`, `WithTSAP` | ✅ | yes | yes (rack/slot options) |
+| Session setup (TCP, COTP TP0, S7 setup) | `Connect`, `Close`, `WithRackSlot`, `WithTSAP`, `WithMaxPDU`, `PDUSize` | ✅ | yes | yes (rack/slot options; PDU size asked 480 to 2000, granted 480: `pdu-negotiation`) |
 | Custom dialer (allowlist, proxy, in-memory transport) | `WithDialer`, `WithDiscoverDialer`, `RackSlotProbeRequest.Dialer`, `CompareReadRequest.Dialer` | ✓ `Connect`, `Discover`, `ProbeRackSlots`, `CompareRead` | yes; e2e faults the connect exchange and each scan helper through it | no |
 | Reconnect | repeated `Connect` (operations use the session in place while it runs), new client | ✅ | failed attempt; held dial and setup (`client/connect_turn_test.go`) | new client after `Close` (`reconnect-state`) |
 | Byte read, DB | `ReadDB`, `ReadArea` | ✅ | yes | yes |
@@ -46,12 +46,12 @@ The module is pure Go; go-cotp and go-tpkt are its only dependencies, apart from
 | Bit read and write | `ReadBit`, `WriteBit`, `ReadDBBit`, `WriteDBBit` | ✅ | yes | yes, on DBs (`ReadBit`, `WriteBit`) |
 | Rejected read and write | `ReadResult.Status`, `S7Error`, `ParseWriteVarResponse` | ✅ | yes | yes, item codes `0x05` and `0x0A`; recorded: `0x03` and `0x0A` of a CPU 315-2 PN/DP, `0x03` of a CPU 1214C for a write-protected DB ([ERRORS.md](../ERRORS.md#refused-access-item-codes-and-header-errors)) |
 | Multi-PDU read and write chunking | `ReadArea`, `WriteArea` | ✅ | chunk planning unit test only | no |
-| Multi-item read and write (several items per Read Var / Write Var) | `ReadMulti`, `WriteMulti` | ✅ at most 20 items per request | yes (`server`; e2e round trip and corrupted answers; answers that do not match their request) | no |
+| Multi-item read and write (several items per Read Var / Write Var) | `ReadMulti`, `WriteMulti` | ✅ at most 20 items per request | yes (`server`; e2e round trip and corrupted answers; answers that do not match their request) | yes, byte items (`multi-item-read`, `multi-item-write`, `multi-item-read-only`) |
 | Timer and counter areas | `model.AreaTimer`, `model.AreaCounter` with `ReadArea`, `WriteArea`, `ReadMulti`, `WriteMulti` | ✅ by element, transport TIMER/COUNTER | yes (`server`: reads, refused writes) | no |
 | CPU identification | `Identify` | ✅ | yes | recorded: CPU 315-2 PN/DP, IM151-8 PN/DP CPU |
 | CPU state, protection level | `GetCPUState`, `GetProtectionLevel` | ✅ | yes | recorded: CPU 315-2 PN/DP, IM151-8 PN/DP CPU (state) |
 | Diagnostic buffer | `ReadDiagBuffer`, `ReadDiagBufferRaw` | ✅ | yes | recorded: CPU 315-2 PN/DP, IM151-8 PN/DP CPU |
-| Block counts, list and info | `BlockCounts`, `ListBlocks`, `ListAllBlocks`, `GetBlockInfo` | ✅ | yes | recorded: CPU 315-2 PN/DP, IM151-8 PN/DP CPU (counts, lists) |
+| Block counts, list and info | `BlockCounts`, `ListBlocks`, `ListAllBlocks`, `GetBlockInfo` | ✅ | yes | `BlockCounts` (`block-list`); recorded: CPU 315-2 PN/DP, IM151-8 PN/DP CPU (counts, lists) |
 | Block upload | `UploadBlock` | ✅ | yes | recorded: CPU 315-2 PN/DP (SDB 0) |
 | Readable range scan | `ProbeReadableRanges` | ✅ | yes | no |
 | Compare read | `CompareRead` | ✅ | yes | no |
