@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,14 +25,19 @@ import (
 const opTimeout = 10 * time.Second
 
 // knownDifferences are steps where a server answers differently from the
-// fixture on purpose, keyed by server, fixture and step: the outcome that
-// server must give instead. Only the otfabric image (go-s7comm's own server,
+// fixture on purpose, keyed by server, fixture and step (and item, for a
+// multi-item step: every other item keeps its expectation): the outcome
+// that server must give instead. Only the otfabric image (go-s7comm's own server,
 // not a reference) has one: it answers a write to a read-only area with the
 // Siemens code 0x03 (write-protected) where both references send 0x0A,
 // which the fixture normalises to address-out-of-range. snap7-interop lists
 // the same step as an intentional difference in tests/known-differences.tsv.
 var knownDifferences = map[string]Outcome{
-	"otfabric/read-only-reject/1": OutcomeWriteProtected,
+	"otfabric/read-only-reject/1":       OutcomeWriteProtected,
+	"otfabric/multi-item-read-only/0.1": OutcomeWriteProtected,
+	"otfabric/multi-item-read-only/0.2": OutcomeWriteProtected,
+	// The test server serves no user data: the block functions are refused.
+	"otfabric/block-list/0": OutcomeUnsupported,
 }
 
 func runFixtureAgainst(t *testing.T, server, host string, port, rack, slot int, fx *CompiledFixture) {
@@ -48,6 +55,16 @@ func runFixtureAgainst(t *testing.T, server, host string, port, rack, slot int, 
 		if want, ok := knownDifferences[fmt.Sprintf("%s/%s/%d", server, fx.ID, i)]; ok {
 			t.Logf("known difference: %s step %d of %s expects %s, not %s", server, i, fx.ID, want, exp.WantOutcome)
 			exp.WantOutcome = want
+		}
+		if len(exp.Items) > 0 {
+			items := append([]Expectation(nil), exp.Items...)
+			for j := range items {
+				if want, ok := knownDifferences[fmt.Sprintf("%s/%s/%d.%d", server, fx.ID, i, j)]; ok {
+					t.Logf("known difference: %s step %d.%d of %s expects %s, not %s", server, i, j, fx.ID, want, items[j].WantOutcome)
+					items[j].WantOutcome = want
+				}
+			}
+			exp.Items = items
 		}
 		name := fmt.Sprintf("step%d_%s", i, exp.Operation)
 		ok := t.Run(name, func(t *testing.T) {
@@ -89,6 +106,18 @@ func executeExpectation(ctx context.Context, c **client.Client, host string, por
 
 	case "concurrent-read":
 		return executeConcurrentRead(ctx, host, port, rack, slot, exp)
+
+	case "multi-read":
+		return executeMultiRead(ctx, *c, exp)
+
+	case "multi-write":
+		return executeMultiWrite(ctx, *c, exp)
+
+	case "negotiate":
+		return executeNegotiate(ctx, host, port, rack, slot, exp)
+
+	case "list-blocks":
+		return executeListBlocks(ctx, *c, exp)
 
 	case "read", "final-state":
 		data, outcome, err := doRead(ctx, *c, exp)
@@ -327,4 +356,158 @@ func mapItemReturnCode(code byte) Outcome {
 	default:
 		return OutcomeProtocolFailure
 	}
+}
+
+// executeMultiRead reads the byte items of a multi-read with one ReadMulti
+// call and its bit items with ReadBit: the client sends no bit item in a
+// multi-item job. The step fails at the first item that differs. A word
+// length (wordLen) is read as its bytes: the client addresses bytes only, and
+// the fixtures expect the same bytes whatever the transport size.
+func executeMultiRead(ctx context.Context, c *client.Client, exp Expectation) error {
+	var addrs []model.Address
+	var idx []int
+	for i, it := range exp.Items {
+		if it.HasBit {
+			continue
+		}
+		addr, err := modelAddress(it.AreaType, it.AreaNum, it.Offset, it.Length)
+		if err != nil {
+			return fmt.Errorf("item %d: %w", i, err)
+		}
+		addrs = append(addrs, addr)
+		idx = append(idx, i)
+	}
+	got := make([]struct {
+		data    []byte
+		outcome Outcome
+		err     error
+	}, len(exp.Items))
+	if len(addrs) > 0 {
+		res, err := c.ReadMulti(ctx, addrs)
+		if err != nil {
+			return fmt.Errorf("ReadMulti: %w (outcome %s)", err, classifyTransportOrProtocol(err))
+		}
+		for k, r := range res {
+			i := idx[k]
+			got[i].data, got[i].outcome, got[i].err = r.Data, classifyReadResult(r), r.Err()
+		}
+	}
+	for i, it := range exp.Items {
+		if it.HasBit {
+			got[i].data, got[i].outcome, got[i].err = doRead(ctx, c, it)
+		}
+		if got[i].outcome != it.WantOutcome {
+			return fmt.Errorf("item %d: outcome %s (err=%v), want %s", i, got[i].outcome, got[i].err, it.WantOutcome)
+		}
+		if it.HasBytes && got[i].outcome == OutcomeSuccess && !bytes.Equal(got[i].data, it.WantBytes) {
+			return fmt.Errorf("item %d: bytes %s, want %s", i, hex.EncodeToString(got[i].data), hex.EncodeToString(it.WantBytes))
+		}
+	}
+	return nil
+}
+
+// executeMultiWrite writes the byte items of a multi-write with one
+// WriteMulti call and its bit items with WriteBit.
+func executeMultiWrite(ctx context.Context, c *client.Client, exp Expectation) error {
+	var items []client.WriteItem
+	var idx []int
+	for i, it := range exp.Items {
+		if it.HasBit {
+			continue
+		}
+		addr, err := modelAddress(it.AreaType, it.AreaNum, it.Offset, len(it.Data))
+		if err != nil {
+			return fmt.Errorf("item %d: %w", i, err)
+		}
+		items = append(items, client.WriteItem{Addr: addr, Data: it.Data})
+		idx = append(idx, i)
+	}
+	outcomes := make([]Outcome, len(exp.Items))
+	errs := make([]error, len(exp.Items))
+	if len(items) > 0 {
+		res, err := c.WriteMulti(ctx, items)
+		if err != nil {
+			return fmt.Errorf("WriteMulti: %w (outcome %s)", err, classifyTransportOrProtocol(err))
+		}
+		for k, e := range res {
+			outcomes[idx[k]], errs[idx[k]] = classifyWriteError(e), e
+		}
+	}
+	for i, it := range exp.Items {
+		if it.HasBit {
+			outcomes[i], errs[i] = doWrite(ctx, c, it)
+		}
+		if outcomes[i] != it.WantOutcome {
+			return fmt.Errorf("item %d: outcome %s (err=%v), want %s", i, outcomes[i], errs[i], it.WantOutcome)
+		}
+	}
+	return nil
+}
+
+// executeNegotiate connects a client of its own asking for exp.PDUSize and
+// checks the PDU size the server granted.
+func executeNegotiate(ctx context.Context, host string, port, rack, slot int, exp Expectation) error {
+	c := client.New(host,
+		client.WithPort(port),
+		client.WithRackSlot(rack, slot),
+		client.WithTimeout(opTimeout),
+		client.WithMaxPDU(exp.PDUSize),
+	)
+	if err := c.Connect(ctx); err != nil {
+		return fmt.Errorf("connect asking for PDU %d: %w (want %s)", exp.PDUSize, err, exp.WantOutcome)
+	}
+	defer func() { _ = c.Close() }()
+	if got := c.PDUSize(); got != exp.NegotiatedPDU {
+		return fmt.Errorf("asked for PDU %d, granted %d, want %d", exp.PDUSize, got, exp.NegotiatedPDU)
+	}
+	return nil
+}
+
+// blockTypes names the block types of a fixture's blockCounts.
+var blockTypes = map[string]model.BlockType{
+	"OB": model.BlockOB, "DB": model.BlockDB, "SDB": model.BlockSDB, "FC": model.BlockFC,
+	"SFC": model.BlockSFC, "FB": model.BlockFB, "SFB": model.BlockSFB,
+}
+
+// executeListBlocks compares BlockCounts with the counts of the block types
+// the fixture lists. A refusal of the block functions (an S7Error: a
+// header error, or a return code in the user data answer) is unsupported.
+func executeListBlocks(ctx context.Context, c *client.Client, exp Expectation) error {
+	counts, err := c.BlockCounts(ctx)
+	if err != nil {
+		outcome := classifyTransportOrProtocol(err)
+		if _, ok := errors.AsType[*wire.S7Error](err); ok {
+			outcome = OutcomeUnsupported
+		}
+		if outcome == exp.WantOutcome && outcome != OutcomeSuccess {
+			return nil
+		}
+		return fmt.Errorf("BlockCounts: %w (outcome %s, want %s)", err, outcome, exp.WantOutcome)
+	}
+	if exp.WantOutcome != OutcomeSuccess {
+		return fmt.Errorf("BlockCounts succeeded, want %s", exp.WantOutcome)
+	}
+	names := make([]string, 0, len(exp.BlockCounts))
+	for name := range exp.BlockCounts {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var diffs []string
+	for _, name := range names {
+		bt, ok := blockTypes[name]
+		if !ok {
+			return fmt.Errorf("unknown block type %q", name)
+		}
+		got, listed := counts[bt]
+		switch {
+		case !listed:
+			diffs = append(diffs, fmt.Sprintf("%s not listed, want %d", name, exp.BlockCounts[name]))
+		case got != exp.BlockCounts[name]:
+			diffs = append(diffs, fmt.Sprintf("%s %d, want %d", name, got, exp.BlockCounts[name]))
+		}
+	}
+	if len(diffs) > 0 {
+		return fmt.Errorf("block counts: %s", strings.Join(diffs, "; "))
+	}
+	return nil
 }
