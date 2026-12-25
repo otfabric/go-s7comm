@@ -9,6 +9,8 @@
 
 A pure Go implementation of the Siemens S7 communication protocol. It builds on [go-cotp](https://github.com/otfabric/go-cotp) for the TP0 transport service (complete TSDUs). TPKT framing is owned by go-cotp via [go-tpkt](https://github.com/otfabric/go-tpkt) and is not a direct dependency of this module.
 
+New to S7comm? Start with [PROTOCOL.md](PROTOCOL.md).
+
 The library provides:
 
 - S7 client connection setup (TCP + go-cotp TP0 + S7 setup communication)
