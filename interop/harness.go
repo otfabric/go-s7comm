@@ -33,7 +33,7 @@ type serverEndpoint struct {
 }
 
 // otfabric is go-s7comm's own server, as s7comm-interop publishes it
-// (ghcr.io/otfabric/snap7-interop-otfabric). It is not a reference: it runs
+// (ghcr.io/otfabric/s7comm-interop-otfabric). It is not a reference: it runs
 // only when SNAP_INTEROP_OTFABRIC_IMAGE names an image, and what it shows is
 // compatibility between this commit's client and a released server of this
 // library, not independent verification.
