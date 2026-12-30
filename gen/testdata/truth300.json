@@ -1,0 +1,40 @@
+{
+  "format": "s7-manifest/1",
+  "source": "recommended_number in expected_values.json of s7-ground-truth",
+  "family": "S7-300",
+  "blocks": {
+    "Read_only_300": {
+      "number": 1
+    },
+    "Data_block_2_300": {
+      "number": 2
+    },
+    "GT_Elementary_300_Std": {
+      "number": 10
+    },
+    "GT_String_300_Std": {
+      "number": 20
+    },
+    "GT_Char_300_Std": {
+      "number": 22
+    },
+    "GT_Unicode_300_Std": {
+      "number": 24
+    },
+    "GT_Time_300_Std": {
+      "number": 30
+    },
+    "GT_Time1500_300_Std": {
+      "number": 32
+    },
+    "GT_Array_300_Std": {
+      "number": 40
+    },
+    "GT_Struct_300_Std": {
+      "number": 50
+    },
+    "GT_Scratch_300_Std": {
+      "number": 90
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "format": "s7-manifest/1",
+  "source": "worked out by hand for the tests",
+  "family": "S7-1500",
+  "blocks": {
+    "Motor": {
+      "number": 12,
+      "size": 53,
+      "offsets": {
+        "Speed": "0.0",
+        "Running": "4.0",
+        "\"Speed, set\"": "6.0",
+        "Axis": "10.0",
+        "Axis[1].Ready": "10.0",
+        "Axis[1].Position": "12.0",
+        "Axis[1].\"Last error\"": "16.0",
+        "Axis[2]": "18.0",
+        "Limits": "26.0",
+        "Limits.Low": "26.0",
+        "Limits.High": "28.0",
+        "Started": "30.0",
+        "Name": "38.0",
+        "Drive": "50.0",
+        "Open": "52.0",
+        "Closed": "52.1"
+      }
+    },
+    "Curve": {
+      "number": 14
+    },
+    "Recipe": {
+      "number": 15
+    },
+    "Legacy": {
+      "number": 16
+    }
+  }
+}

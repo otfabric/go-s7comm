@@ -108,7 +108,7 @@ Each gap has the milestone that closes it and where its result will be verified.
 | C5 (closed by pull request 1.2) | A batch of typed items planned over PDUs, with an outcome for each item and none repeated | `ReadMulti` stops at 20 items; no planner | peers; the split read is also independent then. How many items a CPU takes is not known: no recording shows it |
 | C6 (closed by pull request 1.5) | A session that reconnects, and says what is known about the operation that was in flight | repeated `Connect` by hand | own tests; twin faults (M3) |
 | C7 (closed by pull request 1.5) | Polling of chosen variables with change detection, in the application layer, named polling | `s7commctl record` writes periodic reads to a file | own tests; twin |
-| C8 (library: closed by pull request 1.5; `s7commctl profile` uses it on `main`) | One read-only profile of a controller: identity, state, protection, blocks, diagnostics, in one call and one document | `s7commctl profile`, `fingerprint`, `identify` each give a part | captures; peer for the parts that peers serve |
+| C8 (library: closed by pull request 1.5; `s7commctl profile` uses it since v0.15.0) | One read-only profile of a controller: identity, state, protection, blocks, diagnostics, in one call and one document | `s7commctl profile`, `fingerprint`, `identify` each give a part | captures; peer for the parts that peers serve |
 
 ### Server (M1, M3)
 
@@ -126,7 +126,7 @@ Each gap has the milestone that closes it and where its result will be verified.
 | P1 (closed by pull requests 2.1 and 2.3) | Offsets in the XML of TIA Portal Openness are not used, see P5; instance data blocks are left out | fixtures in `testdata/project`; [ADR 0001](adr/0001-project-model.md) |
 | P2 (closed by pull request 2.2) | System types (`IEC_TIMER` and others) have no size here, so a block with one gets no offsets | Siemens documents the length of 21; one real export agrees for the timer, 16 bytes; a measured case that can be kept is missing |
 | P5 | No Openness export with offsets that may be redistributed | somebody who can make one |
-| P3 | No generated Go code, no typed names | golden files; compile and vet |
+| P3 (closed for reads by pull request 2.5a) | No generated Go code, no typed names. Open: names that can be written (2.5b) | golden files; compile and vet; the peers' servers with the bytes of s7-ground-truth |
 | P4 (closed by pull request 2.1 for the list of what was left out) | No comparison of two projects | golden files |
 
 ### S7commPlus (M2+)
@@ -137,11 +137,11 @@ See [section 5](#5-s7commplus) and [ADR 0002](adr/0002-s7commplus-profile.md).
 
 | ID | Gap | Today |
 |---|---|---|
-| L1 (`project` closed on `main` of s7commctl, not in a release yet) | `project inspect`, `validate`, `diff`; `generate go` | no `generate go` |
+| L1 (`project` closed with s7commctl v0.15.0) | `project inspect`, `validate`, `diff`; `generate go` | no `generate go` |
 | L2 | A server from a project and a scenario, with a readiness check | `replay`, raw frames |
 | L3 | A public image `ghcr.io/otfabric/s7commctl` | none: the release has archives only |
 | L4 | Snapshots: capture, compare, validate | `record`, `compare read` |
-| L5 (closed on `main` of s7commctl, not in a release yet) | The typed values of C1 | five types |
+| L5 (closed with s7commctl v0.15.0) | The typed values of C1 | five types |
 
 ### Harness (M0, M1, M2+)
 
@@ -153,7 +153,7 @@ See [section 5](#5-s7commplus) and [ADR 0002](adr/0002-s7commplus-profile.md).
 | I4 | Third and further engines | [section 4](#4-references-for-classic-s7comm) |
 | I5 | The name, and the three consumers | [ADR 0003](adr/0003-harness-rename.md) |
 | I6 | No ledger of evidence by feature and pairing | `FEATURE-STATUS.md` has one column "Independent" |
-| I7 | go-s7comm pins harness v0.9.0, go-otfp v0.4.2; the harness is at v0.9.2 | go-s7comm: closed, pins v0.10.0. go-otfp: open |
+| I7 | go-s7comm pins harness v0.9.0, go-otfp v0.4.2; the harness is at v0.9.2 | closed: both pin v0.10.0 |
 
 ### Documents that are behind (not changed by this roadmap)
 

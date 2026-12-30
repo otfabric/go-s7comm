@@ -1,0 +1,85 @@
+{
+  "format": "s7-manifest/1",
+  "source": "recommended_number in expected_values.json of s7-ground-truth",
+  "family": "S7-1500",
+  "blocks": {
+    "Read_only": {
+      "number": 1
+    },
+    "Data_block_2": {
+      "number": 2
+    },
+    "GT_Elementary_Opt": {
+      "number": 10
+    },
+    "GT_Elementary_Std": {
+      "number": 11
+    },
+    "GT_Elementary1500_Opt": {
+      "number": 12
+    },
+    "GT_Elementary1500_Std": {
+      "number": 13
+    },
+    "GT_SysTypeArrays_Opt": {
+      "number": 14
+    },
+    "GT_SysTypes_Std": {
+      "number": 15
+    },
+    "GT_String_Opt": {
+      "number": 20
+    },
+    "GT_String_Std": {
+      "number": 21
+    },
+    "GT_Char_Opt": {
+      "number": 22
+    },
+    "GT_Char_Std": {
+      "number": 23
+    },
+    "GT_Unicode_Opt": {
+      "number": 24
+    },
+    "GT_Unicode_Std": {
+      "number": 25
+    },
+    "GT_Time_Opt": {
+      "number": 30
+    },
+    "GT_Time_Std": {
+      "number": 31
+    },
+    "GT_Time1500_Opt": {
+      "number": 32
+    },
+    "GT_Time1500_Std": {
+      "number": 33
+    },
+    "GT_Array_Opt": {
+      "number": 40
+    },
+    "GT_Array_Std": {
+      "number": 41
+    },
+    "GT_Struct_Opt": {
+      "number": 50
+    },
+    "GT_Struct_Std": {
+      "number": 51
+    },
+    "GT_UdtDb_Opt": {
+      "number": 52
+    },
+    "GT_UdtDb_Std": {
+      "number": 53
+    },
+    "GT_Scratch_Opt": {
+      "number": 90
+    },
+    "GT_Scratch_Std": {
+      "number": 91
+    }
+  }
+}

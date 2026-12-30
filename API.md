@@ -31,6 +31,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
   - [Diagnostic helpers](#diagnostic-helpers)
 - [server](#server)
 - [project](#project)
+- [gen and typed](#gen-and-typed)
 - [Related docs](#related-docs)
 
 ## Packages
@@ -41,6 +42,8 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - **wire** — S7 PDU encoding/parsing and S7 TSAP helpers (does not own TPKT or COTP framing)
 - **server** — In-memory S7 server for tests: Setup Communication, Read Var, Write Var
 - **project** — Offline reader for data blocks, user-defined types and tag tables from TIA Portal exports
+- **gen** — Offline generator of Go types and typed names from a project
+- **typed** — What generated code uses to read values: `ReadOnly[T]`
 - **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for s7comm-interop dual-server black-box tests
 
 There is no `transport` package. Live I/O uses go-cotp; go-tpkt is only a transitive dependency of go-cotp.
@@ -1045,7 +1048,7 @@ Server-side codec in `wire`: `ParseSetupCommRequest`, `EncodeSetupCommResponse`,
 
 ## project
 
-**Experimental:** names and types of this package may change in a minor release until generated code uses it ([docs/ROADMAP.md](docs/ROADMAP.md#the-release-v0280)).
+**Experimental:** names and types of this package may change in a minor release.
 
 `project` reads what TIA Portal exports, in two formats, which can be mixed in one call. It opens no file and no connection: the caller gives the bytes.
 
@@ -1145,6 +1148,69 @@ A manifest is a file that a person writes. It says what the sources do not, and 
 - **One difference refuses the block.** When an offset or the size in the manifest is not the computed one, or a number is not that of the source, `Layout` returns an `ErrConflict` with both values and no layout.
 - **A block that does not state its access** (sources for an S7-300 or S7-400) gets a layout when the manifest names one of those families, or gives an offset: TIA Portal shows offsets for standard access only.
 - **`Digest`** stands for the mapping: name, number and size of the block, and name, type and offset of every value. Comments, start values and the state do not change it. It does not say what a controller runs.
+
+## gen and typed
+
+**Experimental:** the API of both packages, and the code that `gen` writes, may change in a minor release.
+
+`gen` writes one Go file from a `project.Project`. `typed` is what that file uses to read. `gen` works offline and imports no code that reaches a controller.
+
+```go
+func Generate(p *project.Project, m *project.Manifest, o Options) (*Code, error)
+// Options{Package, Names, Rename, Size}; Code{Source, Values, Omitted}
+
+func (r typed.ReadOnly[T]) Read(ctx context.Context, c *client.Client) (T, error)
+func (r typed.ReadOnly[T]) Name() string
+func (r typed.ReadOnly[T]) Block() typed.Block // Name, Number, Size, Layout, Digest
+func (b typed.Block) Check(ctx context.Context, c *client.Client) error
+```
+
+From a data block `Motor` with the number 12 comes this:
+
+```go
+// Motor is Motor, DB12 with 53 bytes. Its offsets are verified:
+// those that the manifest gives are the computed ones.
+var Motor = typed.Whole[MotorDB](typed.Block{
+	Name: "Motor", Number: 12, Size: 53, Layout: "verified",
+	Digest: "bb337525069a1a44fbf3744afb876188c36b963b0489dedfb270d3b8ccf99917",
+})
+
+// The members of Motor.
+var (
+	MotorSpeed    = typed.Member[float32](Motor, "Speed")
+	MotorSpeedSet = typed.Member[float32](Motor, "Speed, set")
+	MotorAxis     = typed.Member[[2]UTAxis](Motor, "Axis")
+)
+
+// UTAxis is the PLC data type UT_Axis.
+type UTAxis struct {
+	Ready     bool    `s7:"0.0" s7type:"Bool" s7name:"Ready"`
+	Position  float32 `s7:"2.0" s7type:"Real" s7name:"Position"`
+	LastError int16   `s7:"6.0" s7type:"Int" s7name:"Last error"`
+}
+```
+
+What gets a name that can be read:
+
+| In the project | `Layout.State` | In the code |
+|---|---|---|
+| Data block with standard access and a number | `computed`, `verified` | Its type, the whole block, and each of its members |
+| The same without a number, or with one that several blocks have | `computed`, `verified` | Its type. A manifest can give the number |
+| Data block with optimized access, know-how protection, or a type or limit that is not known | `declared` | Its type without offsets, as far as its members are known |
+| PLC tag of an elementary type, a timer or a counter | `given` | The tag |
+| PLC tag without a usable address, past the process image (`:P`), or of a structure | | nothing |
+
+- **Nothing is left out in silence.** `Code.Omitted` and a comment at the end of the file name everything that cannot be read, with the reason.
+- **Read only.** Neither package has a function that writes. That holds for a `verified` layout too.
+- **Offsets are those of `Project.Layout`.** The generator has no rules of its own: it takes places and steps of arrays from the layout and compares every value with it. An offset in the manifest that is not the computed one is a `project.ErrConflict`, and there is no code.
+- **Where it comes from.** The head of the file has the name and SHA-256 of each source and the words of the manifest. Each data block has the digest of its mapping and how its offsets are known. The tags have the names and types that the PLC has.
+- **The same sources and options give the same bytes**, in whatever order the sources were read. There is no date in the code, and no path but the names that were given to `project.Read`. A new export of XML has the time of the export in it, and so another SHA-256.
+- **Names.** `UT_Axis` becomes `UTAxis`, `bOn` becomes `BOn`: only what Go needs is changed. The type of a data block has `DB` behind its name. Two that become the same are a `gen.ErrName` with both; `Options.Rename` gives one of them another name.
+- **Arrays** begin at 0 in Go. `s7type` has the limits of the PLC, and the names in errors use them.
+- **Go types** are those of the [value table](#value-encodersdecoders); a counter is a `uint16`. STRING and CHAR are bytes in the code page of the project.
+- **`Read`** of a value larger than one answer takes several requests, so its bytes are not all of one moment. Bytes that are no value of their type, such as a DATE_AND_TIME that was never set, give a `typed.ValueErrors` with the name of each; every other value is there.
+- **`Block.Check`** asks the controller for the length of the data block and refuses another one (`typed.ErrBlock`). Nothing calls it by itself. An equal length does not prove that it is the same block, and a controller that does not tell gives another error. Every recorded length, from S7-300 CPUs, is even, so one byte more than an odd length is accepted; no S7-1200 or S7-1500 was recorded with this service.
+- **Attributes for access from outside** (`ExternalAccessible`, `ExternalWritable`) do not change what is written: the code only reads, by address, and the controller decides whether it answers.
 
 ## Related docs
 

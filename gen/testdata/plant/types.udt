@@ -1,0 +1,8 @@
+TYPE "UT_Axis"
+VERSION : 0.1
+   STRUCT
+      Ready : Bool;
+      Position : Real;   // mm
+      "Last error" : Int;
+   END_STRUCT;
+END_TYPE

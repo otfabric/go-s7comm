@@ -7,8 +7,10 @@ Generated from the source of `github.com/otfabric/go-s7comm` with `docsync api`;
 | Package | Synopsis |
 |---|---|
 | [github.com/otfabric/go-s7comm/client](client.md) | Package client provides an S7 protocol client for connecting to Siemens PLCs, reading and writing memory areas, and probing rack/slot and discovery. |
+| [github.com/otfabric/go-s7comm/gen](gen.md) | Package gen writes Go code from a Siemens PLC project: a structure for each data block and PLC data type, and a typed name for each data block, each of its members and each PLC tag. |
 | [github.com/otfabric/go-s7comm/model](model.md) | Package model defines shared S7 data types used by client and wire. |
 | [github.com/otfabric/go-s7comm/model/codec](model-codec.md) | Package codec converts between Go values and the bytes of the S7 data types, big-endian. |
 | [github.com/otfabric/go-s7comm/project](project.md) | Package project reads the data blocks and user-defined types of a Siemens PLC project from files that TIA Portal exported. |
 | [github.com/otfabric/go-s7comm/server](server.md) | Package server is an S7 communication server for tests: it holds data blocks, inputs, outputs, markers, timers and counters in memory and answers classic S7 clients on ISO-on-TCP (RFC 1006, COTP TP0 through go-cotp). |
+| [github.com/otfabric/go-s7comm/typed](typed.md) | Package typed reads values of a PLC project by name and as Go types. |
 | [github.com/otfabric/go-s7comm/wire](wire.md) | Package wire provides S7 PDU encoding and parsing (headers, read/write, setup, SZL, blocks) plus S7 TSAP helpers. |

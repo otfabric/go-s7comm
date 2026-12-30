@@ -46,6 +46,10 @@ Upstream versions are from s7comm-interop `versions.yaml` at v0.10.0.
 
 Recorded: a local `make interop` against the published v0.10.0 images (linux/arm64) on 2026-12-30: all 22 fixtures and the typed items passed on both peers. CI repeats it on linux/amd64 and linux/arm64 for every pull request.
 
+### Generated code
+
+`TestSnapInteropGenerated` starts Snap7's server, python-snap7's and `python-stock` with the data blocks of [s7-ground-truth](testdata/project/README.md), and reads them with code that `gen` wrote from the sources of that set. On 2026-12-30 (linux/arm64) each of the three gave all 511 values of 24 data blocks: 293 for the S7-1200 and S7-1500, 218 for the S7-300. The servers hold bytes and know no types, so this is evidence for the places and the transport; the values rest on the bytes that the author of that set reports to have read from controllers.
+
 ## The server, with clients of the references
 
 `interop/clients_test.go` runs the clients of the same two images against package `server` of this commit. The server gets its memory from the fixture and its engineering values from the test, and the test compares what the client decoded.

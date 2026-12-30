@@ -109,6 +109,12 @@ This evidence is in [testdata/project](../../testdata/project/README.md): all so
 - **Constants of a tag table are put in** where an array limit or a string length names one. Real projects do that, and without the value the whole block has no layout.
 - **The canonical form has no line numbers.** With them, one line added at the top of a source would change everything below it. The model has them.
 
+### Notes from the generator (2026-12-30)
+
+- **Reads first.** The generator has no writes yet, also for `verified` layouts: point 15 allows them, and they get a review of their own.
+- **A digest for each data block** (point 16), not one for the file: a program that uses one block is not touched by a change of another one.
+- **The length of a block** (point 17) is compared only when the program asks for it, with `typed.Block.Check`. Information about seven data blocks was recorded, all from S7-300 CPUs. In each the length, the length of the interface and 72 bytes make up the load memory, and the length is even. So a reported length that is one more than an odd computed one is accepted: that the CPU rounds up is a conclusion, and no recorded block with an odd length shows it. No recording has this answer of an S7-1200 or S7-1500.
+
 ## Consequences
 
 - A user with data blocks in standard access gets reads with types from source files alone. Writes come with an Openness export that has offsets, or after copying the offsets once from TIA Portal into a manifest. That step is the price of not guessing.

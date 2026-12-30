@@ -59,9 +59,9 @@ State of 2026-12-30. M1 is closed with v0.28.0, which also has M2.1 to M2.3.
 
 | Milestone | Merged | Open |
 |---|---|---|
-| M0 | Baseline, references, ADRs 0001 to 0003 | The repository of the harness is renamed to s7comm-interop, and the change is merged there. Its release v0.10.0 has the images under the new names, and this repository pins them. The image of our own server is published under the new name since v0.28.0, and go-otfp uses the new name ([go-otfp PR 59](https://github.com/otfabric/go-otfp/pull/59)). Open: the engineering inventory |
+| M0 | Baseline, references, ADRs 0001 to 0003 | The repository of the harness is renamed to s7comm-interop, and the change is merged there. Its release v0.10.0 has the images under the new names, and this repository pins them. The image of our own server is published under the new name since v0.28.0, go-otfp uses the new name ([go-otfp PR 59](https://github.com/otfabric/go-otfp/pull/59)), and the engineering inventory has it. Closed |
 | M1 | 1.1 to 1.5. The clients of Snap7 and python-snap7 pass against our server with the published images of harness v0.10.0, on amd64 and arm64 | Closed. A client of a third lineage (the last part of 1.4) follows by itself |
-| M2 | 2.1, 2.2, 2.3; 2.4 in s7commctl ([PR 48](https://github.com/otfabric/s7commctl/pull/48)), not in a release yet | 2.5, and start values as bytes, which M3 needs |
+| M2 | 2.1, 2.2, 2.3; 2.4 in s7commctl, released with v0.15.0 on 2026-12-30; 2.5a, on `main` and not in a release yet | 2.5b, 2.5c, and start values as bytes, which M3 needs |
 | M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture. Slice 1, the session over TLS, in module [plus](../plus/README.md), without a test on a CPU | Slice 2, browsing. It runs beside the classic work and waits for none of it |
 | M3 to M6 | | not started |
 
@@ -111,7 +111,9 @@ Fixtures for timers, counters and the engineering services (I3) come with 1.3 an
 | 2.2 | Layout of data blocks with standard access by the documented rules; the manifest; the states declared, computed and verified; the canonical form. The fourth state, given, comes with the tags of 2.3, whose address is their declaration |
 | 2.3 | The reader for the XML of TIA Portal Openness: data blocks with their numbers, user-defined types, tag tables with the state given, user constants. The offsets that an export with `WithReadOnly` has are kept and not used until there is such an export to test with (gap P5) |
 | 2.4 | `s7commctl project inspect`, `validate`, `diff` |
-| 2.5 | Package `gen` and `s7commctl generate go`: types, typed names, and a write method only where the layout is verified |
+| 2.5a | Packages `gen` and `typed`: types, typed names that can be read, the list of what was left out. No write |
+| 2.5b | Names that can also be written. A review of its own, before code: only for a `verified` layout, and what the project says about access from outside, a check of the block before the first write, and which part of a block one write may touch are decided there |
+| 2.5c | `s7commctl generate go`, when a release has 2.5a |
 
 A first check was made for this plan: a calculator written after Siemens' pages gave the measured offset for all 624 values in 29 data blocks of a public set, and refused two blocks with types of unknown size. The ADR has the details and what is still open.
 
@@ -157,6 +159,8 @@ A hardening round after engineering ADR-0023 with the skill `otfabric-hardening-
 Download of blocks, forcing, start and stop of a CPU, changes of protection, tools for passwords, the session-key kind of S7commPlus, safety programs, benchmarks against other libraries, an exporter for a metrics system, buying hardware.
 
 ## Every release
+
+The maintainer approves a release candidate by its commit. When code changes after that, also for a reason that was asked for, the new commit needs a new approval before it is tagged; only documentation may differ.
 
 1. `make check` and the interoperability suite pass on amd64 and arm64, without a skipped test.
 2. Each new wire format has its source named, a decoder with limits and a fuzz target.
