@@ -35,7 +35,8 @@ var ErrClosed = errors.New("client closed")
 // applied the write, or not: the client cannot know. For WriteMulti it is
 // matched by the error of each item of the request in flight. A write
 // refused before anything was sent, or whose answer arrived, does not
-// match it. Since v0.26.0.
+// match it. Since v0.26.0. The items of WriteItems match it also when an
+// answer arrived that does not match its request: it says nothing about them.
 var ErrOutcomeUnknown = errors.New("outcome unknown: the write request was sent, its answer was not read")
 
 // ErrProtocolFailure marks errors from COTP/S7 decode, parse, or header validation (for ReadStatus classification).

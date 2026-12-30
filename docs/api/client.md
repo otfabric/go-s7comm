@@ -138,10 +138,16 @@ var ErrNotConnected = errors.New("not connected")
 ErrNotConnected is returned when an operation requires an active connection but the client is not connected.
 
 ```go
+var ErrNotSent = errors.New("not sent")
+```
+
+ErrNotSent is matched by the error of an item that WriteItems did not send, because the call ended before its request.
+
+```go
 var ErrOutcomeUnknown = errors.New("outcome unknown: the write request was sent, its answer was not read")
 ```
 
-ErrOutcomeUnknown is matched (errors.Is), besides the error that ended the exchange, by the error of a write job (WriteArea, WriteMulti, and the other calls that send Write Var) that the client gave up after its request was sent: its context ended, WithRequestTimeout passed, or the transport failed (the session ends, see Connect). The PLC may have applied the write, or not: the client cannot know. For WriteMulti it is matched by the error of each item of the request in flight. A write refused before anything was sent, or whose answer arrived, does not match it. Since v0.26.0.
+ErrOutcomeUnknown is matched (errors.Is), besides the error that ended the exchange, by the error of a write job (WriteArea, WriteMulti, and the other calls that send Write Var) that the client gave up after its request was sent: its context ended, WithRequestTimeout passed, or the transport failed (the session ends, see Connect). The PLC may have applied the write, or not: the client cannot know. For WriteMulti it is matched by the error of each item of the request in flight. A write refused before anything was sent, or whose answer arrived, does not match it. Since v0.26.0. The items of WriteItems match it also when an answer arrived that does not match its request: it says nothing about them.
 
 ```go
 var ErrProtocolFailure = errors.New("protocol failure")
@@ -377,6 +383,16 @@ func (c *Client) ReadInputs(ctx context.Context, offset, size int) (*ReadResult,
 
 ReadInputs reads from the input area. Returns \*ReadResult; use result.OK() and result.Data.
 
+#### func (Client) ReadItems
+
+```go
+func (c *Client) ReadItems(ctx context.Context, items []model.Item) ([]*ReadResult, error)
+```
+
+ReadItems reads typed items in as few Read Var requests as it can pack them into: at most 20 items each, within the negotiated PDU. The order of the requests is not the order of the items. An item too large for one answer is read in several requests, cut between elements; its bytes are then not of one moment.
+
+It returns one result per item, in order and never nil. Data holds Item.Size() bytes, big-endian, to decode with package model/codec; a bit is one byte, 0 or 1. An item that the PLC refuses, or answers in a way that does not match, fails alone, and so does a request refused as a whole with the items in it. A transport failure or the end of ctx fails every item not read completely by then. Nothing is read twice. An invalid item returns a \*ValidationError and sends nothing.
+
 #### func (Client) ReadMerkers
 
 ```go
@@ -440,6 +456,16 @@ func (c *Client) WriteDBBit(ctx context.Context, dbNumber, byteOffset, bitOffset
 ```
 
 WriteDBBit writes DBNumber.DBXByteOffset.BitOffset using native BIT transport.
+
+#### func (Client) WriteItems
+
+```go
+func (c *Client) WriteItems(ctx context.Context, items []ItemWrite) ([]WriteResult, error)
+```
+
+WriteItems writes typed items in order, packed into Write Var requests of at most 20 items within the negotiated PDU. An item too large for one request is written in several, cut between elements, and ends at its first refused part.
+
+It returns one result per item, in order. An item that the PLC refuses does not stop the others; neither does a request refused as a whole. After a failure of the transport, the end of ctx or an answer that does not match its request nothing more is sent: the call returns that error, the items of the request in flight are unknown, and those after it not-sent. Nothing is written twice. An invalid item returns a \*ValidationError and sends nothing.
 
 #### func (Client) WriteMulti
 
@@ -658,6 +684,17 @@ func Discover(ctx context.Context, cidr string, opts ...DiscoverOption) ([]Disco
 ```
 
 Discover scans an IPv4 CIDR range for S7 devices. Only IPv4 CIDRs are supported; IPv6 is rejected. Results are returned in the same order as the CIDR addresses.
+
+### type ItemWrite
+
+```go
+type ItemWrite struct {
+	Item model.Item
+	Data []byte
+}
+```
+
+ItemWrite is a typed item and its data, for WriteItems: Item.Size() bytes, big-endian, as the Encode functions of package model/codec return them; for a bit one byte, 0 or 1.
 
 ### type Logger
 
@@ -1214,3 +1251,43 @@ type WriteItem struct {
 ```
 
 WriteItem is one area and the bytes to write there, for WriteMulti (two bytes per element on the timer and counter areas).
+
+### type WriteResult
+
+```go
+type WriteResult struct {
+	Status WriteStatus
+	// Confirmed is the number of bytes from the start of the item that the PLC
+	// confirmed. It is less than the size of the item when Status is not
+	// written, and more than 0 then only for an item written in several requests:
+	// that item is partly written.
+	Confirmed  int
+	ReturnCode byte  // the item return code of a refused item; 0 when its request was refused as a whole
+	Err        error // nil only when written
+}
+```
+
+WriteResult is the outcome of one item of WriteItems.
+
+### type WriteStatus
+
+```go
+type WriteStatus string
+```
+
+WriteStatus says what is known about a write of one item.
+
+```go
+const (
+	// WriteStatusWritten: the PLC confirmed every byte.
+	WriteStatusWritten WriteStatus = "written"
+	// WriteStatusRefused: the PLC refused the item, or the request it was in.
+	WriteStatusRefused WriteStatus = "refused"
+	// WriteStatusUnknown: the request was sent and no answer that matches it was
+	// read. The PLC may have written the item. Err matches ErrOutcomeUnknown.
+	WriteStatusUnknown WriteStatus = "unknown"
+	// WriteStatusNotSent: the call ended before the item was sent. Err matches
+	// ErrNotSent.
+	WriteStatusNotSent WriteStatus = "not-sent"
+)
+```

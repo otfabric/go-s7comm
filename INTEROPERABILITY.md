@@ -34,19 +34,23 @@ Upstream versions are from snap7-interop `versions.yaml` at v0.9.0.
 | `typed-values` | DB and markers with typed initial values | pass | pass |
 | `unaligned-range` | unaligned multi-byte reads | pass | pass |
 | `write-cycle` | write, read back, final state | pass | pass |
-| `multi-item-read` | `ReadMulti` over every area, odd lengths, per-item `0x05` and `0x0A`, 20 items; bit items with `ReadBit` | pass | pass |
-| `multi-item-write` | `WriteMulti` with a refused item among accepted ones, read back with `ReadMulti`; bit items with `WriteBit` | pass | pass |
-| `multi-item-read-only` | `WriteMulti` with items for a read-only DB among read-write items | pass | pass |
-| `word-lengths` | the bytes of CHAR, WORD, INT, DWORD, DINT and REAL items, read and written as bytes | pass | pass |
+| `multi-item-read` | `ReadItems`, bits included, and `ReadMulti` over every area, odd lengths, per-item `0x05` and `0x0A`, 20 items | pass | pass |
+| `multi-item-write` | `WriteItems`, bits included, with a refused item among accepted ones, read back with `ReadItems` and `ReadMulti` | pass | pass |
+| `multi-item-read-only` | `WriteItems` with items for a read-only DB among read-write items | pass | pass |
+| `word-lengths` | CHAR, WORD, INT, DWORD, DINT and REAL items, read and written with their type, alone and in one job | pass | pass |
 | `pdu-negotiation` | `WithMaxPDU` 480, 960 and 2000, `PDUSize` 480 | pass | pass |
 | `large-write` | a 452-byte write and a 462-byte read, one full PDU each | pass | pass |
 | `block-list` | `BlockCounts` of every type | pass | pass |
 
-Recorded: a local `make interop` against the v0.9.0 images (linux/arm64) on 2026-12-14: all 22 fixtures passed on both peers.
+`TestSnapInteropTypedItems` adds what the fixtures leave out: DINT writes, a REAL array over two requests, eight bits of one byte and random typed items, written with `WriteItems`, compared as bytes with `ReadDB`, and read back with `ReadItems`. It passes on both peers.
+
+Recorded: a local `make interop` against the v0.9.0 images (linux/arm64) on 2026-12-30: all 22 fixtures and the typed items passed on both peers.
 
 ## Differences that the fixtures normalise
 
-- The client addresses bytes only: it sends no CHAR, WORD, INT, DWORD, DINT or REAL item, and no bit item in a multi-item job. `word-lengths` therefore checks that the servers hold the same bytes, read and written as bytes, and the bit items of the multi-item fixtures are read and written with `ReadBit` and `WriteBit`. That the servers answer the typed items alike is shown by snap7-interop's own probe.
+- DINT data is written as INTEGER (`0x05`, length in bits). Both peers refuse it as DINTEGER (`0x06`) with the length in bytes, and native Snap7 answers a DINT read with `0x05`. No recorded client writes a DINT.
+- Native Snap7 finds the item after a REAL or CHAR item of a Write Var job in the wrong place, because it takes a length in bytes for one in bits, and refuses it with `0x07` ([LIMITATIONS.md](LIMITATIONS.md)). Snap7's client sends the same bytes as this module. `TestSnapInteropTypedItems` ends its calls to native Snap7 after such an item; python-snap7 takes them all in one call.
+- Native Snap7 at the pinned revision ends with SIGSEGV on multi-item reads of a fixture with a read-only area: in its callback mode it clears a whole PDU for each item, past the end of its answer. The first such read of a connection was answered in every run, the second never. `multi-item-read-only` therefore reads once from native Snap7, with `ReadItems`, and not a second time with `ReadMulti`. Snap7's current source clears the item only.
 - `pdu-negotiation` asks for 480 bytes or more. Below 480, native Snap7 grants 480 whatever is asked and python-snap7 grants the smaller size (snap7-interop `docs/COMPATIBILITY.md`), so the fixtures do not cover it.
 
 - A rejected write to read-only memory is reported by both adapters as item code `0x0A`, normalised to `address-out-of-range`. Stock Snap7 has no code for refused access (`0x03`), so this suite does not exercise it against the peers; the Self-interop workflow does, against go-s7comm's own server.

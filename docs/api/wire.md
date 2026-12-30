@@ -404,6 +404,14 @@ func EncodeReadVarResponse(pduRef uint16, items []ReadVarResult) ([]byte, error)
 
 EncodeReadVarResponse builds the Ack-Data answer to Read Var. At most MaxReadVarItems items.
 
+### func EncodeReadVarTypedRequest
+
+```go
+func EncodeReadVarTypedRequest(pduRef uint16, items []S7AnyItem) ([]byte, error)
+```
+
+EncodeReadVarTypedRequest creates one Read Var request for typed items. No items, more than MaxReadVarItems, or an item EncodeS7AnyItem refuses returns ErrOutOfRange.
+
 ### func EncodeS7Any
 
 ```go
@@ -419,6 +427,14 @@ func EncodeS7AnyBit(addr S7AnyBitAddress) ([]byte, error)
 ```
 
 EncodeS7AnyBit encodes a one-bit S7ANY address (transport BIT, element count 1). Start is ByteOffset\*8+BitOffset (already in bits; not multiplied again). A field that does not fit returns ErrOutOfRange (ValidateS7AnyBitAddress).
+
+### func EncodeS7AnyItem
+
+```go
+func EncodeS7AnyItem(it S7AnyItem) ([]byte, error)
+```
+
+EncodeS7AnyItem encodes a typed S7ANY address. A field that does not fit, a transport size without elements of a known size, a bit on another type than BIT, more than one bit, a timer or counter type on another area (or the reverse), and an item that ends past the last address return ErrOutOfRange. Like EncodeS7Any it does not check the area code: see ValidateArea.
 
 ### func EncodeS7Header
 
@@ -515,6 +531,14 @@ func EncodeWriteVarResponse(pduRef uint16, codes []byte) ([]byte, error)
 ```
 
 EncodeWriteVarResponse builds the Ack-Data answer to Write Var: one return code per item. At most MaxReadVarItems items.
+
+### func EncodeWriteVarTypedRequest
+
+```go
+func EncodeWriteVarTypedRequest(pduRef uint16, items []WriteVarTypedItem) ([]byte, error)
+```
+
+EncodeWriteVarTypedRequest creates one Write Var request for typed items. Every value but the last is padded to an even length; no recorded client pads the last. A value whose length is not the size of its item, one longer than MaxWriteVarBytes, a BIT value other than 0 and 1, and whatever EncodeReadVarTypedRequest refuses return ErrOutOfRange.
 
 ### func ErrClassString
 
@@ -651,6 +675,14 @@ func SyntaxIDString(syntax byte) string
 ```
 
 SyntaxIDString returns a display name for the variable specification syntax ID. Unknown IDs return hex.
+
+### func TransportElementSize
+
+```go
+func TransportElementSize(transportSize byte) int
+```
+
+TransportElementSize is the number of bytes of one element of a request transport size: 1 for BIT (sent as one byte), BYTE and CHAR, 2 for WORD, INT, TIMER and COUNTER, 4 for DWORD, DINT and REAL, and 0 for any other.
 
 ### func ValidateArea
 
@@ -965,6 +997,29 @@ type S7AnyBitAddress struct {
 
 S7AnyBitAddress is a single-bit S7ANY address. BitOffset must be 0..7.
 
+### type S7AnyItem
+
+```go
+type S7AnyItem struct {
+	Area          byte
+	TransportSize byte
+	DBNumber      int
+	Start         int // byte offset; the element number for timers and counters
+	Bit           int // 0 to 7 for TransportSizeBit, 0 for every other type
+	Count         int // elements, at least 1; 1 for TransportSizeBit
+}
+```
+
+S7AnyItem is an S7ANY address with a type: Count elements of a request transport size (TransportSize\* constants, or AreaTimer and AreaCounter on those areas). S7AnyAddress and S7AnyBitAddress are its BYTE and BIT cases.
+
+#### func (S7AnyItem) Size
+
+```go
+func (it S7AnyItem) Size() int
+```
+
+Size is the number of data bytes of the item.
+
 ### type S7Error
 
 ```go
@@ -1207,3 +1262,14 @@ type WriteVarItem struct {
 ```
 
 WriteVarItem is one item of a Write Var request: where, and the bytes to write there (two per element on the timer and counter areas).
+
+### type WriteVarTypedItem
+
+```go
+type WriteVarTypedItem struct {
+	Item  S7AnyItem
+	Value []byte
+}
+```
+
+WriteVarTypedItem is one typed item of a Write Var request and its data: Item.Size() bytes, big-endian; for a BIT one byte, 0 or 1.
