@@ -35,6 +35,11 @@ type session struct {
 	id      uint64
 	seq     uint64
 	ref     uint16
+
+	// Answers of the engineering services in several packets.
+	open     [maxOpenAnswers]openAnswer
+	nextOpen int
+	units    byte
 }
 
 // handle answers one S7 PDU. keep is false when the header itself cannot
@@ -57,9 +62,7 @@ func (s *session) handle(req []byte) (out []byte, keep bool) {
 	param := req[wire.S7HeaderSize : wire.S7HeaderSize+paramLen]
 	data := req[wire.S7HeaderSize+paramLen:]
 	if rosctr.IsUserdata() {
-		s.log.Debug("s7 user data not implemented", "pduRef", ref)
-		s.observeJob(OutcomeNotServed, param, true, 0)
-		return s.userdataNotImplemented(ref, param), true
+		return s.userdata(ref, param, data), true
 	}
 	if !rosctr.IsJob() || paramLen == 0 {
 		s.log.Debug("s7 PDU is not a job", "pduRef", ref, "rosctr", byte(rosctr))

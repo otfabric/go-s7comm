@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Block type codes for S7: the ASCII character a CPU uses for the type in
@@ -139,6 +140,9 @@ type BlockInfoData struct {
 	Name         string
 	Version      string // header version, "major.minor"
 	Checksum     uint16
+	// When the code and the interface were last changed, in the CPU's clock,
+	// which has no zone: the values are in UTC. Zero when the CPU gives none.
+	CodeTime, InterfaceTime time.Time
 }
 
 // blockInfoSize is the length of a block info record up to the checksum.
@@ -177,6 +181,8 @@ func ParseBlockInfoResponse(payload []byte) (BlockInfoData, error) {
 		Name:         text(b[58:66]),
 		Version:      strconv.Itoa(int(b[66]>>4)) + "." + strconv.Itoa(int(b[66]&0x0f)),
 		Checksum:     binary.BigEndian.Uint16(b[68:70]),
+
+		CodeTime: parseBlockTime(b[22:28]), InterfaceTime: parseBlockTime(b[28:34]),
 	}, nil
 }
 

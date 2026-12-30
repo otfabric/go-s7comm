@@ -21,7 +21,7 @@ The arrows follow the import graph (`go list -f '{{.Imports}}' ./...`).
              go-tpkt  (TPKT framing; a dependency of go-cotp only)
 ```
 
-`server` (the in-memory test server) imports `wire` and go-cotp, like `client`, and nothing else of this module.
+`server` (the in-memory test server) imports `wire`, `model` and go-cotp, like `client`, and nothing else of this module but `internal/panicval`.
 
 - **`client`** owns the connection: TCP dial (by the `WithDialer` function when one is set; the scan helpers `Discover`, `ProbeRackSlots` and `CompareRead` take their own: `WithDiscoverDialer`, `RackSlotProbeRequest.Dialer`, `CompareReadRequest.Dialer`), COTP connect through go-cotp, S7 setup communication, and every request/response exchange.
 - **`wire`** encodes and parses S7 PDUs and TSAPs. It performs no I/O. It is strict on framing and declared lengths and leaves semantic interpretation to `client` and `model` ([wire/doc.go](wire/doc.go)).

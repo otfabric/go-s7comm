@@ -11,7 +11,9 @@
 // dissector names them the same way): 0x0A object does not exist, 0x05 invalid address, 0x06 data type not supported, 0x07
 // data type inconsistent, 0x03 accessing the object not allowed (read-only
 // area, timers, counters); header error 0x8500 for an answer past the PDU and 0x8104 (service
-// not implemented) for other jobs and user data. It accepts any rack, slot
+// not implemented) for other jobs and user data. Once the application has given
+// the values (SetIdentity, SetCPUState, SetSZL, SetBlocks) it also answers reads
+// of system status lists and block counts, lists and info. It accepts any rack, slot
 // and TSAP unless Config.Admit refuses the connection. A PDU whose header
 // cannot be read closes the connection. It is test infrastructure, not a
 // PLC: there is no program, timers and counters do not run, and there is no

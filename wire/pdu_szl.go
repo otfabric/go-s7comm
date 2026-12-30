@@ -135,6 +135,7 @@ type UserdataParam struct {
 	Group       byte   // function group
 	Subfunction byte   //
 	Sequence    byte   // sequence number, echoed in a follow-up request
+	UnitRef     byte   // data unit reference: the same in every packet of an answer, 0 in an answer of one packet
 	More        bool   // last data unit 0x01: more data follows
 	ErrorCode   uint16 // 0 when no error
 }
@@ -148,6 +149,7 @@ func ParseUserdataParam(param []byte) (*UserdataParam, error) {
 		Group:       param[5] & 0x0f,
 		Subfunction: param[6],
 		Sequence:    param[7],
+		UnitRef:     param[8],
 		More:        param[9] != 0x00,
 		ErrorCode:   binary.BigEndian.Uint16(param[10:12]),
 	}, nil

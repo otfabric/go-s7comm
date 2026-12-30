@@ -114,7 +114,7 @@ Each gap has the milestone that closes it and where its result will be verified.
 
 | ID | Gap | Today | Verified by |
 |---|---|---|---|
-| S1 | Read-only engineering services: SZL identity and state, block counts, lists and info, diagnostic buffer. All are answered `0x8104` | `LIMITATIONS.md` | captures: the requests and answers of two CPUs exist byte for byte. Snap7 and python-snap7 clients as peers, once the harness has a client role (I1) |
+| S1 (closed by pull request 1.3) | Read-only engineering services: SZL identity and state, block counts, lists and info, diagnostic buffer. All are answered `0x8104` | `LIMITATIONS.md` | captures: the requests and answers of two CPUs exist byte for byte. Snap7 and python-snap7 clients as peers, once the harness has a client role (I1) |
 | S2 | A data model with names and types, start values, and values that change | bytes registered by the host | twin; peers read it |
 | S3 | Faults on demand: late or lost answers, refusals, a lost connection, a changed project | none; tests build their own | own tests |
 | S4 | No third-party client has been run against the server | `LIMITATIONS.md`, "Verification" | I1 |
