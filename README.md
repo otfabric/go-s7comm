@@ -332,7 +332,7 @@ This pulls pinned GHCR image digests, starts both containers per fixture, and ru
 
 ```sh
 # Against the latest published go-s7comm server (the Self-interop workflow, run by hand)
-SNAP_INTEROP_SERVERS=otfabric SNAP_INTEROP_OTFABRIC_IMAGE=ghcr.io/otfabric/snap7-interop-otfabric:latest make interop
+SNAP_INTEROP_SERVERS=otfabric SNAP_INTEROP_OTFABRIC_IMAGE=ghcr.io/otfabric/s7comm-interop-otfabric:latest make interop
 ```
 
 ## License
