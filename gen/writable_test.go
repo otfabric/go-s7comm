@@ -355,6 +355,10 @@ func TestMarker(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	b := bytes.Replace(files(t, "testdata/writes", "manifest.json")[0].Data, []byte(`"number": 20,`), nil, 1)
+	if _, err := gen.Marker(read(t, sources), manifest(t, "m.json", b), "Drive"); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "no number") {
+		t.Errorf("no number: %v", err)
+	}
 	if _, err := gen.Marker(read(t, sources), m, "Nothing"); err == nil {
 		t.Error("a marker for no data block")
 	}

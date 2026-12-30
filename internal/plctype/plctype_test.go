@@ -3,8 +3,11 @@
 package plctype
 
 import (
+	"encoding/hex"
 	"errors"
+	"math"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-s7comm/model/codec"
 	"github.com/otfabric/go-s7comm/project"
@@ -43,6 +46,56 @@ func TestTypes(t *testing.T) {
 	}
 	if s := Text(project.Type{Kind: project.KindUser, Name: "T"}); s != "Struct" {
 		t.Error(s)
+	}
+}
+
+// The bytes are written down by hand from the forms in the value table of API.md. No
+// other type can be written.
+func TestEncode(t *testing.T) {
+	want := map[string]struct {
+		v any
+		b string
+	}{
+		"Bool": {true, "01"}, "Byte": {byte(0xA1), "a1"}, "USInt": {uint8(200), "c8"}, "SInt": {int8(-2), "fe"},
+		"Word": {uint16(0xA1B2), "a1b2"}, "UInt": {uint16(258), "0102"}, "Int": {int16(-2), "fffe"},
+		"DWord": {uint32(0xA1B2C3D4), "a1b2c3d4"}, "UDInt": {uint32(16909060), "01020304"}, "DInt": {int32(-2), "fffffffe"},
+		"LWord": {uint64(0xA1B2C3D4E5F60718), "a1b2c3d4e5f60718"}, "ULInt": {uint64(258), "0000000000000102"}, "LInt": {int64(-2), "fffffffffffffffe"},
+		"Real": {float32(25.5), "41cc0000"}, "LReal": {1.5, "3ff8000000000000"},
+		"Time": {5 * time.Second, "00001388"}, "LTime": {time.Microsecond, "00000000000003e8"},
+	}
+	for name, e := range elementary {
+		test, ok := want[name]
+		if ok != e.Writable() {
+			t.Errorf("%s: writable is %t", name, e.Writable())
+		}
+		if !ok {
+			continue
+		}
+		b, err := e.Encode(test.v)
+		if err != nil || hex.EncodeToString(b) != test.b || len(b) != e.Size {
+			t.Errorf("%s: %x, %v, want %s", name, b, err, test.b)
+			continue
+		}
+		if e.Bool() {
+			continue
+		}
+		if v, err := e.Parse(b); err != nil || v.Interface() != test.v {
+			t.Errorf("%s: read back as %v, %v", name, v, err)
+		}
+	}
+	if b, err := elementary["Bool"].Encode(false); err != nil || hex.EncodeToString(b) != "00" {
+		t.Errorf("false: %x, %v", b, err)
+	}
+	for name, v := range map[string]any{"Real": float32(math.NaN()), "LReal": math.Inf(-1), "Time": time.Nanosecond} {
+		if b, err := elementary[name].Encode(v); err == nil || b != nil {
+			t.Errorf("%s: %v is %x", name, v, b)
+		}
+	}
+	for _, text := range []string{"HW_IO", "OB_ANY", "String[4]", "WString[4]"} {
+		typ, err := Parse(text)
+		if e, ok := Lookup(typ); err != nil || !ok || e.Writable() {
+			t.Errorf("%s can be written, or is no type: %v", text, err)
+		}
 	}
 }
 

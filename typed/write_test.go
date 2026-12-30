@@ -521,6 +521,9 @@ func TestWritableMapping(t *testing.T) {
 		Marker [5]uint32 `s7:"0.0" s7type:"Array[0..4] of DWord" s7step:"4.0" s7name:"LayoutMarker"`
 		Set    float32   `s7:"20.0" s7type:"Real" s7name:"Set"`
 	}
+	type alone struct {
+		Set float32 `s7:"0.0" s7type:"Real" s7name:"Set"`
+	}
 	small := func(size int) typed.Block {
 		return typed.Block{Name: "B", Number: 1, Size: size, Layout: "verified", Digest: valveDigest}
 	}
@@ -542,6 +545,7 @@ func TestWritableMapping(t *testing.T) {
 		"the zero block":       whole(typed.ReadOnly[valveDB]{}),
 		"the zero value":       attempt(typed.Writable[float32]{}),
 		"no marker":            attempt(typed.WritableMember[float32](typed.Whole[unmarked](small(6)), "0.0", "Set")),
+		"one member":           attempt(typed.WritableMember[float32](typed.Whole[alone](small(4)), "0.0", "Set")),
 		"a marker of Real":     attempt(typed.WritableMember[float32](typed.Whole[named](small(24)), "0.0", "Set")),
 		"a marker before it":   attempt(typed.WritableMember[float32](typed.Whole[first](small(24)), "20.0", "Set")),
 		"another place":        attempt(typed.WritableMember[float32](valve, "4.0", "Set")),

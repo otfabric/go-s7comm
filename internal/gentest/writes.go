@@ -34,7 +34,7 @@ func DriveImage() []byte {
 
 // WriteDrive writes each value that the generated code can write, to a controller with
 // DriveImage, and compares every bit of the data block after each one.
-func WriteDrive(ctx context.Context, t *testing.T, c *client.Client) {
+func WriteDrive(ctx context.Context, t testing.TB, c *client.Client) {
 	t.Helper()
 	image := DriveImage()
 	read := func() []byte {
@@ -44,15 +44,18 @@ func WriteDrive(ctx context.Context, t *testing.T, c *client.Client) {
 			err = res.Err()
 		}
 		if err != nil {
-			t.Fatal(err)
+			t.Errorf("%v", err)
+			return nil
 		}
 		return res.Data
 	}
 	if err := writes.Drive.Block().CheckMarker(ctx, c); err != nil {
-		t.Fatal(err)
+		t.Errorf("%v", err)
+		return
 	}
 	if got := read(); !bytes.Equal(got, image) {
-		t.Fatalf("the controller starts with\n%x, want\n%x", got, image)
+		t.Errorf("the controller starts with\n%x, want\n%x", got, image)
+		return
 	}
 	allowed := 0
 	wr := typed.NewWriter(c, func(context.Context, typed.Operation) error { allowed++; return nil })
@@ -115,7 +118,7 @@ func WriteDrive(ctx context.Context, t *testing.T, c *client.Client) {
 	// The program of the PLC, or a project that was loaded, changes the marker. Every
 	// other thing stays, also the length.
 	if err := c.WriteDB(ctx, writes.Drive.Block().Number, markerAt+19, []byte{0x12}); err != nil {
-		t.Fatal(err)
+		t.Errorf("%v", err)
 	}
 	image[markerAt+19] = 0x12
 	if o, err := writes.DriveSetpointWritable.Write(ctx, wr, 2); o != typed.OutcomeNotSent || !errors.Is(err, typed.ErrMarker) {

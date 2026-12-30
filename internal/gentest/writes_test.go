@@ -20,9 +20,9 @@ import (
 )
 
 // serveDrive is serve with the data block that can be written, and its length.
-func serveDrive(t *testing.T, pdu int, image []byte) (*server.Server, *client.Client) {
+func serveDrive(t *testing.T, config server.Config, image []byte) (*server.Server, *client.Client) {
 	t.Helper()
-	srv, c := serve(t, pdu, nil)
+	srv, c := serve(t, config, nil)
 	if err := srv.RegisterDB(20, image, server.AreaOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +38,52 @@ func serveDrive(t *testing.T, pdu int, image []byte) (*server.Server, *client.Cl
 
 func TestWriteDrive(t *testing.T) {
 	for _, pdu := range []int{240, 960} {
-		_, c := serveDrive(t, pdu, DriveImage())
+		_, c := serveDrive(t, server.Config{MaxPDUSize: pdu}, DriveImage())
 		WriteDrive(t.Context(), t, c)
+	}
+}
+
+// The comparison sees a controller that does something else than it was told.
+func TestWriteDriveFails(t *testing.T) {
+	image := DriveImage()
+	image[40] ^= 1
+	stale := DriveImage()
+	stale[markerAt+4] ^= 1
+	var srv *server.Server
+	for name, test := range map[string]struct {
+		image   []byte
+		onWrite func(it server.Item, data []byte) byte
+	}{
+		"another start":  {image, nil},
+		"another marker": {stale, nil},
+		"another value": {DriveImage(), func(_ server.Item, data []byte) byte {
+			data[0] ^= 1
+			return wire.RetCodeSuccess
+		}},
+		"a bit of a neighbour": {DriveImage(), func(server.Item, []byte) byte {
+			if err := srv.Write(server.AreaDB, 20, 80, []byte{0xA4}); err != nil {
+				t.Error(err)
+			}
+			return wire.RetCodeSuccess
+		}},
+		"no write at all": {DriveImage(), func(server.Item, []byte) byte { return wire.RetCodeAccessFault }},
+	} {
+		var config server.Config
+		if test.onWrite != nil {
+			config.OnWrite = func(_ context.Context, it server.Item, data []byte) byte { return test.onWrite(it, data) }
+		}
+		var c *client.Client
+		srv, c = serveDrive(t, config, test.image)
+		f := &failures{TB: t}
+		if WriteDrive(t.Context(), f, c); f.n == 0 {
+			t.Errorf("%s is not seen", name)
+		}
+	}
+	_, c := serveDrive(t, server.Config{}, DriveImage())
+	_ = c.Close()
+	f := &failures{TB: t}
+	if WriteDrive(t.Context(), f, c); f.n == 0 {
+		t.Error("a closed client is not seen")
 	}
 }
 
@@ -90,7 +134,7 @@ func TestSameLengthRevision(t *testing.T) {
 	}
 	yes := func(context.Context, typed.Operation) error { return nil }
 	for name, image := range map[string][]byte{"renewed": renewed, "missing": append(DriveImage()[:markerAt], make([]byte, 20)...)} {
-		srv, c := serveDrive(t, 480, bytes.Clone(image))
+		srv, c := serveDrive(t, server.Config{}, bytes.Clone(image))
 		if err := writes.Drive.Block().Check(t.Context(), c); err != nil {
 			t.Fatalf("%s: the length is not the same: %v", name, err)
 		}
@@ -107,7 +151,7 @@ func TestSameLengthRevision(t *testing.T) {
 	}
 	// and code that was there before cannot see it: LIMITATIONS.md and ADR 0004 say so.
 	// This is here so that nobody takes it for something that is prevented.
-	_, c := serveDrive(t, 480, DriveImage())
+	_, c := serveDrive(t, server.Config{}, DriveImage())
 	if o, err := writes.DriveSetpointWritable.Write(t.Context(), typed.NewWriter(c, yes), 1); o != typed.OutcomeAcknowledged || err != nil {
 		t.Errorf("a stale marker is seen now: change what the documents say. %s, %v", o, err)
 	}
