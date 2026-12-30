@@ -1209,7 +1209,16 @@ What gets a name that can be read:
 - **Arrays** begin at 0 in Go. `s7type` has the limits of the PLC, and the names in errors use them.
 - **Go types** are those of the [value table](#value-encodersdecoders); a counter is a `uint16`. STRING and CHAR are bytes in the code page of the project.
 - **`Read`** of a value larger than one answer takes several requests, so its bytes are not all of one moment. Bytes that are no value of their type, such as a DATE_AND_TIME that was never set, give a `typed.ValueErrors` with the name of each; every other value is there.
-- **`Block.Check`** asks the controller for the length of the data block and refuses another one (`typed.ErrBlock`). Nothing calls it by itself. An equal length does not prove that it is the same block, and a controller that does not tell gives another error. Every recorded length, from S7-300 CPUs, is even, so one byte more than an odd length is accepted; no S7-1200 or S7-1500 was recorded with this service.
+- **`Block.Check`** asks the controller for the length of the data block. Nothing calls it by itself. It has three answers, and only the first is no error:
+
+  | The controller | Result |
+  |---|---|
+  | tells the length that the project has | `nil`. It does not prove that it is the same block |
+  | tells another one | `typed.ErrBlock` |
+  | does not tell, or tells what can mean both | `typed.ErrUnverified` |
+
+  Two answers can mean both. The length has 16 bits, so a block of 65,536 bytes is never verified. And one byte more than an odd length may be that length rounded up: every recorded length is even. The recordings are seven data blocks of S7-300 CPUs; none shows what an S7-1200 or S7-1500 tells, or that it tells anything.
+- **`typed.Member`** takes a data block, and not a member of one: a member of a member is a `typed.ErrMapping`. Read the structure that has it.
 - **Attributes for access from outside** (`ExternalAccessible`, `ExternalWritable`) do not change what is written: the code only reads, by address, and the controller decides whether it answers.
 
 ## Related docs

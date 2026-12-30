@@ -185,27 +185,126 @@ func TestReadFails(t *testing.T) {
 	}
 }
 
+// A member of a member would be read from the start of the data block, so there is
+// none: a wrong value without an error is the worst that this package could give.
+func TestMemberOfMember(t *testing.T) {
+	_, c := start(t)
+	// Limits is at byte 28 and High at 2 in it. Byte 2 of the block is in Speed.
+	if v, err := typed.Member[int16](plant.MotorLimits, "High").Read(t.Context(), c); !errors.Is(err, typed.ErrMapping) || v != 0 {
+		t.Errorf("Limits.High: %d, %v", v, err)
+	}
+	type outer struct {
+		Speed float32 `s7:"0.0" s7type:"Real" s7name:"Speed"`
+		First struct {
+			X int16 `s7:"0.0" s7type:"Int" s7name:"x"`
+		} `s7:"4.0" s7type:"Struct" s7name:"first"`
+	}
+	b := typed.Whole[outer](typed.Block{Name: "Motor", Number: 12, Size: 53})
+	first := typed.Member[struct {
+		X int16 `s7:"0.0" s7type:"Int" s7name:"x"`
+	}](b, "first")
+	if v, err := first.Read(t.Context(), c); err != nil || v.X != 0x0100 {
+		t.Errorf("a member that is a structure: %+v, %v", v, err)
+	}
+	if v, err := typed.Member[int16](first, "x").Read(t.Context(), c); !errors.Is(err, typed.ErrMapping) || v != 0 {
+		t.Errorf("first.x: %d, %v", v, err)
+	}
+	// The whole structure is the way to it.
+	check(t, c, plant.MotorLimits, plant.MotorDBLimits{Low: -10, High: 10})
+}
+
+// The length that the controller tells is equal, or another one, or it says nothing.
 func TestCheck(t *testing.T) {
 	srv, c := start(t)
-	b := plant.Motor.Block()
-	if err := b.Check(t.Context(), c); err == nil || errors.Is(err, typed.ErrBlock) {
-		t.Errorf("a controller that does not tell: %v", err)
-	}
-	for size, fits := range map[int]bool{52: false, 53: true, 54: true, 55: false, 0: false} {
-		info, err := wire.EncodeBlockInfoRecord(wire.BlockInfoData{Language: 5, SubBlockType: 0x0A, Number: 12, MC7Size: size})
+	tell := func(asked, number, size int) {
+		t.Helper()
+		info, err := wire.EncodeBlockInfoRecord(wire.BlockInfoData{Language: 5, SubBlockType: 0x0A, Number: number, MC7Size: size})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := srv.SetBlocks([]server.Block{{Type: wire.BlockTypeDB, Number: 12, Info: info}}); err != nil {
+		if err := srv.SetBlocks([]server.Block{{Type: wire.BlockTypeDB, Number: asked, Info: info}}); err != nil {
 			t.Fatal(err)
 		}
-		if err := b.Check(t.Context(), c); errors.Is(err, typed.ErrBlock) == fits || err != nil && fits {
-			t.Errorf("%d bytes: %v", size, err)
+	}
+	b := typed.Block{Name: "B", Number: 12, Size: 53}
+	if err := b.Check(t.Context(), c); !errors.Is(err, typed.ErrUnverified) || errors.Is(err, typed.ErrBlock) {
+		t.Errorf("a controller that does not tell: %v", err)
+	}
+	const equal, other, unknown = "equal", "other", "unknown"
+	for _, test := range []struct {
+		project, told int
+		want          string
+	}{
+		{53, 53, equal},
+		{53, 54, unknown}, // rounded up, or another block
+		{53, 52, other},
+		{53, 55, other},
+		{53, 0, other},
+		{54, 54, equal},
+		{54, 55, other},
+		{54, 53, other},
+		{1, 1, equal},
+		{1, 2, unknown},
+		{65534, 65534, equal},
+		{65534, 65535, other},
+		{65535, 65535, equal},
+		{65535, 0, unknown}, // 65,536 in 16 bits
+		{65535, 65534, other},
+		{65536, 0, unknown}, // cannot be told in 16 bits
+		{65536, 65535, unknown},
+		{65536, 53, unknown},
+	} {
+		tell(12, 12, test.told)
+		b.Size = test.project
+		err := b.Check(t.Context(), c)
+		got := equal
+		switch {
+		case errors.Is(err, typed.ErrBlock) && !errors.Is(err, typed.ErrUnverified):
+			got = other
+		case errors.Is(err, typed.ErrUnverified) && !errors.Is(err, typed.ErrBlock):
+			got = unknown
+		case err != nil:
+			got = "neither"
+		}
+		if got != test.want {
+			t.Errorf("%d bytes in the project, %d told: %s (%v), want %s", test.project, test.told, got, err, test.want)
 		}
 	}
+
+	b.Size = 53
+	tell(12, 13, 53)
+	if err := b.Check(t.Context(), c); !errors.Is(err, typed.ErrUnverified) {
+		t.Errorf("an answer about another block: %v", err)
+	}
 	b.Number = 13
-	if err := b.Check(t.Context(), c); err == nil || errors.Is(err, typed.ErrBlock) {
+	if err := b.Check(t.Context(), c); !errors.Is(err, typed.ErrUnverified) || errors.Is(err, typed.ErrBlock) {
 		t.Errorf("a block that is not there: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := b.Check(ctx, c); !errors.Is(err, typed.ErrUnverified) || !errors.Is(err, context.Canceled) {
+		t.Errorf("a call that was given up: %v", err)
+	}
+}
+
+// Check and Whole refuse the same data blocks, and Check before it asks.
+func TestInvalidBlock(t *testing.T) {
+	type one struct {
+		A bool `s7:"0.0" s7type:"Bool" s7name:"a"`
+	}
+	for _, b := range []typed.Block{
+		{}, {Number: 1}, {Number: 1, Size: -1}, {Number: 1, Size: 65537}, {Number: 1, Size: 65536 + 53},
+		{Size: 2}, {Number: -1, Size: 2}, {Number: 65536, Size: 2}, {Number: 65536 + 12, Size: 53},
+	} {
+		if err := failed(typed.Whole[one](b)); !errors.Is(err, typed.ErrMapping) {
+			t.Errorf("Whole of %+v: %v", b, err)
+		}
+		if err := b.Check(t.Context(), nil); !errors.Is(err, typed.ErrMapping) { // no client: nothing is asked
+			t.Errorf("Check of %+v: %v", b, err)
+		}
+	}
+	if err := plant.Pump.Block().Check(t.Context(), nil); !errors.Is(err, typed.ErrMapping) {
+		t.Errorf("Check for a tag: %v", err)
 	}
 }
 

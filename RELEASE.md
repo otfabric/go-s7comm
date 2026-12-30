@@ -11,7 +11,7 @@ Minor release: Go code from a Siemens project (milestone M2.5, reads). Every fun
 
 - **Package `gen`** (experimental) writes Go code from a `project.Project`, offline: a structure for each data block and PLC data type, and a typed name for each data block with a layout and a number, each of its members, and each PLC tag with an address. The same sources give the same code. It keeps the names and types of the PLC, the SHA-256 of each source, the digest of each mapping and how the offsets are known.
 - **What cannot be read is listed with the reason,** in `Code.Omitted` and at the end of the file: data blocks with optimized access or know-how protection, types and limits that are not known, blocks without a number, tags without a usable address.
-- **Package `typed`** (experimental) is what generated code reads with. `ReadOnly.Read` returns a Go type; bytes that are no value of their type are errors with their names, beside all other values. `Block.Check` compares the length of a data block with that of the project, where the CPU tells it.
+- **Package `typed`** (experimental) is what generated code reads with. `ReadOnly.Read` returns a Go type; bytes that are no value of their type are errors with their names, beside all other values. `Block.Check` compares the length of a data block with that of the project, and tells a match, a mismatch (`ErrBlock`) and what is not known (`ErrUnverified`) apart.
 
 There is no write in either package.
 

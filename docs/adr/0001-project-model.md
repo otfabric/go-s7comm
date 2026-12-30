@@ -113,7 +113,7 @@ This evidence is in [testdata/project](../../testdata/project/README.md): all so
 
 - **Reads first.** The generator has no writes yet, also for `verified` layouts: point 15 allows them, and they get a review of their own.
 - **A digest for each data block** (point 16), not one for the file: a program that uses one block is not touched by a change of another one.
-- **The length of a block** (point 17) is compared only when the program asks for it, with `typed.Block.Check`. Information about seven data blocks was recorded, all from S7-300 CPUs. In each the length, the length of the interface and 72 bytes make up the load memory, and the length is even. So a reported length that is one more than an odd computed one is accepted: that the CPU rounds up is a conclusion, and no recorded block with an odd length shows it. No recording has this answer of an S7-1200 or S7-1500.
+- **The length of a block** (point 17) is compared only when the program asks for it, with `typed.Block.Check`. Information about seven data blocks was recorded, all from S7-300 CPUs. In each the length, the length of the interface and 72 bytes make up the load memory, and the length is even. That a CPU rounds an odd length up would explain it, and no recorded block shows it. So one byte more than an odd length is neither a match nor a mismatch but not verified (`typed.ErrUnverified`), like a CPU that does not tell and a block of 65,536 bytes, which the 16 bits of the answer cannot hold. No recording has this answer of an S7-1200 or S7-1500. What is built on the check, such as writes, has to refuse what is not verified.
 
 ## Consequences
 

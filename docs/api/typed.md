@@ -22,8 +22,12 @@ var (
 	// ErrMapping: the Go type, or its tags, do not describe the value. Generated
 	// code does not have this error unless somebody changed it.
 	ErrMapping = errors.New("typed: the mapping does not fit the Go type")
-	// ErrBlock: the data block of the controller is not the one of the project.
-	ErrBlock = errors.New("typed: another data block")
+	// ErrBlock: the controller tells another length for the data block than the
+	// project has. See Block.Check.
+	ErrBlock = errors.New("typed: another length of the data block")
+	// ErrUnverified: Block.Check could not compare the length. It says nothing for
+	// the data block and nothing against it.
+	ErrUnverified = errors.New("typed: the length of the data block is not verified")
 	// ErrValue: bytes that are no value of their type. See ValueErrors.
 	ErrValue = errors.New("typed: not a value of the type")
 )
@@ -57,9 +61,16 @@ Block is a data block as the project has it.
 func (b Block) Check(ctx context.Context, c *client.Client) error
 ```
 
-Check asks the controller for the length of the data block, and returns an error that matches ErrBlock when it is not that of the project. It reads nothing of the block and changes nothing.
+Check asks the controller for the length of the data block and compares it with that of the project. It reads nothing of the block and changes nothing.
 
-Without an error the length fits, which does not prove that it is the same block: another one can have the same length. Another error than ErrBlock says that the controller did not tell, and nothing about the block. Every length that was recorded, from S7-300 CPUs, is even. So for a block with an odd length in the project one byte more is accepted too. What an S7-1200 or S7-1500 answers is not known.
+  - No error: the controller tells the same length.
+  - ErrBlock: it tells another one.
+  - ErrUnverified: not known. The controller did not tell, or its answer can mean both. The error also matches that of the client, if there is one.
+  - ErrMapping: there can be no such data block. Nothing was sent.
+
+The same length does not prove that it is the same block: another one can have it.
+
+Two answers can mean both. The length has 16 bits, so a block of 65,536 bytes cannot be verified, and nothing is sent for it. And every length that was recorded is even, so a controller may round an odd one up: one byte more than an odd length of the project is not verified. The recordings are of S7-300 CPUs. None shows what an S7-1200 or S7-1500 tells, or that it tells anything.
 
 ### type ReadOnly
 
@@ -67,6 +78,8 @@ Without an error the length fits, which does not prove that it is the same block
 type ReadOnly[T any] struct {
 
 	// in bits
+
+	// a data block, and not a part of one
 
 }
 ```
@@ -79,7 +92,7 @@ ReadOnly is a value of type T that can be read and not written: a data block, a 
 func Member[T, B any](block ReadOnly[B], name string) ReadOnly[T]
 ```
 
-Member returns one member of a data block that is a structure, by the name that it has in the PLC. An element of an array is not a member.
+Member returns one member of a data block that is a structure, by the name that it has in the PLC. block is what Whole returned: a member of a member gives ErrMapping, and so does an element of an array. Read the member that has it.
 
 #### func Tag
 

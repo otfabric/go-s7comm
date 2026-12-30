@@ -233,9 +233,10 @@ What is well formed and not understood is no error. It is in `Project.Issues`, a
 |---|---|
 | `gen.ErrName` | A name cannot be one of Go, two things get the same one, or an option names something that the project does not have |
 | `gen.ErrLimit` | The code is larger than `gen.Options.Size` |
-| `typed.ErrMapping` | The generated type was changed and does not describe the value. Nothing was sent |
+| `typed.ErrMapping` | The generated type was changed and does not describe the value, a member of a member was asked for, or there can be no data block with that number or size. Nothing was sent |
 | `typed.ErrValue` | Some bytes are no value of their type. The error is a `typed.ValueErrors` with a `typed.ValueError` for each, which has its name, and it matches the error of `model/codec`; the result has every other value |
-| `typed.ErrBlock` | `Block.Check`: the data block of the controller has another length. Any other error of `Check` says that the controller did not tell |
+| `typed.ErrBlock` | `Block.Check`: the controller tells another length for the data block than the project has |
+| `typed.ErrUnverified` | `Block.Check`: not known. The controller did not tell (the error also matches that of the client), or its answer can mean both: see [API.md](API.md#gen-and-typed). Not a match, and not a mismatch |
 
 An error of the client comes out of `typed.ReadOnly.Read` wrapped, with the name of the value before it.
 

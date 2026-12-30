@@ -46,7 +46,7 @@ Package `project` reads files and knows nothing else:
 Packages `gen` and `typed`:
 
 - **Read only.** No generated name has a write.
-- **It cannot know the controller.** Classic S7comm has no names and no types. A controller with another project answers with other bytes, and they decode to wrong values without an error. `typed.Block.Check` finds another length of the data block, where the CPU tells it.
+- **It cannot know the controller.** Classic S7comm has no names and no types. A controller with another project answers with other bytes, and they decode to wrong values without an error. `typed.Block.Check` finds another length of the data block, where the CPU tells it. Its answer is known from S7-300 CPUs only; an odd length and one of 65,536 bytes may stay unverified ([API.md](API.md#gen-and-typed)).
 - **Data blocks with optimized access cannot be read**: classic S7comm does not address them.
 - **A `computed` offset is a claim of the rules** in package `project`; its limits are under [Project files](#project-files).
 - **Whole data blocks and their members have names, single elements and members of structures have none.** An array or a structure is read as a whole.
