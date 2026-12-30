@@ -137,7 +137,7 @@ See [section 5](#5-s7commplus) and [ADR 0002](adr/0002-s7commplus-profile.md).
 
 | ID | Gap | Today |
 |---|---|---|
-| L1 | `project inspect`, `validate`, `diff`; `generate go` | none |
+| L1 (`project` closed on `main` of s7commctl, not in a release yet) | `project inspect`, `validate`, `diff`; `generate go` | no `generate go` |
 | L2 | A server from a project and a scenario, with a readiness check | `replay`, raw frames |
 | L3 | A public image `ghcr.io/otfabric/s7commctl` | none: the release has archives only |
 | L4 | Snapshots: capture, compare, validate | `record`, `compare read` |
