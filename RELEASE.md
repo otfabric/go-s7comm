@@ -2,10 +2,10 @@
 
 ## v0.28.0
 
-**Status:** draft
+**Date:** 2026-12-30
 **Previous release:** v0.27.0
 
-Minor release: values of 28 S7 data types, with errors, typed items in batches, a session that reconnects, polling, a controller profile, engineering services in the test server, and a reader for TIA Portal exports (milestones M1.1 to M1.3, M1.5 and M2.1 to M2.3 of [docs/ROADMAP.md](docs/ROADMAP.md)). Every function of v0.27.0 behaves as before and sends what it sent, with one exception in the test server, under Fixed.
+Minor release: values of 28 S7 data types, with errors, typed items in batches, a session that reconnects, polling, a controller profile, engineering services in the test server, and a reader for TIA Portal exports (milestones M1.1 to M1.5 and M2.1 to M2.3 of [docs/ROADMAP.md](docs/ROADMAP.md)). Every function of v0.27.0 behaves as before and sends what it sent, with one exception in the test server, under Fixed.
 
 ### Added
 
