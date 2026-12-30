@@ -1,0 +1,714 @@
+// SPDX-License-Identifier: MIT
+
+package project
+
+import (
+	"encoding/xml"
+	"errors"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const (
+	maxToken = 1 << 20 // bytes of one tag, or of one text
+	maxNest  = 256     // of XML elements in each other
+)
+
+// interfaces are the versions of the format of members that are known: those of
+// TIA Portal V14 SP1 to V21.
+var interfaces = []string{"v2", "v3", "v4", "v5"}
+
+const interfaceSpace = "http://www.siemens.com/automation/Openness/SW/Interface/"
+
+// xmlReader reads one XML file, element by element. A method that is called for an
+// element reads all of it.
+type xmlReader struct {
+	*reader
+	file   string
+	offset int // of the byte that the decoder reads next
+	token  int // where the token starts that it reads
+	dec    *xml.Decoder
+	nest   int
+	levels []level       // of the member that is read, from the outermost
+	starts *[]StartValue // of the block or type that is read
+}
+
+// level is a member on the way to the one that is read.
+type level struct {
+	name string
+	dims int // of the array that it is
+}
+
+var errToken = errors.New("a tag or text of more than " + strconv.Itoa(maxToken) + " bytes")
+
+// ReadByte gives the decoder its input. It ends a token that is too long: the
+// decoder itself keeps all of one, and an attribute takes ten times its text.
+func (x *xmlReader) ReadByte() (byte, error) {
+	switch {
+	case x.offset == len(x.file):
+		return 0, io.EOF
+	case x.offset-x.token >= maxToken:
+		return 0, errToken
+	}
+	x.offset++
+	return x.file[x.offset-1], nil
+}
+
+// Read is there because the decoder asks for an io.Reader. It uses ReadByte.
+func (x *xmlReader) Read([]byte) (int, error) { return 0, errors.ErrUnsupported }
+
+// xml reads a file of TIA Portal Openness.
+func (r *reader) xml(text string) error {
+	x := &xmlReader{reader: r, file: text}
+	x.dec = xml.NewDecoder(x)
+	e, ok, err := x.child()
+	if err != nil {
+		return err
+	}
+	if !ok || e.Name.Local != "Document" {
+		return r.fail(ErrSyntax, "no Document")
+	}
+	if err := x.each(x.object); err != nil {
+		return err
+	}
+	_, more, err := x.child()
+	if more {
+		return r.fail(ErrSyntax, "something after the end")
+	}
+	return err
+}
+
+// step returns the next token, nil at the end of the file.
+func (x *xmlReader) step() (xml.Token, error) {
+	line, _ := x.dec.InputPos()
+	x.pos.Line = line
+	x.token = int(x.dec.InputOffset())
+	t, err := x.dec.Token()
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil, nil
+	case errors.Is(err, errToken):
+		return nil, x.fail(ErrLimit, "%v", err)
+	case err != nil:
+		return nil, x.fail(ErrSyntax, "%v", err)
+	}
+	switch t.(type) {
+	case xml.StartElement:
+		if x.nest++; x.nest > maxNest {
+			return nil, x.fail(ErrLimit, "elements deeper than %d", maxNest)
+		}
+	case xml.EndElement:
+		x.nest--
+	case xml.Directive:
+		return nil, x.fail(ErrSyntax, "a document type")
+	}
+	return t, nil
+}
+
+// child returns the next element in the one that is read, or false at its end.
+func (x *xmlReader) child() (e xml.StartElement, ok bool, err error) {
+	for {
+		t, err := x.step()
+		if err != nil {
+			return e, false, err
+		}
+		switch t := t.(type) {
+		case xml.StartElement:
+			return t, true, nil
+		case xml.EndElement, nil:
+			return e, false, nil
+		case xml.CharData:
+			if text := strings.TrimSpace(string(t)); text != "" {
+				return e, false, x.fail(ErrSyntax, "text between elements: %q", cut(text))
+			}
+		}
+	}
+}
+
+// each calls do for every element in the one that is read.
+func (x *xmlReader) each(do func(xml.StartElement) error) error {
+	for {
+		e, ok, err := x.child()
+		if err != nil || !ok {
+			return err
+		}
+		if err := do(e); err != nil {
+			return err
+		}
+	}
+}
+
+// within calls do for every element in the elements of that name, and leaves out the
+// others.
+func (x *xmlReader) within(name string, do func(xml.StartElement) error) error {
+	return x.each(func(e xml.StartElement) error {
+		if e.Name.Local != name {
+			return x.leave()
+		}
+		return x.each(do)
+	})
+}
+
+// leave goes to the end of the element that is read.
+func (x *xmlReader) leave() error {
+	for end := x.nest - 1; x.nest > end; {
+		if _, err := x.step(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// text returns the text of an element without elements in it.
+func (x *xmlReader) text() (string, error) {
+	var b strings.Builder
+	for {
+		t, err := x.step()
+		if err != nil {
+			return "", err
+		}
+		switch t := t.(type) {
+		case xml.StartElement:
+			return "", x.fail(ErrSyntax, "element %s in a text", cut(t.Name.Local))
+		case xml.EndElement:
+			return b.String(), nil
+		case xml.CharData:
+			if b.Write(t); b.Len() > MaxText {
+				return "", x.fail(ErrLimit, "a value of more than %d bytes", MaxText)
+			}
+		}
+	}
+}
+
+// name reads the text of an element that is a name.
+func (x *xmlReader) name(what string, to *string) error {
+	text, err := x.text()
+	if err == nil {
+		*to, err = x.checkName(what, text)
+	}
+	return err
+}
+
+func (x *xmlReader) checkName(what, name string) (string, error) {
+	switch {
+	case strings.TrimSpace(name) == "" || strings.ContainsAny(name, "\"\r\n"):
+		return "", x.fail(ErrSyntax, "%s has the name %q", what, cut(name))
+	case len(name) > MaxName:
+		return "", x.fail(ErrLimit, "a name of %d bytes", len(name))
+	}
+	return name, nil
+}
+
+// first keeps the first text that is not empty of the elements of that name, at any
+// depth: a comment has one for each language.
+func (x *xmlReader) first(name string, to *string) error {
+	for end := x.nest - 1; x.nest > end; {
+		t, err := x.step()
+		if err != nil {
+			return err
+		}
+		if e, ok := t.(xml.StartElement); !ok || e.Name.Local != name {
+			continue
+		}
+		text, err := x.text()
+		if err != nil {
+			return err
+		}
+		if *to == "" {
+			*to = strings.TrimSpace(text)
+		}
+	}
+	return nil
+}
+
+func attr(e xml.StartElement, name string) string {
+	for _, a := range e.Attr {
+		if a.Name.Local == name && a.Name.Space == "" {
+			return a.Value
+		}
+	}
+	return ""
+}
+
+// object reads what is in the document.
+func (x *xmlReader) object(e xml.StartElement) error {
+	start, pos, issues := x.token, x.pos, len(x.p.Issues)
+	x.in, x.at, x.levels = "", nil, nil
+	switch e.Name.Local {
+	case "Engineering":
+		x.p.Sources[len(x.p.Sources)-1].Tool = cut(attr(e, "version"))
+		return x.leave()
+	case "DocumentInfo":
+		return x.leave()
+	}
+	if err := x.part(); err != nil {
+		return err
+	}
+	name := ""
+	switch e.Name.Local {
+	case "SW.Blocks.GlobalDB":
+		b, err := x.block(pos)
+		if err != nil {
+			return err
+		}
+		x.issuesIn(issues, b.Name)
+		return x.addBlock(b, x.file[start:x.dec.InputOffset()], issues)
+	case "SW.Types.PlcStruct":
+		u, err := x.userType(pos)
+		if err != nil {
+			return err
+		}
+		x.issuesIn(issues, u.Name)
+		return x.addType(u, x.file[start:x.dec.InputOffset()], issues)
+	case "SW.Tags.PlcTagTable":
+		t, err := x.tagTable(pos)
+		if err != nil {
+			return err
+		}
+		x.issuesIn(issues, t.Name)
+		known, err := x.known("tag table", t.Name, x.file[start:x.dec.InputOffset()], pos, issues)
+		if err == nil && !known {
+			x.p.Tables = append(x.p.Tables, t)
+		}
+		return err
+	}
+	err := x.within("AttributeList", func(a xml.StartElement) error {
+		if a.Name.Local != "Name" {
+			return x.leave()
+		}
+		return x.name(e.Name.Local, &name)
+	})
+	if err != nil {
+		return err
+	}
+	return x.issueAt(pos, "", ReasonLeftOut, cut(e.Name.Local)+" "+strconv.Quote(cut(name)))
+}
+
+// issuesIn says what the issues are in: the name comes after the members.
+func (x *xmlReader) issuesIn(from int, name string) {
+	for i := range x.p.Issues[from:] {
+		x.p.Issues[from+i].In = name
+	}
+}
+
+func (x *xmlReader) block(pos Position) (DataBlock, error) {
+	b := DataBlock{Access: AccessUnspecified, Pos: pos}
+	x.starts = &b.Starts
+	err := x.interfaceOf("a data block", "Static", &b.Name, &b.Header, &b.Members, func(e xml.StartElement) (bool, error) {
+		switch e.Name.Local {
+		case "Number":
+			text, err := x.text()
+			if err != nil {
+				return true, err
+			}
+			n, ok := number(text)
+			if !ok || n == 0 {
+				return true, x.fail(ErrSyntax, "block number %q", cut(text))
+			}
+			b.Number = n
+			return true, nil
+		case "MemoryLayout":
+			text, err := x.text()
+			if err != nil {
+				return true, err
+			}
+			switch text {
+			case "Standard":
+				b.Access = AccessStandard
+			case "Optimized":
+				b.Access = AccessOptimized
+			default:
+				return true, x.issue(x.pos, ReasonAttribute, "MemoryLayout := "+quote(cut(text)))
+			}
+			return true, nil
+		}
+		return false, nil
+	})
+	return b, err
+}
+
+func (x *xmlReader) userType(pos Position) (UserType, error) {
+	u := UserType{Pos: pos}
+	x.starts = &u.Starts
+	err := x.interfaceOf("a type", "None", &u.Name, &u.Header, &u.Members, func(xml.StartElement) (bool, error) { return false, nil })
+	return u, err
+}
+
+// interfaceOf reads what blocks and types have in common. other reads an attribute
+// that only one of them has, and reports whether it did.
+func (x *xmlReader) interfaceOf(what, section string, name *string, h *Header, ms *[]Member, other func(xml.StartElement) (bool, error)) error {
+	pos, found := x.pos, false
+	err := x.each(func(e xml.StartElement) error {
+		switch e.Name.Local {
+		case "ObjectList":
+			return x.each(func(e xml.StartElement) error {
+				switch attr(e, "CompositionName") {
+				case "Comment":
+					return x.first("Text", &h.Comment)
+				case "Title":
+					return x.first("Text", &h.Title)
+				}
+				return x.leave()
+			})
+		case "AttributeList":
+			return x.each(func(e xml.StartElement) error {
+				if e.Name.Local == "Interface" {
+					if found {
+						return x.fail(ErrSyntax, "a second Interface")
+					}
+					found = true
+					return x.each(func(e xml.StartElement) (err error) {
+						*ms, err = x.sections(e, section)
+						return err
+					})
+				}
+				if done, err := other(e); done {
+					return err
+				}
+				return x.attribute(what, e, name, h)
+			})
+		}
+		return x.leave()
+	})
+	if err != nil {
+		return err
+	}
+	x.pos = pos
+	if *name == "" || !found {
+		return x.fail(ErrSyntax, "%s without a name or without its Interface", what)
+	}
+	return x.unique(*ms)
+}
+
+// attribute reads an attribute of a block or type.
+func (x *xmlReader) attribute(what string, e xml.StartElement, name *string, h *Header) error {
+	if e.Name.Local == "Name" {
+		return x.name(what, name)
+	}
+	text, err := x.text()
+	if err != nil || text == "" {
+		return err
+	}
+	switch e.Name.Local {
+	case "HeaderAuthor":
+		h.Author = text
+	case "HeaderFamily":
+		h.Family = text
+	case "HeaderName":
+		h.HeaderName = text
+	case "HeaderVersion":
+		h.Version = text
+	default:
+		h.Attributes = append(h.Attributes, Attribute{Name: e.Name.Local, Value: text})
+		return x.part()
+	}
+	return nil
+}
+
+// sections reads the members of a block or a type.
+func (x *xmlReader) sections(e xml.StartElement, section string) (ms []Member, err error) {
+	version, ok := strings.CutPrefix(e.Name.Space, interfaceSpace)
+	if e.Name.Local != "Sections" || !ok || !slices.Contains(interfaces, version) {
+		return nil, x.fail(ErrSyntax, "an Interface of %q %s, and not Sections of %s%s", cut(e.Name.Space), cut(e.Name.Local), interfaceSpace, strings.Join(interfaces, ", "))
+	}
+	return ms, x.each(func(e xml.StartElement) error {
+		if e.Name.Local != "Section" || attr(e, "Name") != section {
+			return x.fail(ErrSyntax, "%s %q, and not Section %q", cut(e.Name.Local), cut(attr(e, "Name")), section)
+		}
+		return x.each(func(e xml.StartElement) error {
+			m, err := x.member(e, 1, false)
+			ms = append(ms, m)
+			return err
+		})
+	})
+}
+
+// member reads a member with those in it. inside is true for a member of another
+// type, which is there for its start value.
+func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member, err error) {
+	if depth > MaxDepth {
+		return m, x.fail(ErrLimit, "structures deeper than %d", MaxDepth)
+	}
+	if e.Name.Local != "Member" {
+		return m, x.fail(ErrSyntax, "%s, and not Member", cut(e.Name.Local))
+	}
+	if err := x.part(); err != nil {
+		return m, err
+	}
+	m.Pos = x.pos
+	if m.Name, err = x.checkName("a member", attr(e, "Name")); err != nil {
+		return m, err
+	}
+	x.at = append(x.at, m.Name)
+	if m.Type, err = x.datatype(attr(e, "Datatype")); err != nil {
+		return m, err
+	}
+	for _, a := range e.Attr {
+		if err := x.mainAttribute(&m, a); err != nil {
+			return m, err
+		}
+	}
+	x.levels = append(x.levels, level{name: m.Name, dims: len(m.Type.Dimensions)})
+	err = x.each(func(e xml.StartElement) error {
+		pos := x.pos
+		switch e.Name.Local {
+		case "AttributeList":
+			return x.each(func(e xml.StartElement) error { return x.memberAttribute(&m, e) })
+		case "Comment":
+			return x.first("MultiLanguageText", &m.Comment)
+		case "StartValue":
+			text, err := x.startValue(e)
+			if err != nil || !inside {
+				m.Start = text
+				return err
+			}
+			return x.addStart(pos, nil, text)
+		case "Subelement":
+			index, err := x.elementIndex(attr(e, "Path"))
+			if err != nil {
+				return err
+			}
+			return x.each(func(e xml.StartElement) error {
+				if e.Name.Local != "StartValue" { // a comment, or an attribute of one element
+					return x.leave()
+				}
+				text, err := x.startValue(e)
+				if err != nil {
+					return err
+				}
+				return x.addStart(pos, index, text)
+			})
+		case "Member":
+			if m.Type.Kind != KindStruct {
+				return x.fail(ErrSyntax, "members in a %s", cut(m.Type.Name))
+			}
+			of, err := x.member(e, depth+1, inside)
+			m.Type.Members = append(m.Type.Members, of)
+			return err
+		case "Sections": // of another type
+			return x.within("Section", func(e xml.StartElement) error {
+				_, err := x.member(e, depth+1, true)
+				return err
+			})
+		case "AssignedProDiagFB":
+			return x.leave()
+		}
+		if err := x.issue(pos, ReasonLeftOut, cut(e.Name.Local)); err != nil {
+			return err
+		}
+		return x.leave()
+	})
+	if err != nil {
+		return m, err
+	}
+	x.at, x.levels = x.at[:len(x.at)-1], x.levels[:len(x.levels)-1]
+	return m, x.unique(m.Type.Members)
+}
+
+// datatype reads the type of a member or tag.
+func (x *xmlReader) datatype(text string) (Type, error) {
+	if len(text) > MaxText {
+		return Type{}, x.fail(ErrLimit, "a type of %d bytes", len(text))
+	}
+	x.scanner = scanner{src: text, line: x.pos.Line}
+	t, err := x.typeName()
+	if err != nil {
+		return t, err
+	}
+	if end := x.take(); end.kind != tokEOF {
+		return t, x.fail(ErrSyntax, "%s after the type", end.describe())
+	}
+	return t, nil
+}
+
+// mainAttribute reads an XML attribute of a member.
+func (x *xmlReader) mainAttribute(m *Member, a xml.Attr) error {
+	switch a.Name.Local + "=" + a.Value {
+	case "Remanence=Retain":
+		m.Retain = true
+		return nil
+	case "Remanence=NonRetain", "Accessibility=Public":
+		return nil
+	}
+	switch a.Name.Local {
+	case "Name", "Datatype", "Informative":
+		return nil
+	}
+	return x.addAttribute(&m.Attributes, a.Name.Local, a.Value)
+}
+
+// defaults are the values that an attribute has when it is not there. One export
+// setting writes them and another does not: both are the same project.
+var defaults = map[string]string{
+	"ExternalAccessible": "true", "ExternalVisible": "true", "ExternalWritable": "true", "SetPoint": "false",
+	"UserVisible": "true", "UserReadOnly": "false", "UserDeletable": "true",
+}
+
+func (x *xmlReader) addAttribute(to *[]Attribute, name, value string) error {
+	if d, ok := defaults[name]; ok && d == value {
+		return nil
+	}
+	if err := x.part(); err != nil {
+		return err
+	}
+	*to = append(*to, Attribute{Name: name, Value: value})
+	if !knownAttributes[fold(name)] {
+		return x.issue(x.pos, ReasonAttribute, cut(name)+" := "+quote(cut(value)))
+	}
+	return nil
+}
+
+// memberAttribute reads an entry of the AttributeList of a member.
+func (x *xmlReader) memberAttribute(m *Member, e xml.StartElement) error {
+	name := attr(e, "Name")
+	if name == "At" { // offsets by the rules would be wrong
+		return x.fail(ErrSyntax, "a member of a data block that shares the place of another one")
+	}
+	text, err := x.text()
+	if err != nil {
+		return err
+	}
+	return x.addAttribute(&m.Attributes, name, text)
+}
+
+func (x *xmlReader) startValue(e xml.StartElement) (string, error) {
+	for _, a := range e.Attr {
+		if a.Name.Local != "Informative" {
+			if err := x.issue(x.pos, ReasonAttribute, "StartValue "+cut(a.Name.Local)+" := "+quote(cut(a.Value))); err != nil {
+				return "", err
+			}
+		}
+	}
+	return x.text()
+}
+
+func (x *xmlReader) elementIndex(path string) (index []int, err error) {
+	for text := range strings.SplitSeq(path, ",") {
+		n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 32)
+		if err != nil || len(index) == maxDims*MaxDepth {
+			return nil, x.fail(ErrSyntax, "Subelement %q", cut(path))
+		}
+		index = append(index, int(n))
+	}
+	return index, nil
+}
+
+// addStart adds a value for the member that is read. index has the indexes of all
+// arrays on the way to it, those of the outermost first.
+func (x *xmlReader) addStart(pos Position, index []int, text string) error {
+	dims := 0
+	for i, l := range x.levels {
+		if index != nil || i < len(x.levels)-1 { // without an index the value can be for an array
+			dims += l.dims
+		}
+	}
+	if len(index) != dims {
+		return x.issue(pos, ReasonStart, cut(text))
+	}
+	var path strings.Builder
+	var steps []step
+	for _, l := range x.levels {
+		if err := x.part(); err != nil {
+			return err
+		}
+		steps = append(steps, step{name: l.name})
+		writeName(&path, l.name)
+		if l.dims > 0 && index != nil {
+			steps = append(steps, step{index: index[:l.dims:l.dims]})
+			writeIndex(&path, index[:l.dims])
+			index = index[l.dims:]
+		}
+	}
+	if x.said += path.Len(); x.said > x.most.bytes {
+		return x.fail(ErrLimit, "more than %d bytes of paths", x.most.bytes)
+	}
+	*x.starts = append(*x.starts, StartValue{Path: path.String(), Text: text, Pos: pos, steps: steps})
+	return nil
+}
+
+func (x *xmlReader) tagTable(pos Position) (TagTable, error) {
+	t := TagTable{Pos: pos}
+	err := x.each(func(e xml.StartElement) error {
+		switch e.Name.Local {
+		case "AttributeList":
+			return x.each(func(e xml.StartElement) error {
+				if e.Name.Local != "Name" {
+					return x.leave()
+				}
+				return x.name("a tag table", &t.Name)
+			})
+		case "ObjectList":
+			return x.each(func(e xml.StartElement) error {
+				pos := x.pos
+				if err := x.part(); err != nil {
+					return err
+				}
+				switch e.Name.Local {
+				case "SW.Tags.PlcTag":
+					g := Tag{Pos: pos}
+					err := x.entry("a tag", "LogicalAddress", &g.Name, &g.Type, &g.Address, &g.Comment, &g.Attributes)
+					t.Tags = append(t.Tags, g)
+					return err
+				case "SW.Tags.PlcUserConstant":
+					c, attributes := Constant{Pos: pos}, []Attribute(nil)
+					err := x.entry("a constant", "Value", &c.Name, &c.Type, &c.Value, &c.Comment, &attributes)
+					t.Constants = append(t.Constants, c)
+					return err
+				}
+				if err := x.issue(pos, ReasonLeftOut, cut(e.Name.Local)); err != nil {
+					return err
+				}
+				return x.leave()
+			})
+		}
+		return x.leave()
+	})
+	if err != nil {
+		return t, err
+	}
+	if t.Name == "" {
+		x.pos = pos
+		return t, x.fail(ErrSyntax, "a tag table without a name")
+	}
+	return t, nil
+}
+
+// entry reads a tag or a constant. what says which, and key is the attribute that
+// has its address or value.
+func (x *xmlReader) entry(what, key string, name *string, typ *Type, value, comment *string, attributes *[]Attribute) error {
+	pos := x.pos
+	typ.Kind = KindMissing // it can be exported without
+	err := x.each(func(e xml.StartElement) error {
+		switch e.Name.Local {
+		case "ObjectList":
+			return x.first("Text", comment)
+		case "AttributeList":
+			return x.each(func(e xml.StartElement) (err error) {
+				if e.Name.Local == "Name" {
+					return x.name(what, name)
+				}
+				text, err := x.text()
+				switch {
+				case err != nil || text == "":
+				case e.Name.Local == key:
+					*value = text
+				case e.Name.Local == "DataTypeName":
+					if *typ, err = x.datatype(text); err == nil && typ.Kind == KindStruct {
+						err = x.fail(ErrSyntax, "%s that is a structure", what)
+					}
+				default:
+					err = x.addAttribute(attributes, e.Name.Local, text)
+				}
+				return err
+			})
+		}
+		return x.leave()
+	})
+	if err == nil && *name == "" {
+		x.pos = pos
+		err = x.fail(ErrSyntax, "%s without a name", what)
+	}
+	return err
+}

@@ -84,13 +84,16 @@ Package `project` parses text that may come from anybody. It opens no file, conn
 
 | Limit | Value |
 |---|---|
-| All sources of one call, and the paths in all issues | 64 MiB each |
-| Blocks, types, members, attributes, dimensions, parts of start values | 500,000 together |
+| All sources of one call; the paths in all issues; the paths of start values in XML files | 64 MiB each |
+| Blocks, types, members, tags, attributes, dimensions, parts of start values | 500,000 together |
 | Structures and types in each other | 32 |
 | Elements of one array | 134,217,728; at most 6 dimensions |
 | A name; a value | 1,024 bytes; 64 KiB |
+| XML: elements in each other; one tag or one text | 256; 1 MiB |
 | A manifest | 64 MiB, 500,000 entries |
 | A data block with a layout | 64 KiB |
+
+An XML file with a document type is refused, so there are no entities to expand and nothing outside the file is looked up.
 
 A wrong offset is a write to the wrong bytes. `Layout` therefore says how it knows each one, refuses a block when a manifest and the rules differ, and gives no offsets for a block with one member that it cannot place.
 

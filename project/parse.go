@@ -18,11 +18,11 @@ type Input struct {
 	Data []byte
 }
 
-// Read reads source files that belong together. The order does not matter: a block
-// can use a type of a later source. A block or type that several sources define
-// with the same text is there once.
+// Read reads the files of one controller, of any of the formats. The order does not
+// matter: a block can use a type of a later source. A block, type or tag table that
+// several sources define with the same text is there once.
 //
-// The text is UTF-8, with or without a byte order mark. An error matches ErrSyntax,
+// A file whose first character is < is XML. The text is UTF-8, with or without a byte order mark. An error matches ErrSyntax,
 // ErrLimit or ErrConflict, and no project is returned with one.
 func Read(inputs ...Input) (*Project, error) {
 	return readWithin(limits{bytes: MaxBytes, parts: MaxParts}, inputs)
@@ -32,7 +32,7 @@ func Read(inputs ...Input) (*Project, error) {
 type limits struct{ bytes, parts int }
 
 func readWithin(most limits, inputs []Input) (*Project, error) {
-	r := &reader{p: &Project{types: map[string]int{}, blocks: map[string]int{}}, most: most, texts: map[string]string{}}
+	r := &reader{p: &Project{types: map[string]int{}, blocks: map[string]int{}, numbers: map[int]int{}}, most: most, texts: map[string]string{}}
 	total := 0
 	for i, in := range inputs {
 		r.pos = Position{Source: in.Name, Line: 1}
@@ -45,8 +45,15 @@ func readWithin(most limits, inputs []Input) (*Project, error) {
 			return nil, r.fail(ErrLimit, "more than %d bytes of sources", most.bytes)
 		}
 		sum := sha256.Sum256(in.Data)
-		r.p.Sources = append(r.p.Sources, Source{Name: in.Name, Format: "tia-source", SHA256: hex.EncodeToString(sum[:]), Size: len(in.Data)})
-		if err := r.source(string(in.Data)); err != nil {
+		r.p.Sources = append(r.p.Sources, Source{Name: in.Name, Format: FormatSource, SHA256: hex.EncodeToString(sum[:]), Size: len(in.Data)})
+		if !utf8.Valid(in.Data) {
+			return nil, r.fail(ErrSyntax, "the text is not UTF-8")
+		}
+		read, text := r.source, strings.TrimPrefix(string(in.Data), "\uFEFF")
+		if strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "<") {
+			read, r.p.Sources[i].Format = r.xml, FormatXML
+		}
+		if err := read(text); err != nil {
 			return nil, err
 		}
 	}
@@ -158,10 +165,7 @@ var skipped = map[string]string{
 }
 
 func (r *reader) source(text string) error {
-	r.scanner = scanner{src: strings.TrimPrefix(text, "\uFEFF"), line: 1}
-	if !utf8.ValidString(text) {
-		return r.fail(ErrSyntax, "the text is not UTF-8")
-	}
+	r.scanner = scanner{src: text, line: 1}
 	for {
 		r.in = ""
 		t := r.take()
@@ -174,13 +178,8 @@ func (r *reader) source(text string) error {
 			if err != nil {
 				return err
 			}
-			if known, err := r.known("block", b.Name, r.src[start:r.scanner.pos], pos); err != nil {
+			if err := r.addBlock(b, r.src[start:r.scanner.pos], issues); err != nil {
 				return err
-			} else if known {
-				r.p.Issues = r.p.Issues[:issues]
-			} else {
-				r.p.blocks[fold(b.Name)] = len(r.p.Blocks)
-				r.p.Blocks = append(r.p.Blocks, b)
 			}
 		case t.word("TYPE"):
 			u, ok, err := r.userType(pos)
@@ -190,13 +189,8 @@ func (r *reader) source(text string) error {
 			if !ok {
 				continue
 			}
-			if known, err := r.known("type", u.Name, r.src[start:r.scanner.pos], pos); err != nil {
+			if err := r.addType(u, r.src[start:r.scanner.pos], issues); err != nil {
 				return err
-			} else if known {
-				r.p.Issues = r.p.Issues[:issues]
-			} else {
-				r.p.types[fold(u.Name)] = len(r.p.Types)
-				r.p.Types = append(r.p.Types, u)
 			}
 		default:
 			end := skipped[strings.ToUpper(t.text)]
@@ -210,9 +204,29 @@ func (r *reader) source(text string) error {
 	}
 }
 
+// addBlock adds a block with its text to the project. issues is how many issues
+// there were before it.
+func (r *reader) addBlock(b DataBlock, text string, issues int) error {
+	known, err := r.known("block", b.Name, text, b.Pos, issues)
+	if err == nil && !known {
+		r.p.blocks[fold(b.Name)] = len(r.p.Blocks)
+		r.p.Blocks = append(r.p.Blocks, b)
+	}
+	return err
+}
+
+func (r *reader) addType(u UserType, text string, issues int) error {
+	known, err := r.known("type", u.Name, text, u.Pos, issues)
+	if err == nil && !known {
+		r.p.types[fold(u.Name)] = len(r.p.Types)
+		r.p.Types = append(r.p.Types, u)
+	}
+	return err
+}
+
 // known reports whether a source before had the same definition. The text of the
 // first one stays, with what was found in it.
-func (r *reader) known(kind, name, text string, pos Position) (bool, error) {
+func (r *reader) known(kind, name, text string, pos Position, issues int) (bool, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	key := kind + " " + fold(name)
 	before, ok := r.texts[key]
@@ -224,6 +238,7 @@ func (r *reader) known(kind, name, text string, pos Position) (bool, error) {
 		r.pos = pos
 		return false, r.fail(ErrConflict, "%s %q was defined differently before", kind, name)
 	}
+	r.p.Issues = r.p.Issues[:issues]
 	return true, nil
 }
 
@@ -398,6 +413,8 @@ func (r *reader) header() (h Header, err error) {
 var knownAttributes = map[string]bool{
 	"s7_optimized_access": true, "instructionname": true, "libversion": true, "s7_setpoint": true,
 	"externalaccessible": true, "externalvisible": true, "externalwritable": true,
+	"setpoint": true, "uservisible": true, "userreadonly": true, "userdeletable": true, "hmireadonly": true, "codereadonly": true, // of XML files
+	"offset": true, "paddedsize": true, "version": true,
 }
 
 // attributes reads a list in braces.
@@ -585,31 +602,39 @@ const (
 
 // typ reads a type. note is the comment behind the word Struct.
 func (r *reader) typ(depth int) (t Type, note string, err error) {
+	if t, err = r.typeName(); err == nil && t.Kind == KindStruct {
+		note = r.commentOnLine()
+		t.Members, err = r.members("END_STRUCT", depth+1, false)
+	}
+	return t, note, err
+}
+
+// typeName reads a type up to the members of a structure.
+func (r *reader) typeName() (t Type, err error) {
 	if r.peek().word("ARRAY") {
 		r.take()
 		if t.Dimensions, err = r.dimensions(); err != nil {
-			return t, "", err
+			return t, err
 		}
 		if of := r.take(); !of.word("OF") {
-			return t, "", r.fail(ErrSyntax, "OF expected, found %s", of.describe())
+			return t, r.fail(ErrSyntax, "OF expected, found %s", of.describe())
 		}
 		if r.peek().word("ARRAY") {
-			return t, "", r.fail(ErrSyntax, "an array of arrays")
+			return t, r.fail(ErrSyntax, "an array of arrays")
 		}
 	}
 	named := r.peek().kind == tokName
 	if r.peek().word("STRUCT") {
 		r.take()
-		t.Kind, note = KindStruct, r.commentOnLine()
-		t.Members, err = r.members("END_STRUCT", depth+1, false)
-		return t, note, err
+		t.Kind = KindStruct
+		return t, nil
 	}
 	if t.Name, err = r.name(); err != nil {
-		return t, "", err
+		return t, err
 	}
 	t.Kind = KindMissing // unless a source has it: resolve
 	if named {
-		return t, "", nil
+		return t, nil
 	}
 	t.Kind = KindSystem
 	if e, ok := elementary[fold(t.Name)]; ok {
@@ -622,35 +647,36 @@ func (r *reader) typ(depth int) (t Type, note string, err error) {
 		if r.accept("[") {
 			text, err := r.value("]")
 			if err != nil {
-				return t, "", err
+				return t, err
 			}
-			most := maxString
-			if t.Name == "WString" {
-				most = maxWString
-			}
+			most := longest(&t)
 			n, err := strconv.Atoi(text)
 			switch {
 			case err != nil:
-				t.Length = 0
-				if err := r.issue(r.pos, ReasonConstant, t.Name+"["+cut(text)+"]"); err != nil {
-					return t, "", err
-				}
+				t.Length, t.LengthText = 0, text
 			case n < 1 || n > most:
-				return t, "", r.fail(ErrSyntax, "%s of length %d", t.Name, n)
+				return t, r.fail(ErrSyntax, "%s of length %d", t.Name, n)
 			default:
 				t.Length = n
 			}
 			r.take()
 		}
 	}
-	return t, "", nil
+	return t, nil
+}
+
+// longest returns the length of the longest string of a type.
+func longest(t *Type) int {
+	if t.Name == "WString" {
+		return maxWString
+	}
+	return maxString
 }
 
 func (r *reader) dimensions() (ds []Dimension, err error) {
 	if err := r.expect("["); err != nil {
 		return nil, err
 	}
-	elements := int64(1)
 	for {
 		if err := r.part(); err != nil {
 			return nil, err
@@ -673,23 +699,30 @@ func (r *reader) dimensions() (ds []Dimension, err error) {
 		h, errHigh := strconv.ParseInt(high, 10, 32)
 		switch {
 		case errLow != nil || errHigh != nil:
-			d := Dimension{Text: low + ".." + high}
-			if err := r.issue(r.pos, ReasonConstant, "Array["+cut(d.Text)+"]"); err != nil {
-				return nil, err
-			}
-			ds = append(ds, d)
-		case l > h:
-			return nil, r.fail(ErrSyntax, "array limits %d..%d", l, h)
+			ds = append(ds, Dimension{Text: low + ".." + high})
 		default:
-			if elements *= h - l + 1; elements > MaxElements {
-				return nil, r.fail(ErrLimit, "an array of more than %d elements", MaxElements)
-			}
 			ds = append(ds, Dimension{Low: int(l), High: int(h)})
+		}
+		if err := r.checkDimensions(ds); err != nil {
+			return nil, err
 		}
 		if r.take().is("]") {
 			return ds, nil
 		}
 	}
+}
+
+func (r *reader) checkDimensions(ds []Dimension) error {
+	elements := int64(1)
+	for _, d := range ds {
+		if d.Low > d.High {
+			return r.fail(ErrSyntax, "array limits %d..%d", d.Low, d.High)
+		}
+		if elements *= int64(d.High) - int64(d.Low) + 1; elements > MaxElements {
+			return r.fail(ErrLimit, "an array of more than %d elements", MaxElements)
+		}
+	}
+	return nil
 }
 
 // step is one part of the path of a start value: a member, or an element.

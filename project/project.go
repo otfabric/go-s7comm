@@ -7,10 +7,11 @@
 // nothing of the program. It says what the files say and where, and it lists what
 // it did not understand ([Project.Issues]) instead of leaving it out in silence.
 //
-// The formats read so far are the source files .db and .udt, which "Generate
-// source from blocks" writes. They have no block numbers and no offsets.
+// Two formats are read. The source files .db and .udt, which "Generate source from
+// blocks" writes, have no block numbers and no offsets. The XML files of TIA Portal
+// Openness also have the block numbers, and the tag tables with their addresses.
 // [Project.Layout] computes the offsets of a block with standard access, and a
-// [Manifest] gives the number, and offsets to compare with. Nothing in the files
+// [Manifest] gives a number, and offsets to compare with. Nothing in the files
 // tells whether a controller runs this project.
 package project
 
@@ -35,7 +36,7 @@ var (
 // The limits of Read, over all sources together where that applies.
 const (
 	MaxBytes    = 64 << 20  // of all sources
-	MaxParts    = 500_000   // blocks, types, members, attributes, dimensions and start values
+	MaxParts    = 500_000   // blocks, types, members, tags, attributes, dimensions and start values
 	MaxDepth    = 32        // of structures and types in each other
 	MaxElements = 1 << 27   // of one array
 	MaxName     = 1024      // bytes of a name
@@ -68,19 +69,30 @@ type Project struct {
 	Sources []Source    `json:"sources"`
 	Types   []UserType  `json:"types"`  // in the order of the sources
 	Blocks  []DataBlock `json:"blocks"` // in the order of the sources
+	Tables  []TagTable  `json:"tables"` // in the order of the sources
 	Issues  []Issue     `json:"issues"` // what was not understood or left out
 
-	types  map[string]int // by folded name
-	blocks map[string]int
+	types     map[string]int // by folded name
+	blocks    map[string]int
+	tags      map[string]*Tag
+	constants map[string]*Constant
+	numbers   map[int]int // how many blocks say that they have the number
 }
 
 // Source is one file that was read.
 type Source struct {
 	Name   string `json:"name"`
-	Format string `json:"format"` // "tia-source"
+	Format string `json:"format"`         // FormatSource or FormatXML
+	Tool   string `json:"tool,omitempty"` // the version of TIA Portal that a FormatXML file names, such as V18
 	SHA256 string `json:"sha256"`
 	Size   int    `json:"size"`
 }
+
+// The formats of a source.
+const (
+	FormatSource = "tia-source"   // .db and .udt, and .scl without its program
+	FormatXML    = "openness-xml" // the XML files of TIA Portal Openness
+)
 
 // Header is what a block and a type have before their members.
 type Header struct {
@@ -105,7 +117,12 @@ type UserType struct {
 	Name string `json:"name"`
 	Header
 	Members []Member `json:"members"`
-	Pos     Position `json:"pos"`
+	// Starts are values for elements of arrays and for members of other types,
+	// which only a FormatXML file gives one by one.
+	Starts []StartValue `json:"starts,omitempty"`
+	Pos    Position     `json:"pos"`
+
+	starts map[string]int
 }
 
 // Access says how a data block can be addressed.
@@ -125,10 +142,11 @@ const (
 type DataBlock struct {
 	Name string `json:"name"`
 	Header
+	Number  int          `json:"number,omitempty"` // 0 when the source does not say
 	Access  Access       `json:"access"`
 	Of      *Type        `json:"of,omitempty"` // of a block that is declared of a type, a function block or an array
 	Members []Member     `json:"members,omitempty"`
-	Starts  []StartValue `json:"starts,omitempty"` // those after BEGIN
+	Starts  []StartValue `json:"starts,omitempty"` // those after BEGIN, and as in UserType
 	Pos     Position     `json:"pos"`
 
 	starts map[string]int // by the folded path of what they are for
@@ -166,7 +184,8 @@ const (
 type Type struct {
 	Kind       Kind        `json:"kind"`
 	Name       string      `json:"name,omitempty"`
-	Length     int         `json:"length,omitempty"` // of a String or WString, 254 when not declared; 0 when not known
+	Length     int         `json:"length,omitempty"`     // of a String or WString, 254 when not declared; 0 when not known
+	LengthText string      `json:"lengthText,omitempty"` // the constant that has the length, when its value is not known
 	Dimensions []Dimension `json:"dimensions,omitempty"`
 	Members    []Member    `json:"members,omitempty"`
 }
@@ -181,14 +200,16 @@ func (t Type) Base() string {
 }
 
 // Dimension has the limits of one index of an array. When a limit is not a
-// number but a constant, Text has both as written, and Low and High are 0.
+// number but a constant whose value is not known, Text has both as written, and
+// Low and High are 0.
 type Dimension struct {
 	Low  int    `json:"low"`
 	High int    `json:"high"`
 	Text string `json:"text,omitempty"`
 }
 
-// StartValue is an assignment after BEGIN.
+// StartValue is a value for one variable of a block or type, given apart from the
+// declaration of its member.
 type StartValue struct {
 	Path string   `json:"path"` // such as Motor[2].Speed
 	Text string   `json:"text"` // the value as written
@@ -204,9 +225,12 @@ const (
 	ReasonLeftOut     Reason = "left-out"     // a part of the source that is no data block and no structure
 	ReasonMissingType Reason = "missing-type" // no source defines the type
 	ReasonSystemType  Reason = "system-type"  // the type belongs to the controller
-	ReasonConstant    Reason = "constant"     // a limit or length is a constant, whose value the sources do not have
+	ReasonConstant    Reason = "constant"     // a limit or length is a constant, whose value the sources do not have as a number
 	ReasonAttribute   Reason = "attribute"    // an attribute or a value of one that is not known here
 	ReasonStart       Reason = "start"        // a start value without a single variable that it is for
+	ReasonNumber      Reason = "number"       // several blocks have the number
+	ReasonAddress     Reason = "address"      // a tag without an address, or with one that is not understood or does not fit its type
+	ReasonProtected   Reason = "protected"    // the block has know-how protection: the source can lack members
 
 	// In the notes of a layout:
 	ReasonOptimized Reason = "optimized" // the block has optimized access
@@ -245,6 +269,14 @@ func (p *Project) Type(name string) *UserType {
 	}
 	return nil
 }
+
+// Tag returns the PLC tag of that name from any of the tables, or nil. Upper and
+// lower case are the same.
+func (p *Project) Tag(name string) *Tag { return p.tags[fold(name)] }
+
+// Constant returns the user constant of that name from any of the tables, or nil.
+// Upper and lower case are the same.
+func (p *Project) Constant(name string) *Constant { return p.constants[fold(name)] }
 
 // Block returns the data block of that name, or nil. Upper and lower case are the
 // same.

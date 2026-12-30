@@ -10,14 +10,14 @@ Package project reads the data blocks and user-defined types of a Siemens PLC pr
 
 It works offline: it takes bytes, opens no file and no connection, and runs nothing of the program. It says what the files say and where, and it lists what it did not understand ([Project.Issues](#func-project-issues)) instead of leaving it out in silence.
 
-The formats read so far are the source files .db and .udt, which "Generate source from blocks" writes. They have no block numbers and no offsets. [Project.Layout](#func-project-layout) computes the offsets of a block with standard access, and a [Manifest](#type-manifest) gives the number, and offsets to compare with. Nothing in the files tells whether a controller runs this project.
+Two formats are read. The source files .db and .udt, which "Generate source from blocks" writes, have no block numbers and no offsets. The XML files of TIA Portal Openness also have the block numbers, and the tag tables with their addresses. [Project.Layout](#func-project-layout) computes the offsets of a block with standard access, and a [Manifest](#type-manifest) gives a number, and offsets to compare with. Nothing in the files tells whether a controller runs this project.
 
 ## Constants
 
 ```go
 const (
 	MaxBytes    = 64 << 20  // of all sources
-	MaxParts    = 500_000   // blocks, types, members, attributes, dimensions and start values
+	MaxParts    = 500_000   // blocks, types, members, tags, attributes, dimensions and start values
 	MaxDepth    = 32        // of structures and types in each other
 	MaxElements = 1 << 27   // of one array
 	MaxName     = 1024      // bytes of a name
@@ -27,6 +27,15 @@ const (
 ```
 
 The limits of Read, over all sources together where that applies.
+
+```go
+const (
+	FormatSource = "tia-source"   // .db and .udt, and .scl without its program
+	FormatXML    = "openness-xml" // the XML files of TIA Portal Openness
+)
+```
+
+The formats of a source.
 
 ```go
 const ManifestFormat = "s7-manifest/1"
@@ -79,6 +88,37 @@ const (
 )
 ```
 
+### type Address
+
+```go
+type Address struct {
+	Area       Area   `json:"area"`
+	Offset     Offset `json:"offset,omitempty"`     // in the area; not of a timer or counter
+	Number     int    `json:"number,omitempty"`     // of a timer or counter
+	Peripheral bool   `json:"peripheral,omitempty"` // with :P, past the process image
+}
+```
+
+Address is the place of a tag.
+
+### type Area
+
+```go
+type Area string
+```
+
+Area is a memory area of a controller, by its letter in an address.
+
+```go
+const (
+	AreaInput   Area = "I"
+	AreaOutput  Area = "Q"
+	AreaMemory  Area = "M"
+	AreaTimer   Area = "T"
+	AreaCounter Area = "C"
+)
+```
+
 ### type Attribute
 
 ```go
@@ -90,16 +130,31 @@ type Attribute struct {
 
 Attribute is one entry of a list in braces, as written.
 
+### type Constant
+
+```go
+type Constant struct {
+	Name    string   `json:"name"`
+	Type    Type     `json:"type"`
+	Value   string   `json:"value"` // as written
+	Comment string   `json:"comment,omitempty"`
+	Pos     Position `json:"pos"`
+}
+```
+
+Constant is a user constant.
+
 ### type DataBlock
 
 ```go
 type DataBlock struct {
 	Name string `json:"name"`
 	Header
+	Number  int          `json:"number,omitempty"` // 0 when the source does not say
 	Access  Access       `json:"access"`
 	Of      *Type        `json:"of,omitempty"` // of a block that is declared of a type, a function block or an array
 	Members []Member     `json:"members,omitempty"`
-	Starts  []StartValue `json:"starts,omitempty"` // those after BEGIN
+	Starts  []StartValue `json:"starts,omitempty"` // those after BEGIN, and as in UserType
 	Pos     Position     `json:"pos"`
 
 	// by the folded path of what they are for
@@ -119,7 +174,7 @@ type Dimension struct {
 }
 ```
 
-Dimension has the limits of one index of an array. When a limit is not a number but a constant, Text has both as written, and Low and High are 0.
+Dimension has the limits of one index of an array. When a limit is not a number but a constant whose value is not known, Text has both as written, and Low and High are 0.
 
 ### type Error
 
@@ -248,14 +303,15 @@ const (
 ```go
 type Layout struct {
 	Block  string `json:"block"`
-	Number int    `json:"number,omitempty"` // of the manifest; 0 when it is not known
+	Number int    `json:"number,omitempty"` // of the source or the manifest; 0 when it is not known
 	State  State  `json:"state"`
 	Size   int    `json:"size,omitempty"` // of the block in bytes
 	// Digest stands for the mapping: the name, number and size of the block, and
 	// name, type and offset of every value. It is the same as long as those are.
 	// It does not say what a controller runs.
 	Digest string `json:"digest,omitempty"`
-	// Notes say why the state is not a better one.
+	// Notes say why the state is not a better one, and why there is no number when
+	// several blocks have the same.
 	Notes []Issue `json:"notes,omitempty"`
 
 }
@@ -425,9 +481,12 @@ type Project struct {
 	Sources []Source    `json:"sources"`
 	Types   []UserType  `json:"types"`  // in the order of the sources
 	Blocks  []DataBlock `json:"blocks"` // in the order of the sources
+	Tables  []TagTable  `json:"tables"` // in the order of the sources
 	Issues  []Issue     `json:"issues"` // what was not understood or left out
 
 	// by folded name
+
+	// how many blocks say that they have the number
 
 }
 ```
@@ -440,9 +499,9 @@ Project is what the sources say.
 func Read(inputs ...Input) (*Project, error)
 ```
 
-Read reads source files that belong together. The order does not matter: a block can use a type of a later source. A block or type that several sources define with the same text is there once.
+Read reads the files of one controller, of any of the formats. The order does not matter: a block can use a type of a later source. A block, type or tag table that several sources define with the same text is there once.
 
-The text is UTF-8, with or without a byte order mark. An error matches ErrSyntax, ErrLimit or ErrConflict, and no project is returned with one.
+A file whose first character is \< is XML. The text is UTF-8, with or without a byte order mark. An error matches ErrSyntax, ErrLimit or ErrConflict, and no project is returned with one.
 
 #### func (Project) Block
 
@@ -458,9 +517,17 @@ Block returns the data block of that name, or nil. Upper and lower case are the 
 func (p *Project) Canonical() ([]byte, error)
 ```
 
-Canonical returns the project as JSON for comparing: the same sources give the same bytes, in whatever order they were read. Keys are sorted, and so are sources, types and blocks by name; members and start values keep the order of the source. Lines are left out, so that a line added at the top of a source is no change of everything below it.
+Canonical returns the project as JSON for comparing: the same sources give the same bytes, in whatever order they were read. Keys are sorted, and so are sources, types, blocks and tables by name; members and start values keep the order of the source. Lines are left out, so that a line added at the top of a source is no change of everything below it.
 
 It has the names of the sources as they were given to Read: give names without the directories of a machine.
+
+#### func (Project) Constant
+
+```go
+func (p *Project) Constant(name string) *Constant
+```
+
+Constant returns the user constant of that name from any of the tables, or nil. Upper and lower case are the same.
 
 #### func (Project) Layout
 
@@ -471,6 +538,14 @@ func (p *Project) Layout(block string, m *Manifest) (*Layout, error)
 Layout computes where the values of a data block lie, and compares that with what the manifest gives for the block. The manifest can be nil.
 
 A block without a layout is no error: its state is StateDeclared, and its notes have the reasons. An error matches ErrManifest when the manifest does not fit the project, and ErrConflict when an offset or the size that it gives is not the computed one: then one of the two is wrong, and neither can be used.
+
+#### func (Project) Tag
+
+```go
+func (p *Project) Tag(name string) *Tag
+```
+
+Tag returns the PLC tag of that name from any of the tables, or nil. Upper and lower case are the same.
 
 #### func (Project) Type
 
@@ -503,9 +578,12 @@ const (
 	ReasonLeftOut     Reason = "left-out"     // a part of the source that is no data block and no structure
 	ReasonMissingType Reason = "missing-type" // no source defines the type
 	ReasonSystemType  Reason = "system-type"  // the type belongs to the controller
-	ReasonConstant    Reason = "constant"     // a limit or length is a constant, whose value the sources do not have
+	ReasonConstant    Reason = "constant"     // a limit or length is a constant, whose value the sources do not have as a number
 	ReasonAttribute   Reason = "attribute"    // an attribute or a value of one that is not known here
 	ReasonStart       Reason = "start"        // a start value without a single variable that it is for
+	ReasonNumber      Reason = "number"       // several blocks have the number
+	ReasonAddress     Reason = "address"      // a tag without an address, or with one that is not understood or does not fit its type
+	ReasonProtected   Reason = "protected"    // the block has know-how protection: the source can lack members
 
 	// In the notes of a layout:
 	ReasonOptimized Reason = "optimized" // the block has optimized access
@@ -522,7 +600,8 @@ const (
 ```go
 type Source struct {
 	Name   string `json:"name"`
-	Format string `json:"format"` // "tia-source"
+	Format string `json:"format"`         // FormatSource or FormatXML
+	Tool   string `json:"tool,omitempty"` // the version of TIA Portal that a FormatXML file names, such as V18
 	SHA256 string `json:"sha256"`
 	Size   int    `json:"size"`
 }
@@ -540,9 +619,9 @@ StartFrom says where the start value of a variable comes from.
 
 ```go
 const (
-	StartFromBlock       StartFrom = "block"       // an assignment after BEGIN
+	StartFromBlock       StartFrom = "block"       // DataBlock.Starts
 	StartFromDeclaration StartFrom = "declaration" // the declaration in the block
-	StartFromType        StartFrom = "type"        // the declaration in a user-defined type
+	StartFromType        StartFrom = "type"        // a user-defined type: the declaration, or UserType.Starts
 	StartFromNone        StartFrom = "none"        // the sources give none: the default of the type
 	StartFromUnclear     StartFrom = "unclear"     // the sources give one to the whole array or structure, which is not taken apart
 )
@@ -559,7 +638,7 @@ type StartValue struct {
 }
 ```
 
-StartValue is an assignment after BEGIN.
+StartValue is a value for one variable of a block or type, given apart from the declaration of its member.
 
 ### type State
 
@@ -567,7 +646,7 @@ StartValue is an assignment after BEGIN.
 type State string
 ```
 
-State says how it is known where the values of a data block lie.
+State says how it is known where the values of a data block or a tag lie.
 
 ```go
 const (
@@ -579,8 +658,50 @@ const (
 	// StateVerified: a manifest gives the offsets as TIA Portal shows them, and
 	// they are the computed ones.
 	StateVerified State = "verified"
+	// StateGiven: the project itself says where, in the address of a PLC tag.
+	StateGiven State = "given"
 )
 ```
+
+### type Tag
+
+```go
+type Tag struct {
+	Name    string `json:"name"`
+	Type    Type   `json:"type"`
+	Address string `json:"address,omitempty"` // as written, such as %MW10
+	// State is StateGiven for a tag whose address was understood and fits its type,
+	// and StateDeclared for another one, which the issues name.
+	State      State       `json:"state"`
+	At         Address     `json:"at,omitzero"` // when State is StateGiven
+	Comment    string      `json:"comment,omitempty"`
+	Attributes []Attribute `json:"attributes,omitempty"`
+	Pos        Position    `json:"pos"`
+}
+```
+
+Tag is a PLC tag: a name for an address outside the data blocks.
+
+#### func (Tag) Attribute
+
+```go
+func (t *Tag) Attribute(name string) (value string, ok bool)
+```
+
+Attribute returns the value of an attribute, such as ExternalWritable.
+
+### type TagTable
+
+```go
+type TagTable struct {
+	Name      string     `json:"name"`
+	Tags      []Tag      `json:"tags,omitempty"`
+	Constants []Constant `json:"constants,omitempty"`
+	Pos       Position   `json:"pos"`
+}
+```
+
+TagTable is a PLC tag table. TIA Portal divides the tags of a controller over tables; the names are unique over all of them.
 
 ### type Type
 
@@ -588,7 +709,8 @@ const (
 type Type struct {
 	Kind       Kind        `json:"kind"`
 	Name       string      `json:"name,omitempty"`
-	Length     int         `json:"length,omitempty"` // of a String or WString, 254 when not declared; 0 when not known
+	Length     int         `json:"length,omitempty"`     // of a String or WString, 254 when not declared; 0 when not known
+	LengthText string      `json:"lengthText,omitempty"` // the constant that has the length, when its value is not known
 	Dimensions []Dimension `json:"dimensions,omitempty"`
 	Members    []Member    `json:"members,omitempty"`
 }
@@ -611,7 +733,11 @@ type UserType struct {
 	Name string `json:"name"`
 	Header
 	Members []Member `json:"members"`
-	Pos     Position `json:"pos"`
+	// Starts are values for elements of arrays and for members of other types,
+	// which only a FormatXML file gives one by one.
+	Starts []StartValue `json:"starts,omitempty"`
+	Pos    Position     `json:"pos"`
+
 }
 ```
 

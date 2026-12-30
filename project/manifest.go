@@ -252,6 +252,11 @@ func (m *Manifest) of(p *Project, b *DataBlock) (given ManifestBlock, err error)
 		return given, nil
 	}
 	seen, numbers := map[string]bool{}, map[int]string{}
+	for i := range p.Blocks {
+		if n := p.Blocks[i].Number; p.numbers[n] == 1 {
+			numbers[n] = p.Blocks[i].Name
+		}
+	}
 	for i := range m.Blocks {
 		mb := &m.Blocks[i]
 		switch other := numbers[mb.Number]; {
@@ -259,7 +264,9 @@ func (m *Manifest) of(p *Project, b *DataBlock) (given ManifestBlock, err error)
 			return given, mb.fail(ErrManifest, "no data block %q in the project", cut(mb.Name))
 		case seen[fold(mb.Name)]:
 			return given, mb.fail(ErrManifest, "%q is there twice", cut(mb.Name))
-		case mb.Number != 0 && other != "":
+		case mb.Number != 0 && p.Block(mb.Name).Number != 0 && p.Block(mb.Name).Number != mb.Number:
+			return given, mb.fail(ErrConflict, "%q has the number %d in the manifest and %d in the project", cut(mb.Name), mb.Number, p.Block(mb.Name).Number)
+		case mb.Number != 0 && other != "" && fold(other) != fold(mb.Name):
 			return given, mb.fail(ErrManifest, "%q and %q have the number %d", cut(other), cut(mb.Name), mb.Number)
 		}
 		seen[fold(mb.Name)], numbers[mb.Number] = true, mb.Name
@@ -281,7 +288,7 @@ func (b *ManifestBlock) offsets(p *Project, of *DataBlock) (map[string]GivenOffs
 		if err != nil || r.peek().kind != tokEOF {
 			return nil, &Error{Pos: o.Pos, Err: ErrManifest, Text: fmt.Sprintf("%q is not the path of a member", cut(o.Path))}
 		}
-		if _, ok := p.find(ix, of, steps); !ok {
+		if _, ok := p.find(ix, of.typ(), steps); !ok {
 			return nil, &Error{Pos: o.Pos, Err: ErrManifest, Text: fmt.Sprintf("%q has no %s", of.Name, cut(path))}
 		}
 		if _, ok := out[fold(path)]; ok {

@@ -7,11 +7,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"iter"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// State says how it is known where the values of a data block lie.
+// State says how it is known where the values of a data block or a tag lie.
 type State string
 
 const (
@@ -23,6 +24,8 @@ const (
 	// StateVerified: a manifest gives the offsets as TIA Portal shows them, and
 	// they are the computed ones.
 	StateVerified State = "verified"
+	// StateGiven: the project itself says where, in the address of a PLC tag.
+	StateGiven State = "given"
 )
 
 // Family is a family of CPUs.
@@ -57,14 +60,15 @@ func (o Offset) String() string { return strconv.Itoa(o.Byte()) + "." + strconv.
 // Layout says where the values of a data block lie, and how that is known.
 type Layout struct {
 	Block  string `json:"block"`
-	Number int    `json:"number,omitempty"` // of the manifest; 0 when it is not known
+	Number int    `json:"number,omitempty"` // of the source or the manifest; 0 when it is not known
 	State  State  `json:"state"`
 	Size   int    `json:"size,omitempty"` // of the block in bytes
 	// Digest stands for the mapping: the name, number and size of the block, and
 	// name, type and offset of every value. It is the same as long as those are.
 	// It does not say what a controller runs.
 	Digest string `json:"digest,omitempty"`
-	// Notes say why the state is not a better one.
+	// Notes say why the state is not a better one, and why there is no number when
+	// several blocks have the same.
 	Notes []Issue `json:"notes,omitempty"`
 
 	p  *Project
@@ -96,10 +100,17 @@ func (p *Project) Layout(block string, m *Manifest) (*Layout, error) {
 		return nil, err
 	}
 	l := &Layout{Block: b.Name, Number: given.Number, State: StateDeclared, p: p, b: b}
+	if l.Number == 0 {
+		l.Number = b.Number
+	}
 	pl := &placer{p: p, lists: map[*Member]*placedList{}}
 	pl.in = b.Name
 	if m != nil {
 		pl.family = m.Family
+	}
+	if given.Number == 0 && p.numbers[b.Number] > 1 {
+		l.Number = 0
+		pl.note(b.Pos, ReasonNumber, fmt.Sprintf("%d blocks have the number %d", p.numbers[b.Number], b.Number))
 	}
 	old := pl.family == FamilyS7300 || pl.family == FamilyS7400
 	stated := len(given.Offsets) > 0 // TIA Portal shows offsets for standard access only
@@ -109,6 +120,10 @@ func (p *Project) Layout(block string, m *Manifest) (*Layout, error) {
 			return nil, given.fail(ErrManifest, "%q has optimized access: its members have no offsets, and it has no size", b.Name)
 		}
 		pl.note(b.Pos, ReasonOptimized, "optimized access: the controller arranges the members")
+		l.Notes = pl.notes
+		return l, nil
+	case b.protected():
+		pl.note(b.Pos, ReasonProtected, "know-how protection: the source can lack members")
 		l.Notes = pl.notes
 		return l, nil
 	case b.Access == AccessUnspecified && !old && !stated:
@@ -126,7 +141,7 @@ func (p *Project) Layout(block string, m *Manifest) (*Layout, error) {
 		l.Notes = pl.notes
 		return l, nil
 	}
-	l.pl, l.State, l.Size = pl, StateComputed, int(align(bits, 8)/8)
+	l.pl, l.State, l.Size, l.Notes = pl, StateComputed, int(align(bits, 8)/8), pl.notes
 	if given.Size != 0 && given.Size != l.Size {
 		return nil, given.fail(ErrConflict, "%q has %d bytes in the manifest and %d by the rules", b.Name, given.Size, l.Size)
 	}
@@ -140,13 +155,19 @@ func (p *Project) Layout(block string, m *Manifest) (*Layout, error) {
 		for path := range l.Required() {
 			if _, ok := offsets[fold(path)]; !ok {
 				l.State = StateComputed
-				l.Notes = []Issue{{Pos: given.Pos, In: b.Name, Member: path, Reason: ReasonNotGiven, Text: "the manifest does not give every offset; this is the first"}}
+				l.Notes = append(l.Notes, Issue{Pos: given.Pos, In: b.Name, Member: path, Reason: ReasonNotGiven, Text: "the manifest does not give every offset; this is the first"})
 				break
 			}
 		}
 	}
 	l.Digest = pl.digest(l)
 	return l, nil
+}
+
+// protected reports whether the source says that the block has know-how protection.
+func (b *DataBlock) protected() bool {
+	v, _ := attribute(b.Attributes, "IsKnowHowProtected")
+	return strings.EqualFold(v, "true") || slices.Contains(b.Keywords, "KNOW_HOW_PROTECT")
 }
 
 // Variables returns the values of the block with their places, in the order of
@@ -404,11 +425,7 @@ func (pl *placer) strides(t *Type) []Offset {
 // locate returns the place of what the steps lead to. The steps are known to lead
 // to something: Project.find.
 func (pl *placer) locate(b *DataBlock, steps []step) Offset {
-	t := Type{Kind: KindStruct, Members: b.Members}
-	if b.Of != nil {
-		t = *b.Of
-	}
-	at := Offset(0)
+	t, at := b.typ(), Offset(0)
 	for _, s := range steps {
 		if s.name == "" {
 			for i, stride := range pl.strides(&t) {
