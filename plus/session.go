@@ -426,8 +426,9 @@ func (s *Session) Info() Info { return s.info }
 // whatever reason. Err then has the reason.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Err returns nil while the session is open, ErrClosed after Close, and
-// otherwise why it ended.
+// Err returns nil while the session is open, and then the reason why it ended:
+// ErrClosed when Close ended it. A session that had ended before Close was
+// called, such as by a lost connection, keeps that first reason.
 func (s *Session) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

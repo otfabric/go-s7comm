@@ -17,15 +17,16 @@ var (
 	// Nothing was sent.
 	ErrConfig = errors.New("invalid configuration")
 
-	// ErrTLSNotOffered means that the CPU refused to start TLS, or answered the
-	// start of TLS with something else. It then offers only the session-key
-	// kind of session, or the plain one, which this package does not have. Its
-	// answer does not say which of the two.
-	ErrTLSNotOffered = errors.New("the CPU does not offer S7commPlus over TLS")
+	// ErrTLSNotOffered means that TLS did not start in this attempt: the CPU
+	// refused the request for it, or answered the handshake with something that
+	// is not TLS. That is all it says. It does not say why, nor what the CPU
+	// supports: that may depend on its firmware, project and settings.
+	ErrTLSNotOffered = errors.New("the CPU did not start TLS")
 
-	// ErrSessionKey means that the CPU sent a frame that is protected with a
-	// session key: it wants the session-key kind of session.
-	ErrSessionKey = errors.New("the CPU asks for a session key, which is not supported")
+	// ErrSessionKey means that the CPU sent a frame of the form that is
+	// protected with a session key, which this package does not support. It does
+	// not say what else the CPU supports.
+	ErrSessionKey = errors.New("the CPU sent a frame protected with a session key, which is not supported")
 
 	// ErrCertificate is matched by every CertificateError.
 	ErrCertificate = errors.New("the certificate of the CPU is not accepted")
@@ -41,7 +42,8 @@ var (
 	// ErrDisconnected means that the connection ended, and not by Close.
 	ErrDisconnected = errors.New("the connection to the CPU ended")
 
-	// ErrClosed is the error of a session that Close ended.
+	// ErrClosed is the error of a session that Close ended. A session that had
+	// ended before keeps its first error.
 	ErrClosed = errors.New("session closed")
 )
 

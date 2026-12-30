@@ -121,7 +121,7 @@ A first check was made for this plan: a calculator written after Siemens' pages 
 
 | Slice | State |
 |---|---|
-| 1, session | In module [plus](../plus/README.md), tested with the server of s7commplus-python and the corpus of s7commplus-lean, and with no CPU. Open: what [its README](../plus/README.md#not-settled) lists, and the suite in the harness |
+| 1, session | In module [plus](../plus/README.md), which stays experimental, tested with the server of s7commplus-python and the corpus of s7commplus-lean, and with no CPU. Open: what [its README](../plus/README.md#not-settled) lists, and the suite in the harness |
 | 2 to 6 | not started |
 
 ## M3: the twin

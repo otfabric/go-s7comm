@@ -6,14 +6,14 @@ The tags of this module are `plus/vX.Y.Z`. It has its own version, independent o
 
 **Status:** draft
 
-The first version: a session over TLS, and nothing in it yet. It does not browse, read or write.
+The first version: a session over TLS, and nothing in it yet. It does not browse, read or write. The module is experimental: its API and behaviour may change in any version.
 
 ### Added
 
 - `Dial` and `Open`: COTP connect, the start of TLS, the handshake, creation and setup of the session.
 - `Session`: `Info`, `Done`, `Err` and `Close`.
 - The certificate of the CPU is checked, with a certificate authority or with pinned digests. `Config.InsecureAcceptAnyCertificate` switches that off.
-- Errors for each reason that a CPU is not reached: `ErrTLSNotOffered`, `ErrSessionKey`, `CertificateError`, `RefusedError` and others, with the stage in `OpenError`.
+- Errors for what was observed when a session could not be opened: `ErrTLSNotOffered`, `ErrSessionKey`, `CertificateError`, `RefusedError` and others, with the stage in `OpenError`.
 
 ### Known limits
 

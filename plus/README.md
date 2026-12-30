@@ -8,6 +8,8 @@ go get github.com/otfabric/go-s7comm/plus
 
 **What it does today:** it opens a session over TLS, checks the certificate of the CPU, keeps the session and closes it. It does not browse, read or write. Those are the next slices of [ADR 0002](../docs/adr/0002-s7commplus-profile.md).
 
+**It is experimental.** The API and the behaviour may change in any version, and none is released yet.
+
 **It was never tested with a CPU.** Siemens has published no specification of S7commPlus, and no recording of a TLS session of a CPU is public. Read [what this rests on](#what-this-rests-on) before you use it.
 
 ## Use
@@ -23,7 +25,7 @@ fmt.Printf("connected to %q\n", session.Info().Device)
 
 `roots` is an `x509.CertPool` with the certificate authority of the TIA Portal project. The whole program is `ExampleDial` in [example_test.go](example_test.go).
 
-`ctx` bounds the opening only. The session then lasts until `Close`, or until the connection is lost: `Done` is closed then, and `Err` says why. A session does not reconnect.
+`ctx` bounds the opening only. The session then lasts until `Close`, or until the connection is lost: `Done` is closed then, and `Err` says why. A `Close` after that does not replace the reason. A session does not reconnect.
 
 ### The certificate
 
@@ -41,15 +43,15 @@ A `CertificateError` has the certificate that was refused and its digest. Compar
 
 According to Siemens ([SSB-898115](https://cert-portal.siemens.com/productcert/html/ssb-898115.html)): S7-1500 with firmware V2.9 or later and S7-1200 with V4.5 or later, with a project of TIA Portal V17 or later that has secure PG/PC and HMI communication.
 
-TLS is the only kind of session here. When the CPU offers something else, the program gets an error, and nothing else is tried: no other kind of session, no classic S7comm.
+TLS is the only kind of session here. When it cannot be opened, the program gets an error, and nothing else is tried: no other kind of session, no classic S7comm.
 
 | Error | When |
 |---|---|
-| `ErrTLSNotOffered` | The CPU refused to start TLS, or answered it with something that is not TLS. It has the session-key kind or the plain kind only. Its answer does not say which |
-| `ErrSessionKey` | The CPU sent a frame that is protected with a session key |
+| `ErrTLSNotOffered` | TLS did not start in this attempt: the CPU refused the request for it, or answered the handshake with something that is not TLS. This does not show why, nor what the CPU supports. Firmware, project and settings may all play a part |
+| `ErrSessionKey` | The CPU sent a frame of the form that is protected with a session key. This does not show what else it supports |
 | `ErrCertificate`, `CertificateError` | The certificate is not accepted |
 | `RefusedError` | The CPU refused a request; it has the return value |
-| `ErrDisconnected` | The connection ended. In `StageTLS`, a CPU that has TLS switched off is one possible reason |
+| `ErrDisconnected` | The connection ended, and not by `Close`. In `StageTLS`, a CPU that has TLS switched off is one possible reason |
 | `ErrProtocol`, `ErrLimit` | The CPU sent something that cannot be read, or that is too large |
 | `ErrConfig` | The configuration cannot be used. Nothing was sent |
 | `context.Canceled`, `context.DeadlineExceeded` | The context or `Config.OpenTimeout` ended the opening |
@@ -59,6 +61,13 @@ Every error after `ErrConfig` comes in an `OpenError`, which has the stage.
 ## What this rests on
 
 Four classes of evidence, from strong to weak: recorded traffic of a CPU, a test with an implementation that was written elsewhere, the source of such an implementation, and own tests. **There is none of the first class for TLS, and no test with a CPU.**
+
+| What | State |
+|---|---|
+| Implementation and life of a session | tested |
+| Interoperability with a simulator | tested |
+| Agreement of the decoders | tested with the cases of a related implementation |
+| Interoperability with a Siemens CPU over S7commPlus | **not verified** |
 
 The implementations are not independent of each other. s7commplus-python, s7commplus-go and s7commplus-lean come from one maintainer, and s7commplus-python names S7CommPlusDriver and the Wireshark plugin for S7comm-plus as its references. aleph-us/s7commplus is a port of S7CommPlusDriver. That they agree shows that they read one origin in the same way. It does not show what a CPU does. S7CommPlusDriver and s7commplus-lean say that they reached real CPUs over TLS; this project has only their word for it.
 
@@ -81,7 +90,18 @@ The implementations are not independent of each other. s7commplus-python, s7comm
 - **Empty COTP data units.** Several S7 clients skip units without data as a keep-alive. go-cotp refuses them, so one would end the session. No recording with one is known.
 - **Values that are refused.** Arrays of numbers of variable length and packed structures are not read. If the reply that opens a session has one, `Dial` fails with `ErrProtocol`.
 
-A report from a CPU is welcome, whatever it says: the order number and firmware, the version of TIA Portal, and the error or `Session.Info`. So is a recording of a TLS session with its keys, from a test plant and with permission to publish it.
+### Reports and recordings from a CPU
+
+A report is welcome, whatever it says: the order number and firmware, the version of TIA Portal, and the error. Leave out addresses, names and serial numbers.
+
+So is a recorded session, as a fixture for the tests, under these conditions:
+
+- **From a laboratory.** A CPU that controls nothing, with a project made for the recording, and nobody's production data in it. Do not record a plant for this.
+- **Authorized.** You may record the device, and whoever owns the recording agrees that it is published under a licence that this repository can use.
+- **Sanitized.** What is needed are the S7commPlus messages after TLS was removed, not the network traffic. Take out names, addresses, serial numbers and texts of the project, and say what was changed.
+- **Without secrets.** Do not send passwords, password hashes, private keys, certificates with their keys, TLS key logs or session keys, and nothing that is used in production, encrypted or not. Do not record a login. Decrypt on your side, and use a certificate and a project that you throw away afterwards.
+
+Open an issue that describes the recording first, without attaching it. If a secret did get out, replace it: deleting the file does not take it back.
 
 ## Limits on what a CPU can send
 

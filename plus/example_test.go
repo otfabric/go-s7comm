@@ -28,7 +28,7 @@ func ExampleDial() {
 	session, err := plus.Dial(context.Background(), "192.0.2.10", plus.Config{RootCAs: roots})
 	switch {
 	case errors.Is(err, plus.ErrTLSNotOffered), errors.Is(err, plus.ErrSessionKey):
-		log.Fatal("this CPU cannot be reached with S7commPlus over TLS: ", err)
+		log.Fatal("no session over TLS in this attempt: ", err)
 	case errors.Is(err, plus.ErrCertificate):
 		log.Fatal("this may not be the CPU of the project: ", err)
 	case err != nil:
