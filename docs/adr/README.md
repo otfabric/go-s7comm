@@ -1,0 +1,9 @@
+# Architecture decision records
+
+One file per decision that is hard to reverse, numbered in order. The maintainer accepts a record; code that depends on one waits for that. An accepted record is not edited, except for its status: a later record replaces it.
+
+| ADR | Decision | Status |
+|---|---|---|
+| [0001](0001-project-model.md) | A project model that is read offline from engineering sources, says for each value how its place is known, and gives no place to a data block with optimized access | Proposed |
+| [0002](0002-s7commplus-profile.md) | S7commPlus: a first profile over TLS only, own code in a module of its own, and no session-key support | Proposed |
+| [0003](0003-harness-rename.md) | snap7-interop becomes s7comm-interop: a rename with a release of its own, new image names, and every old image left where it is | Proposed |
