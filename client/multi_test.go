@@ -20,6 +20,19 @@ import (
 // markers, inputs, timers T0..T3 and counters C0..C1, granting pduSize.
 func multiPLC(t *testing.T, pduSize int) (*server.Server, *client.Client) {
 	t.Helper()
+	srv, connect := newMultiPLC(t, pduSize)
+	return srv, connect()
+}
+
+// startMultiPLC is multiPLC, granting 480, for clients with options of their own.
+func startMultiPLC(t *testing.T) func(...client.Option) *client.Client {
+	t.Helper()
+	_, connect := newMultiPLC(t, 480)
+	return connect
+}
+
+func newMultiPLC(t *testing.T, pduSize int) (*server.Server, func(...client.Option) *client.Client) {
+	t.Helper()
 	srv, err := server.New(server.Config{MaxPDUSize: pduSize})
 	if err != nil {
 		t.Fatal(err)
@@ -52,12 +65,16 @@ func multiPLC(t *testing.T, pduSize int) (*server.Server, *client.Client) {
 			t.Errorf("Serve = %v", err)
 		}
 	})
-	c := client.New("127.0.0.1", client.WithPort(ln.Addr().(*net.TCPAddr).Port), client.WithRackSlot(0, 2), client.WithTimeout(2*time.Second))
-	if err := c.Connect(context.Background()); err != nil {
-		t.Fatal(err)
+	return srv, func(opts ...client.Option) *client.Client {
+		t.Helper()
+		opts = append([]client.Option{client.WithPort(ln.Addr().(*net.TCPAddr).Port), client.WithRackSlot(0, 2), client.WithTimeout(2 * time.Second)}, opts...)
+		c := client.New("127.0.0.1", opts...)
+		if err := c.Connect(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
 	}
-	t.Cleanup(func() { _ = c.Close() })
-	return srv, c
 }
 
 func TestTimersAndCountersByElement(t *testing.T) {

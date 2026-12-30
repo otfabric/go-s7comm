@@ -5,16 +5,21 @@
 **Status:** draft
 **Previous release:** v0.27.0
 
-Minor release: values of 28 S7 data types, with errors (milestone M1.1 of [docs/ROADMAP.md](docs/ROADMAP.md)). What goes on the wire is unchanged, and every function of v0.27.0 behaves as before.
+Minor release: values of 28 S7 data types, with errors, and typed items in batches (milestones M1.1 and M1.2 of [docs/ROADMAP.md](docs/ROADMAP.md)). Every function of v0.27.0 behaves as before and sends what it sent.
 
 ### Added
 
+- **`Client.ReadItems` and `Client.WriteItems`** read and write typed items (`model.Item`: BIT, BYTE, CHAR, WORD, INT, DWORD, DINT, REAL, TIMER, COUNTER, and arrays of them) in as few requests as fit the PDU. A large item is cut between elements only.
+- **An outcome for each write.** `WriteResult` says written, refused, unknown or not-sent, with the bytes that the PLC confirmed. After an unknown outcome nothing more is sent, and nothing is written twice. New sentinel: `ErrNotSent`.
+- **Package `wire`:** `S7AnyItem`, `EncodeS7AnyItem`, `EncodeReadVarTypedRequest`, `EncodeWriteVarTypedRequest`, `TransportElementSize`.
 - **Package `model/codec`: 20 data types more.** SINT, USINT, UINT, UDINT, LINT, ULINT, LWORD, LREAL, CHAR, WCHAR, WSTRING, S5TIME, TIME, LTIME, DATE, TIME_OF_DAY, LTIME_OF_DAY, DATE_AND_TIME, DTL and DATE_AND_LTIME, each with a `Parse` and an `Encode` function. The table is in [API.md](API.md#value-encodersdecoders).
 - **`Parse` functions for the eight old types too.** They take exactly the bytes of one value and return an error that matches `codec.ErrLength` or `codec.ErrOutOfRange`, where the `Decode` functions return the zero value or cut a string.
 - **`EncodeStringN`** writes a STRING with its declared length and refuses a text that is too long, where `EncodeString` cuts it.
 
 ### Tests
 
+- Every S7ANY Read Var and Write Var job in the recordings, built again byte for byte from its decoded fields. The plans of 400 random batches at six PDU sizes. `FuzzEncodeTypedItem`.
+- The interop suite sends the word lengths and the bits of the fixtures as typed items, and `TestSnapInteropTypedItems` adds DINT writes, a REAL array over two requests and random items. Two defects of Snap7's server that this found are in [INTEROPERABILITY.md](INTEROPERABILITY.md#differences-that-the-fixtures-normalise).
 - 186 values of 28 types from [s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth), in both directions. Its author reports that S7-300, S7-1200 and S7-1500 controllers returned them; this project has not repeated that. 16 values in fixtures that the interop harness compiled. Every S5TIME bit pattern. `FuzzParse` over all types.
 
 ### Documentation

@@ -40,6 +40,12 @@ var knownDifferences = map[string]Outcome{
 	"otfabric/block-list/0": OutcomeUnsupported,
 }
 
+// oneMultiRead names the server/fixture pairs that get one multi-item read, not
+// two: with a read-only area native Snap7 serves reads through its callback, and
+// there it clears a whole PDU for every item, past the end of its answer. The
+// process ends with SIGSEGV on the second such read (INTEROPERABILITY.md).
+var oneMultiRead = map[string]bool{"native/multi-item-read-only": true}
+
 func runFixtureAgainst(t *testing.T, server, host string, port, rack, slot int, fx *CompiledFixture) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -70,7 +76,7 @@ func runFixtureAgainst(t *testing.T, server, host string, port, rack, slot int, 
 		ok := t.Run(name, func(t *testing.T) {
 			stepCtx, stepCancel := context.WithTimeout(ctx, opTimeout)
 			defer stepCancel()
-			if err := executeExpectation(stepCtx, &c, host, port, rack, slot, exp); err != nil {
+			if err := executeExpectation(stepCtx, &c, host, port, rack, slot, exp, oneMultiRead[server+"/"+fx.ID]); err != nil {
 				t.Fatalf("%s/%s expectation[%d] %s %s#%d@%d: %v",
 					t.Name(), fx.ID, i, exp.Operation, exp.AreaType, exp.AreaNum, exp.Offset, err)
 			}
@@ -90,7 +96,7 @@ func newClient(host string, port, rack, slot int) *client.Client {
 	)
 }
 
-func executeExpectation(ctx context.Context, c **client.Client, host string, port, rack, slot int, exp Expectation) error {
+func executeExpectation(ctx context.Context, c **client.Client, host string, port, rack, slot int, exp Expectation, once bool) error {
 	switch exp.Operation {
 	case "reconnect":
 		_ = (*c).Close()
@@ -108,7 +114,7 @@ func executeExpectation(ctx context.Context, c **client.Client, host string, por
 		return executeConcurrentRead(ctx, host, port, rack, slot, exp)
 
 	case "multi-read":
-		return executeMultiRead(ctx, *c, exp)
+		return executeMultiRead(ctx, *c, exp, once)
 
 	case "multi-write":
 		return executeMultiWrite(ctx, *c, exp)
@@ -232,6 +238,17 @@ func doRead(ctx context.Context, c *client.Client, exp Expectation) ([]byte, Out
 	if length == 0 && exp.HasBytes {
 		length = len(exp.WantBytes)
 	}
+	if exp.WordLen != "" {
+		item, err := modelItem(exp, length)
+		if err != nil {
+			return nil, OutcomeProtocolFailure, err
+		}
+		res, err := c.ReadItems(ctx, []model.Item{item})
+		if err != nil {
+			return nil, classifyTransportOrProtocol(err), err
+		}
+		return res[0].Data, classifyReadResult(res[0]), res[0].Err()
+	}
 	res, err := readArea(ctx, c, exp.AreaType, exp.AreaNum, exp.Offset, length)
 	if err != nil {
 		return nil, classifyTransportOrProtocol(err), err
@@ -253,6 +270,17 @@ func doWrite(ctx context.Context, c *client.Client, exp Expectation) (Outcome, e
 			return classifyWriteError(err), err
 		}
 		return OutcomeSuccess, nil
+	}
+	if exp.WordLen != "" {
+		item, err := modelItem(exp, len(exp.Data))
+		if err != nil {
+			return OutcomeProtocolFailure, err
+		}
+		res, err := c.WriteItems(ctx, []client.ItemWrite{{Item: item, Data: exp.Data}})
+		if err != nil {
+			return classifyTransportOrProtocol(err), err
+		}
+		return classifyWriteError(res[0].Err), res[0].Err
 	}
 	if err := writeArea(ctx, c, exp.AreaType, exp.AreaNum, exp.Offset, exp.Data); err != nil {
 		return classifyWriteError(err), err
@@ -358,87 +386,100 @@ func mapItemReturnCode(code byte) Outcome {
 	}
 }
 
-// executeMultiRead reads the byte items of a multi-read with one ReadMulti
-// call and its bit items with ReadBit: the client sends no bit item in a
-// multi-item job. The step fails at the first item that differs. A word
-// length (wordLen) is read as its bytes: the client addresses bytes only, and
-// the fixtures expect the same bytes whatever the transport size.
-func executeMultiRead(ctx context.Context, c *client.Client, exp Expectation) error {
+// itemTypes are the word lengths of the fixtures; none is bytes.
+var itemTypes = map[string]model.ItemType{
+	"": model.TypeByte, "byte": model.TypeByte, "char": model.TypeChar, "word": model.TypeWord,
+	"int": model.TypeInt, "dword": model.TypeDWord, "dint": model.TypeDInt, "real": model.TypeReal,
+}
+
+// modelItem is the typed item of a fixture step with n bytes of data.
+func modelItem(exp Expectation, n int) (model.Item, error) {
+	addr, err := modelAddress(exp.AreaType, exp.AreaNum, exp.Offset, n)
+	if err != nil {
+		return model.Item{}, err
+	}
+	it := model.Item{Area: addr.Area, DBNumber: addr.DBNumber, Start: exp.Offset, Type: model.TypeBit, Bit: exp.Bit, Count: 1}
+	if exp.HasBit {
+		return it, nil
+	}
+	typ, ok := itemTypes[exp.WordLen]
+	if !ok || n%typ.Size() != 0 {
+		return model.Item{}, fmt.Errorf("%d bytes of word length %q", n, exp.WordLen)
+	}
+	it.Type, it.Bit, it.Count = typ, 0, n/typ.Size()
+	return it, nil
+}
+
+// executeMultiRead reads the items of a multi-read, bits and word lengths
+// included, with one ReadItems call. The step fails at the first item that
+// differs. The same bytes are then read with ReadMulti, which has no bits and
+// no word lengths, and have to agree; not when once is set.
+func executeMultiRead(ctx context.Context, c *client.Client, exp Expectation, once bool) error {
+	items := make([]model.Item, len(exp.Items))
 	var addrs []model.Address
 	var idx []int
 	for i, it := range exp.Items {
-		if it.HasBit {
-			continue
-		}
-		addr, err := modelAddress(it.AreaType, it.AreaNum, it.Offset, it.Length)
+		item, err := modelItem(it, it.Length)
 		if err != nil {
 			return fmt.Errorf("item %d: %w", i, err)
 		}
-		addrs = append(addrs, addr)
-		idx = append(idx, i)
-	}
-	got := make([]struct {
-		data    []byte
-		outcome Outcome
-		err     error
-	}, len(exp.Items))
-	if len(addrs) > 0 {
-		res, err := c.ReadMulti(ctx, addrs)
-		if err != nil {
-			return fmt.Errorf("ReadMulti: %w (outcome %s)", err, classifyTransportOrProtocol(err))
-		}
-		for k, r := range res {
-			i := idx[k]
-			got[i].data, got[i].outcome, got[i].err = r.Data, classifyReadResult(r), r.Err()
+		items[i] = item
+		if !it.HasBit {
+			addrs = append(addrs, model.Address{Area: item.Area, DBNumber: item.DBNumber, Start: item.Start, Size: it.Length})
+			idx = append(idx, i)
 		}
 	}
-	for i, it := range exp.Items {
-		if it.HasBit {
-			got[i].data, got[i].outcome, got[i].err = doRead(ctx, c, it)
+	check := func(call string, i int, r *client.ReadResult) error {
+		it := exp.Items[i]
+		if got := classifyReadResult(r); got != it.WantOutcome {
+			return fmt.Errorf("%s: item %d: outcome %s (err=%v), want %s", call, i, got, r.Err(), it.WantOutcome)
 		}
-		if got[i].outcome != it.WantOutcome {
-			return fmt.Errorf("item %d: outcome %s (err=%v), want %s", i, got[i].outcome, got[i].err, it.WantOutcome)
+		if it.HasBytes && r.OK() && !bytes.Equal(r.Data, it.WantBytes) {
+			return fmt.Errorf("%s: item %d: bytes %s, want %s", call, i, hex.EncodeToString(r.Data), hex.EncodeToString(it.WantBytes))
 		}
-		if it.HasBytes && got[i].outcome == OutcomeSuccess && !bytes.Equal(got[i].data, it.WantBytes) {
-			return fmt.Errorf("item %d: bytes %s, want %s", i, hex.EncodeToString(got[i].data), hex.EncodeToString(it.WantBytes))
+		return nil
+	}
+	res, err := c.ReadItems(ctx, items)
+	if err != nil {
+		return fmt.Errorf("ReadItems: %w (outcome %s)", err, classifyTransportOrProtocol(err))
+	}
+	for i, r := range res {
+		if err := check("ReadItems", i, r); err != nil {
+			return err
+		}
+	}
+	if once {
+		return nil
+	}
+	if res, err = c.ReadMulti(ctx, addrs); err != nil {
+		return fmt.Errorf("ReadMulti: %w (outcome %s)", err, classifyTransportOrProtocol(err))
+	}
+	for k, r := range res {
+		if err := check("ReadMulti", idx[k], r); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// executeMultiWrite writes the byte items of a multi-write with one
-// WriteMulti call and its bit items with WriteBit.
+// executeMultiWrite writes the items of a multi-write, bits and word lengths
+// included, with one WriteItems call. The steps that follow read them back.
 func executeMultiWrite(ctx context.Context, c *client.Client, exp Expectation) error {
-	var items []client.WriteItem
-	var idx []int
+	items := make([]client.ItemWrite, len(exp.Items))
 	for i, it := range exp.Items {
-		if it.HasBit {
-			continue
-		}
-		addr, err := modelAddress(it.AreaType, it.AreaNum, it.Offset, len(it.Data))
+		item, err := modelItem(it, len(it.Data))
 		if err != nil {
 			return fmt.Errorf("item %d: %w", i, err)
 		}
-		items = append(items, client.WriteItem{Addr: addr, Data: it.Data})
-		idx = append(idx, i)
+		items[i] = client.ItemWrite{Item: item, Data: it.Data}
 	}
-	outcomes := make([]Outcome, len(exp.Items))
-	errs := make([]error, len(exp.Items))
-	if len(items) > 0 {
-		res, err := c.WriteMulti(ctx, items)
-		if err != nil {
-			return fmt.Errorf("WriteMulti: %w (outcome %s)", err, classifyTransportOrProtocol(err))
-		}
-		for k, e := range res {
-			outcomes[idx[k]], errs[idx[k]] = classifyWriteError(e), e
-		}
+	res, err := c.WriteItems(ctx, items)
+	if err != nil {
+		return fmt.Errorf("WriteItems: %w (outcome %s)", err, classifyTransportOrProtocol(err))
 	}
-	for i, it := range exp.Items {
-		if it.HasBit {
-			outcomes[i], errs[i] = doWrite(ctx, c, it)
-		}
-		if outcomes[i] != it.WantOutcome {
-			return fmt.Errorf("item %d: outcome %s (err=%v), want %s", i, outcomes[i], errs[i], it.WantOutcome)
+	for i, r := range res {
+		if got := classifyWriteError(r.Err); got != exp.Items[i].WantOutcome {
+			return fmt.Errorf("item %d: outcome %s (err=%v), want %s", i, got, r.Err, exp.Items[i].WantOutcome)
 		}
 	}
 	return nil

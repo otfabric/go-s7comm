@@ -152,6 +152,32 @@ type WriteItem struct {
     Addr model.Address
     Data []byte
 }
+
+func (c *Client) ReadItems(ctx context.Context, items []model.Item) ([]*ReadResult, error)
+func (c *Client) WriteItems(ctx context.Context, items []ItemWrite) ([]WriteResult, error)
+
+type ItemWrite struct {
+    Item model.Item
+    Data []byte // Item.Size() bytes, big-endian; a bit is one byte, 0 or 1
+}
+
+type WriteResult struct {
+    Status     WriteStatus // written, refused, unknown or not-sent
+    Confirmed  int         // bytes from the start of the item that the PLC confirmed
+    ReturnCode byte
+    Err        error       // nil only when written
+}
+
+// package model
+type Item struct {
+    Area     Area
+    DBNumber int
+    Start    int      // byte offset; element number for timers and counters
+    Bit      int      // for TypeBit
+    Type     ItemType // TypeBit, TypeByte, TypeChar, TypeWord, TypeInt, TypeDWord, TypeDInt, TypeReal, TypeCounter, TypeTimer
+    Count    int      // elements
+}
+func (it Item) Size() int
 ```
 
 Behavior notes:
@@ -162,6 +188,9 @@ Behavior notes:
 - On the timer and counter areas (`model.AreaTimer`, `model.AreaCounter`) `Start` is the first element's number and `Size` the number of elements; each element is two bytes of `Data`. The request uses transport size TIMER (`0x1D`) or COUNTER (`0x1C`), as a CPU requires (it refuses BYTE there). `WriteArea` there takes two bytes per element; an odd length returns `*ValidationError`. CPUs refuse timer and counter writes with an item return code.
 - `ReadMulti` packs as many addresses as fit the negotiated PDU, at most 20, into one Read Var request (12 bytes per item in the request; 4 bytes and the data, padded to even, per item in the answer). An address whose answer does not fit one PDU is read alone, chunked as `ReadArea` reads it; one of size zero is not sent. It returns one `*ReadResult` per address, in order, never nil, with `ReadArea`'s statuses. An invalid address returns `*ValidationError` and sends nothing; a transport failure or the end of `ctx` fails every result not read yet.
 - `WriteMulti` packs as many items as fit the negotiated PDU, at most 20, into one Write Var request; an item too large for one is written alone, chunked as `WriteArea` writes it; one with no data is not sent. It returns one error per item, in order: nil when written, the item return code (`*wire.S7Error`) when the PLC refused it. A non-nil second result is a failure of the call (transport, context, closed client, an answer that does not match its request: `ErrProtocolFailure`), which every item not written yet carries too ([ERRORS.md](ERRORS.md#outcome-models)).
+- `ReadItems` and `WriteItems` take typed items: the request names the type, and one call takes bits next to every other type. `Count` makes an item an array. A structure whose layout is known is one `TypeByte` item over its bytes, whose members are decoded at their offsets with `model/codec`; so are LREAL, DTL, strings and every other type without a transport size of its own.
+- Both pack items into as few requests as fit the negotiated PDU, at most 20 items each. `ReadItems` fills the room left in an earlier request, so items are not read in their order; `WriteItems` writes strictly in order. An item too large for one request is cut between elements: no REAL is torn, but the item is not read or written at one moment.
+- `WriteItems` says for each item whether it was written, refused, not sent, or whether that is unknown, and never repeats a write ([ERRORS.md](ERRORS.md#outcome-models)).
 - `ReadBit` / `WriteBit` use native S7 BIT transport (not byte read-modify-write) and return a **strict** `error` (not `ReadResult`). `BitOffset` must be `0..7` (no wrap); invalid addresses return `*ValidationError`. `ReadDBBit` / `WriteDBBit` are DB helpers (`DB1.DBX10.3` → db=1, byte=10, bit=3).
 
 ### Range scan API
@@ -724,6 +753,10 @@ func EncodeReadVarRequest(pduRef uint16, addrs []S7AnyAddress) ([]byte, error)
 func ParseReadVarResponse(param, data []byte) ([]ReadVarItem, error)
 func EncodeWriteVarRequest(pduRef uint16, addr S7AnyAddress, value []byte) ([]byte, error)
 func EncodeWriteVarItemsRequest(pduRef uint16, items []WriteVarItem) ([]byte, error)
+func EncodeS7AnyItem(it S7AnyItem) ([]byte, error)
+func EncodeReadVarTypedRequest(pduRef uint16, items []S7AnyItem) ([]byte, error)
+func EncodeWriteVarTypedRequest(pduRef uint16, items []WriteVarTypedItem) ([]byte, error)
+func TransportElementSize(transportSize byte) int                // data bytes of one element, 0 when unknown
 func WriteVarItemSize(valueLen int) int                          // at most what one item adds to a Write Var request
 func IsElementArea(area byte) bool                               // timers and counters: addressed by element
 const ElementAreaBytes = 2
@@ -767,7 +800,7 @@ func EncodeEndUploadRequest(pduRef uint16, uploadID uint32) []byte
 func ParseUploadResponse(param, data []byte) (*UploadChunk, error) // status 0x01: more data; length in bytes
 ```
 
-`EncodeS7Any` / byte read-write helpers use byte transport size and byte offsets (start address = `Start*8` bits), except on the timer and counter areas: there the transport size is TIMER or COUNTER, `Start` the element number (not multiplied) and `Size` the element count, and a Write Var item's data is an OCTET STRING (`0x09`, length in bytes). `EncodeWriteVarItemsRequest` (`WriteVarItem{Addr, Value}`) encodes several items in one request, every value but the last padded to even. Bit helpers (`EncodeS7AnyBit`, `EncodeReadVarBitRequest`, `EncodeWriteVarBitRequest`, `DecodeAsBit`) use request S7ANY transport `TransportSizeBit` (`0x01`) with start = `ByteOffset*8+BitOffset` (not multiplied again). Read/Write Var data sections use `DataTransportSizeBit` (`0x03`). Only `SyntaxIDS7Any` is supported for encoding (`ValidateRequestSyntax`).
+`EncodeS7Any` / byte read-write helpers use byte transport size and byte offsets (start address = `Start*8` bits), except on the timer and counter areas: there the transport size is TIMER or COUNTER, `Start` the element number (not multiplied) and `Size` the element count, and a Write Var item's data is an OCTET STRING (`0x09`, length in bytes). `EncodeWriteVarItemsRequest` (`WriteVarItem{Addr, Value}`) encodes several items in one request, every value but the last padded to even. `S7AnyItem` names its transport size and its count of elements; `EncodeWriteVarTypedRequest` sends the data of BIT as BIT (`0x03`), of BYTE, WORD and DWORD as `0x04` and of INT and DINT as INTEGER (`0x05`), both with the length in bits, of REAL as REAL (`0x07`) and of CHAR, TIMER and COUNTER as OCTET STRING (`0x09`), both with the length in bytes. Bit helpers (`EncodeS7AnyBit`, `EncodeReadVarBitRequest`, `EncodeWriteVarBitRequest`, `DecodeAsBit`) use request S7ANY transport `TransportSizeBit` (`0x01`) with start = `ByteOffset*8+BitOffset` (not multiplied again). Read/Write Var data sections use `DataTransportSizeBit` (`0x03`). Only `SyntaxIDS7Any` is supported for encoding (`ValidateRequestSyntax`).
 
 Request encoders return `ErrOutOfRange` for a value that does not fit its wire field (a DB number above 65535, a start past `MaxS7AnyByteOffset`, more than 255 items, a write over 8191 bytes, a length above 65535) instead of truncating it to another address.
 
