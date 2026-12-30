@@ -3,7 +3,7 @@ run-name: "Self-interop against snap7-interop-otfabric:latest, by @${{ github.ac
 
 # Manual only. This commit's client against the latest published server of
 # go-s7comm itself (ghcr.io/otfabric/snap7-interop-otfabric:latest, from
-# otfabric/snap7-interop), with every vendored fixture. The e2e and server
+# otfabric/s7comm-interop), with every vendored fixture. The e2e and server
 # tests run both sides from one commit; this one finds a change on the wire
 # that breaks an earlier release.
 #

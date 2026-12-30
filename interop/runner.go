@@ -376,7 +376,7 @@ func classifyTransportOrProtocol(err error) Outcome {
 func mapItemReturnCode(code byte) Outcome {
 	switch code {
 	case wire.RetCodeAddressFault, wire.RetCodeNotAvailable:
-		// snap7-interop normalizes OOR and RO-reject (0x0A) to address-out-of-range.
+		// s7comm-interop normalizes OOR and RO-reject (0x0A) to address-out-of-range.
 		return OutcomeAddressOutOfRange
 	case wire.RetCodeAccessFault: // 0x03; the otfabric image's answer for a read-only area
 		return OutcomeWriteProtected

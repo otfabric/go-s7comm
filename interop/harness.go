@@ -17,10 +17,10 @@ import (
 	"time"
 )
 
-// Multi-arch index digests for snap7-interop v0.9.0.
+// Multi-arch index digests for s7comm-interop v0.10.0.
 const (
-	defaultNativeImage = "ghcr.io/otfabric/snap7-interop-native@sha256:bd70eca6c37cd6cf1e79dfd3e41eacc80fcca5cc2d965dbb713a19505538ad94"
-	defaultPythonImage = "ghcr.io/otfabric/snap7-interop-python@sha256:568fb64c14a51126b17fd5b63a2dff68b003e517189226c1a6b743508f5740df"
+	defaultNativeImage = "ghcr.io/otfabric/s7comm-interop-native@sha256:6d991a5d72c42a5b69d4b432e0b44e3b9637094c41b4b4ad610afaf4bcc08e3d"
+	defaultPythonImage = "ghcr.io/otfabric/s7comm-interop-python@sha256:19008ac7c99848bfd53673dc186989f17ed9c0f652b9139c591588156a9f45f2"
 )
 
 type serverEndpoint struct {
@@ -32,7 +32,7 @@ type serverEndpoint struct {
 	container    string
 }
 
-// otfabric is go-s7comm's own server, as snap7-interop publishes it
+// otfabric is go-s7comm's own server, as s7comm-interop publishes it
 // (ghcr.io/otfabric/snap7-interop-otfabric). It is not a reference: it runs
 // only when SNAP_INTEROP_OTFABRIC_IMAGE names an image, and what it shows is
 // compatibility between this commit's client and a released server of this
@@ -210,7 +210,7 @@ func (h *harness) containerLogs(srv serverEndpoint) string {
 
 // dockerPull pulls image. When the pull fails but the image exists locally
 // (a local build, such as make -f own/go-s7comm/Makefile image in
-// snap7-interop), the local image is used.
+// s7comm-interop), the local image is used.
 func dockerPull(image string) error {
 	cmd := exec.Command("docker", "pull", image)
 	cmd.Stdout = os.Stdout

@@ -30,6 +30,7 @@ Minor release: values of 28 S7 data types, with errors, typed items in batches, 
 
 - Package `server` with clients that are not ours: Snap7's and python-snap7's own, from the interop harness, run all 22 fixtures and read identity, CPU state, protection, block counts, lists and info and SZL lists of several packets, compared with the values given to the server.
 - The form of a read answer for every data type, read by Snap7's rule and by Wireshark's (`TestReadAnswerForms`).
+- The interop harness is s7comm-interop v0.10.0, formerly snap7-interop: official Snap7 1.4.3 and python-snap7 3.9.0, both unmodified, on linux/amd64 and linux/arm64 in CI.
 - The interop suite also runs against python-snap7's own handlers (`python-stock`), next to the harness's adapter, which aligns its answers with Snap7.
 - The session and polling on virtual time, with a network that breaks: a write is applied once, attempts keep to the waits, and nothing runs twice. The profile with the connection breaking at each of its requests, and from recordings of a CPU 315-2 PN/DP.
 - Package `project`: every variable of 50 data blocks of s7-ground-truth, 19 exports of real projects; the 624 offsets of 29 blocks that the author of that set read from controllers; `FuzzRead`, `FuzzLayout`.

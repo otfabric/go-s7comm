@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-// Outcome mirrors snap7-interop normalized probe results.
+// Outcome mirrors s7comm-interop normalized probe results.
 type Outcome string
 
 const (
@@ -25,7 +25,7 @@ const (
 	OutcomeProtocolFailure   Outcome = "protocol-failure"
 )
 
-// CompiledFixture is the subset of a snap7-interop compiled fixture used by the runner.
+// CompiledFixture is the subset of a s7comm-interop compiled fixture used by the runner.
 type CompiledFixture struct {
 	ID           string
 	Revision     int
@@ -49,7 +49,7 @@ type Expectation struct {
 	WantOutcome Outcome
 	WantBytes   []byte
 	HasBytes    bool
-	// Schema 1.1.0 of snap7-interop.
+	// Schema 1.1.0 of s7comm-interop.
 	WordLen       string
 	Items         []Expectation // the items of a multi-read or multi-write
 	PDUSize       int

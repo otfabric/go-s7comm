@@ -6,9 +6,9 @@ None of this is a conformance claim: nothing is certified, no Siemens test has b
 
 ## Versions
 
-| go-s7comm | Go | snap7-interop | Supported |
+| go-s7comm | Go | s7comm-interop (snap7-interop before v0.10.0) | Supported |
 |---|---|---|---|
-| v0.28.x | 1.26 or later (CI: 1.26 and 1.27) | v0.9.0 (contract 1.1) | latest release ([SECURITY.md](../SECURITY.md)) |
+| v0.28.x | 1.26 or later (CI: 1.26 and 1.27) | v0.10.0 (contract 1.2) | latest release ([SECURITY.md](../SECURITY.md)) |
 | v0.20.x to v0.27.x | 1.26 or later (CI: 1.26 and 1.27) | the version in the notes of each release ([RELEASE.md](../RELEASE.md)) | no |
 | v0.19.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | no |
 | v0.18.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | no |
@@ -27,7 +27,7 @@ None of this is a conformance claim: nothing is certified, no Siemens test has b
 | Platform | Tests | Notes |
 |---|---|---|
 | Linux amd64 | unit, fuzz and interop in CI | |
-| Linux arm64 | interop run locally, not in CI | snap7-interop images exist for this platform |
+| Linux arm64 | interop in CI | with the s7comm-interop images for this platform |
 | Linux 386 | unit tests nightly (`extended.yml`), without the race detector | the 32-bit run of the decoders ([TESTING.md](../TESTING.md#tiers)) |
 | Linux arm, macOS arm64, Windows amd64 | `make cross` builds without cgo; not in CI | |
 

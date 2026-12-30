@@ -41,7 +41,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - **wire** — S7 PDU encoding/parsing and S7 TSAP helpers (does not own TPKT or COTP framing)
 - **server** — In-memory S7 server for tests: Setup Communication, Read Var, Write Var
 - **project** — Offline reader for data blocks, user-defined types and tag tables from TIA Portal exports
-- **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for snap7-interop dual-server black-box tests
+- **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for s7comm-interop dual-server black-box tests
 
 There is no `transport` package. Live I/O uses go-cotp; go-tpkt is only a transitive dependency of go-cotp.
 
