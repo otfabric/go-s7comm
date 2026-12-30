@@ -41,6 +41,7 @@ This repository follows **otfabric/engineering policy 1.12**, profile **protocol
 |---|---|
 | anything | `make check` |
 | interop-relevant behaviour | `make interop` (Docker; images pinned in the Makefile) |
+| `gen/` or its samples | `make generate generate-check` |
 | `plus/` | `make plus`, `make plus-interop` (Docker) |
 
 ## Definition of Done
