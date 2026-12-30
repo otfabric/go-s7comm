@@ -123,11 +123,11 @@ Each gap has the milestone that closes it and where its result will be verified.
 
 | ID | Gap | Verified by |
 |---|---|---|
-| P1 | No reader for any engineering export | fixtures in `testdata/project`; [ADR 0001](adr/0001-project-model.md) |
+| P1 (closed by pull request 2.1 for source files) | No reader for the XML of TIA Portal Openness: block numbers, tag tables, offsets | fixtures in `testdata/project`; [ADR 0001](adr/0001-project-model.md) |
 | P2 | No layout rules for standard-access DBs | Siemens' pages; the offsets of s7-ground-truth, which its author read from controllers (a first check gave 624 of 624); offsets in an Openness export |
 | P5 | No Openness export with offsets that may be redistributed | somebody who can make one |
 | P3 | No generated Go code, no typed names | golden files; compile and vet |
-| P4 | No comparison of two projects, no list of what was left out | golden files |
+| P4 (closed by pull request 2.1 for the list of what was left out) | No comparison of two projects | golden files |
 
 ### S7commPlus (M2+)
 

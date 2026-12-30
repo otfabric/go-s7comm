@@ -78,6 +78,20 @@ An application that must keep a durable record before a client's write changes m
 - Received PDUs are parsed by the `wire` package, which checks lengths before use. The S7 header, read-var, SZL and upload response parsers, the TPDU inspector and the server-side request decoders are fuzzed, and so are the client's SZL record decoders and its collection of user data answers ([TESTING.md](TESTING.md#fuzzing))
 - The decoders of `wire` return slices borrowed from their input, without capacity beyond their length. What the client returns (`ReadResult.Data`, `BlockData.Data`, SZL data, block lists) is a copy that belongs to the caller
 
+### Project files
+
+Package `project` parses text that may come from anybody. It opens no file, connects to nothing and runs nothing of the program; it does not read `.ap*` projects or protected blocks. A source over a limit is refused with `project.ErrLimit`:
+
+| Limit | Value |
+|---|---|
+| All sources of one call, and the paths in all issues | 64 MiB each |
+| Blocks, types, members, attributes, dimensions, parts of start values | 500,000 together |
+| Structures and types in each other | 32 |
+| Elements of one array | 134,217,728; at most 6 dimensions |
+| A name; a value | 1,024 bytes; 64 KiB |
+
+The number of values that `Variables` gives is not limited, because types of arrays of types multiply. It makes them one at a time: stop when you have enough. Comments and start values can hold what an engineer wrote there, passwords included; the package logs nothing.
+
 ### Limits on what a peer can send
 
 What one call of the client accepts from its peer, where the limit is enforced, and the test that asserts it. An answer or a list past a limit is refused with an error that matches `ErrProtocolFailure`.

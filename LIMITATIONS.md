@@ -13,6 +13,18 @@ What go-s7comm does not do, or does only partly. API behaviour is in [API.md](AP
 
 - **Values** (`model/codec`): STRING and CHAR are bytes in the code page of the PLC project, which nothing on the wire names, so they are not converted. WCHAR and WSTRING hold U+0000 to U+D7FF, the range Siemens documents; other characters are refused in both directions. A S5TIME with a time base above 3 is refused. The date and time types have no time zone.
 
+## Project files
+
+Package `project` reads files and knows nothing else:
+
+- **Only source files** (`.db`, `.udt`, `.scl`) in UTF-8. The XML of TIA Portal Openness, the tag table exports and SIMATIC SD (`.s7dcl`) are not read yet or not planned ([ADR 0001](docs/adr/0001-project-model.md)). STL sources of STEP 7 V5 are refused.
+- **No block numbers and no offsets.** The files have none. Computing offsets comes with a later slice of the [roadmap](docs/ROADMAP.md).
+- **Start values are text.** They are not decoded or checked against their type.
+- **Function blocks are left out**, so an instance data block has no members. The same holds for blocks of a type of the controller, such as `IEC_TIMER`.
+- **Constants** as array limits or string lengths have no value: such an array is not taken apart.
+- **A project is not a proof.** Nothing says that a controller runs what the files declare.
+- **Evidence.** The names, types and start values of 50 data blocks agree with [s7-ground-truth](testdata/project/README.md), whose sources its generator wrote; three exports of real projects are in the tests. No export was made for this project, and none by a named version of TIA Portal.
+
 ## Decision points: what has none
 
 The decision points are in [SECURITY.md](SECURITY.md#decision-points-and-facts). These classes of operation have none, and why:

@@ -30,6 +30,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
   - [Inspection and errors](#inspection-and-errors)
   - [Diagnostic helpers](#diagnostic-helpers)
 - [server](#server)
+- [project](#project)
 - [Related docs](#related-docs)
 
 ## Packages
@@ -39,6 +40,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - **model/codec** — Encode/decode helpers (also re-exported from `model`)
 - **wire** — S7 PDU encoding/parsing and S7 TSAP helpers (does not own TPKT or COTP framing)
 - **server** — In-memory S7 server for tests: Setup Communication, Read Var, Write Var
+- **project** — Offline reader for data blocks and user-defined types from TIA Portal source files
 - **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for snap7-interop dual-server black-box tests
 
 There is no `transport` package. Live I/O uses go-cotp; go-tpkt is only a transitive dependency of go-cotp.
@@ -1040,6 +1042,41 @@ Protocol behaviour follows the codes Siemens defines, as Wireshark's s7comm diss
 Any rack, slot and TSAP is accepted unless `Admit` refuses the connection; a COTP class other than 0 is refused with disconnect reason 130 before `Admit` is asked. The decision points, their goroutines, contexts and grants, and the facts are in [SECURITY.md](SECURITY.md#decision-points-and-facts) and [OBSERVABILITY.md](OBSERVABILITY.md#security-relevant-facts).
 
 Server-side codec in `wire`: `ParseSetupCommRequest`, `EncodeSetupCommResponse`, `ParseReadVarRequest`, `ParseReadVarDBRead` (`DBReadArea`), `ParseWriteVarRequest` (`VarSpec`, `WriteVarData`), `EncodeReadVarResponse` (`ReadVarResult`, `ReadVarResultSize`), `EncodeWriteVarResponse`, `EncodeAckData`, `ParseUserdataRequest`, `ParseSZLRequest`, `ParseBlockListRequest`, `ParseBlockInfoRequest`, `EncodeUserdataResponse`, `EncodeBlockInfoRecord`, `ErrMalformedRequest`, `AckDataHeaderSize` and the data transport sizes `DataTransportSizeByte`, `DataTransportSizeInt`, `DataTransportSizeDInt`, `DataTransportSizeReal`, `DataTransportSizeOctet`.
+
+## project
+
+`project` reads the source files that TIA Portal writes with "Generate source from blocks" (`.db`, `.udt`, and the data blocks and types in an `.scl`). It opens no file and no connection: the caller gives the bytes.
+
+```go
+func Read(inputs ...Input) (*Project, error) // Input{Name, Data}
+func (p *Project) Block(name string) *DataBlock
+func (p *Project) Type(name string) *UserType
+func (p *Project) Variables(b *DataBlock) iter.Seq[Variable]
+```
+
+```go
+p, err := project.Read(
+	project.Input{Name: "types.udt", Data: types},
+	project.Input{Name: "motor.db", Data: block},
+)
+if err != nil { // errors.Is(err, project.ErrSyntax), ErrLimit or ErrConflict; *project.Error has the line
+	return err
+}
+for v := range p.Variables(p.Block("Motor")) {
+	fmt.Println(v.Path, v.Type.Name, v.Start, v.From) // Axis[2].Speed Real 1.5 type
+}
+for _, i := range p.Issues {
+	fmt.Println(i) // motor.db:12: missing-type: "Motor" Drive typeDrive
+}
+```
+
+- **All sources at once.** A block can use a type of another source, in any order. A definition that two sources have with the same text is there once; with another text it is an `ErrConflict`.
+- **Kept as written:** names, declared types with array limits and string lengths, start values, comments, attributes, and the source and line of each. Names are compared without regard to upper and lower case.
+- **Access.** `DataBlock.Access` is `standard`, `optimized`, or `unspecified` when the source has no `S7_Optimized_Access`.
+- **`Variables`** takes arrays, structures and types apart, one value at a time, with its start value as text and where that comes from: the block, the declaration, the type, or nowhere. A start value for a whole array or structure is not taken apart: `StartFromUnclear`.
+- **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths, unknown attributes, start values without a variable, and the functions, function blocks and organisation blocks that were left out. Look at it before you rely on a project.
+- **What it cannot say.** These files have no block numbers and no offsets, so nothing here can be read from a controller yet; start values are text and not decoded. See [LIMITATIONS.md](LIMITATIONS.md#project-files).
+- **Limits:** `MaxBytes`, `MaxParts`, `MaxDepth`, `MaxElements`, `MaxName`, `MaxText` ([SECURITY.md](SECURITY.md#project-files)).
 
 ## Related docs
 
