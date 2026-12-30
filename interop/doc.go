@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // Package interop runs black-box tests of go-s7comm against the published
-// snap7-interop SNAP7 servers (native Snap7 and pure-Python).
+// s7comm-interop SNAP7 servers (native Snap7 and pure-Python).
 //
 // Build with -tags=interop. make check typechecks this package with that tag;
 // running the matrix (make interop) requires Docker by default (managed containers).

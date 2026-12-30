@@ -11,9 +11,17 @@ permissions:
   contents: read
 
 jobs:
-  snap7-interop:
-    name: snap7-interop (native + python)
-    runs-on: ubuntu-latest
+  s7comm-interop:
+    name: s7comm-interop (native + python)${{ matrix.arch == 'arm64' && ' (arm64)' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -28,8 +36,8 @@ jobs:
         env:
           # Without Docker the suite fails instead of skipping (TEST-007).
           SNAP_INTEROP_REQUIRE_DOCKER: "1"
-          SNAP_INTEROP_NATIVE_IMAGE: ghcr.io/otfabric/snap7-interop-native@sha256:bd70eca6c37cd6cf1e79dfd3e41eacc80fcca5cc2d965dbb713a19505538ad94
-          SNAP_INTEROP_PYTHON_IMAGE: ghcr.io/otfabric/snap7-interop-python@sha256:568fb64c14a51126b17fd5b63a2dff68b003e517189226c1a6b743508f5740df
+          SNAP_INTEROP_NATIVE_IMAGE: ghcr.io/otfabric/s7comm-interop-native@sha256:6d991a5d72c42a5b69d4b432e0b44e3b9637094c41b4b4ad610afaf4bcc08e3d
+          SNAP_INTEROP_PYTHON_IMAGE: ghcr.io/otfabric/s7comm-interop-python@sha256:19008ac7c99848bfd53673dc186989f17ed9c0f652b9139c591588156a9f45f2
         run: make interop
 
       - name: Collect container logs on failure
@@ -45,6 +53,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: interop-logs
+          name: interop-logs-${{ matrix.arch }}
           path: artifacts/
           if-no-files-found: ignore

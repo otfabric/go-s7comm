@@ -1,21 +1,21 @@
 # Interoperability
 
-Evidence that go-s7comm works with S7 implementations it does not contain. Nothing here is a certification or a conformance claim, and both peers are server libraries, not Siemens PLCs. Feature-by-feature status: [docs/FEATURE-STATUS.md](docs/FEATURE-STATUS.md).
+Evidence that go-s7comm works with S7 implementations it does not contain. Nothing here is a certification or a conformance claim, and both peers are libraries with a server and a client, not Siemens PLCs. Feature-by-feature status: [docs/FEATURE-STATUS.md](docs/FEATURE-STATUS.md).
 
 ## Peers
 
-Both peers run from [snap7-interop](https://github.com/otfabric/snap7-interop) v0.9.0 (container contract 1.1, fixture schema 1.1.0), as multi-arch images pinned by digest in the [Makefile](Makefile) and [.github/workflows/interop.yml](.github/workflows/interop.yml).
+Both peers run from [s7comm-interop](https://github.com/otfabric/s7comm-interop) v0.10.0 (formerly snap7-interop; container contract 1.2, fixture schema 1.1.0), as multi-arch images pinned by digest in the [Makefile](Makefile) and [.github/workflows/interop.yml](.github/workflows/interop.yml).
 
 | Peer | Implementation | Image digest |
 |---|---|---|
-| native | Snap7, SCADACS fork at `f6ff90317ca5d54250f4dcd29209689a74e26d82` | `ghcr.io/otfabric/snap7-interop-native@sha256:bd70eca6c37cd6cf1e79dfd3e41eacc80fcca5cc2d965dbb713a19505538ad94` |
-| python | python-snap7 3.8.0, pure-Python `Server` API, no libsnap7 | `ghcr.io/otfabric/snap7-interop-python@sha256:568fb64c14a51126b17fd5b63a2dff68b003e517189226c1a6b743508f5740df` |
+| native | Snap7 1.4.3 from its official repository, [davenardella/snap7](https://github.com/davenardella/snap7) at `30f37da3114024a71ba93f7fd855c680b97a406f`, unmodified | `ghcr.io/otfabric/s7comm-interop-native@sha256:6d991a5d72c42a5b69d4b432e0b44e3b9637094c41b4b4ad610afaf4bcc08e3d` |
+| python | python-snap7 3.9.0, its own engine in Python, no libsnap7 | `ghcr.io/otfabric/s7comm-interop-python@sha256:19008ac7c99848bfd53673dc186989f17ed9c0f652b9139c591588156a9f45f2` |
 
-Upstream versions are from snap7-interop `versions.yaml` at v0.9.0.
+Upstream versions are from s7comm-interop `versions.yaml` at v0.10.0.
 
 ## Results
 
-`interop.yml` runs the suite on every pull request. The suite runs all 22 fixtures vendored in [interop/testdata/fixtures](interop/testdata/fixtures) against both peers, at rack 0, slot 2, PDU size 480. Each server is restarted for each fixture.
+`interop.yml` runs the suite on every pull request, on linux/amd64 and linux/arm64. The suite runs all 22 fixtures vendored in [interop/testdata/fixtures](interop/testdata/fixtures) against both peers, at rack 0, slot 2, PDU size 480. Each server is restarted for each fixture.
 
 | Fixture | Exercises | native | python |
 |---|---|---|---|
@@ -44,17 +44,43 @@ Upstream versions are from snap7-interop `versions.yaml` at v0.9.0.
 
 `TestSnapInteropTypedItems` adds what the fixtures leave out: DINT writes, a REAL array over two requests, eight bits of one byte and random typed items, written with `WriteItems`, compared as bytes with `ReadDB`, and read back with `ReadItems`. It passes on both peers.
 
-Recorded: a local `make interop` against the v0.9.0 images (linux/arm64) on 2026-12-30: all 22 fixtures and the typed items passed on both peers.
+Recorded: a local `make interop` against the published v0.10.0 images (linux/arm64) on 2026-12-30: all 22 fixtures and the typed items passed on both peers. CI repeats it on linux/amd64 and linux/arm64 for every pull request.
+
+## The server, with clients of the references
+
+`interop/clients_test.go` runs the clients of the same two images against package `server` of this commit. The server gets its memory from the fixture and its engineering values from the test, and the test compares what the client decoded.
+
+| What | Snap7's client | python-snap7's client |
+|---|---|---|
+| 22 fixtures | 22 pass | 18 pass; `multi-item-read`, `multi-item-write`, `multi-item-read-only` and `word-lengths` have steps it cannot do, which are skipped and not counted |
+| Identity, CPU state, protection level | pass | pass |
+| Block counts; lists of 2 blocks, and of 300 in several packets; block info | pass | pass, without the two dates, which it does not decode in full |
+| SZL list of 4,000 bytes in several packets | pass | pass |
+| Refusals: a list, a block and a block type that the server does not have | refused | refused |
+
+- A write to a read-only area gets `0x03` from this server. Snap7's client has no name for that code and reports "function refused by CPU"; python-snap7 names it.
+- This found that Snap7's client read zeros for a DINT, without an error ([RELEASE.md](RELEASE.md), v0.28.0; [The form of a read answer](#the-form-of-a-read-answer)).
+- python-snap7 follows Snap7's API and documentation, so the two clients are not fully independent of each other. Both are independent of this module.
+
+### The form of a read answer
+
+What the server's choice of data transport size rests on, by the type of the item. `TestReadAnswerForms` pins every row, and that Snap7's and Wireshark's reading of the length give the same bytes.
+
+| Item | Data transport size, length | Rests on |
+|---|---|---|
+| BIT, BYTE, WORD, DWORD, REAL, TIMER, COUNTER | `0x03` bits; `0x04` bits (BYTE, WORD, DWORD); `0x07` bytes; `0x09` bytes (TIMER, COUNTER) | Recorded CPUs, byte for byte (`TestCaptureReplayMatchesRealCPUs`) |
+| CHAR | `0x09` bytes | Snap7's server; no recorded CPU |
+| INT | `0x05` bits | Snap7's server; no recorded CPU |
+| DINT | `0x05` bits | Snap7's server; no recorded CPU. Not verified against Siemens hardware: a real CPU may send `0x06`, which this client reads with its length in bytes, as Wireshark does |
 
 ## Differences that the fixtures normalise
 
 - DINT data is written as INTEGER (`0x05`, length in bits). Both peers refuse it as DINTEGER (`0x06`) with the length in bytes, and native Snap7 answers a DINT read with `0x05`. No recorded client writes a DINT.
 - Native Snap7 finds the item after a REAL or CHAR item of a Write Var job in the wrong place, because it takes a length in bytes for one in bits, and refuses it with `0x07` ([LIMITATIONS.md](LIMITATIONS.md)). Snap7's client sends the same bytes as this module. `TestSnapInteropTypedItems` ends its calls to native Snap7 after such an item; python-snap7 takes them all in one call. Snap7's own client gets the same refusal from Snap7's own server, built from its repository on 2026-12-30; a report of it is open there ([davenardella/snap7#4](https://github.com/davenardella/snap7/issues/4)).
-- Native Snap7 at the pinned revision ends with SIGSEGV on multi-item reads of a fixture with a read-only area: in its callback mode it clears a whole PDU for each item, past the end of its answer. The first such read of a connection was answered in every run, the second never. `multi-item-read-only` therefore reads once from native Snap7, with `ReadItems`, and not a second time with `ReadMulti`. Snap7's current source clears the item only, and a server built from it answers every such read ([docs/GAP-ANALYSIS.md](docs/GAP-ANALYSIS.md#4-references-for-classic-s7comm)).
-- `pdu-negotiation` asks for 480 bytes or more. Below 480, native Snap7 grants 480 whatever is asked and python-snap7 grants the smaller size (snap7-interop `docs/COMPATIBILITY.md`), so the fixtures do not cover it.
+- `pdu-negotiation` asks for 480 bytes or more. Below 480, native Snap7 grants 480 whatever is asked and python-snap7 grants the smaller size (s7comm-interop `docs/COMPATIBILITY.md`), so the fixtures do not cover it.
 
 - A rejected write to read-only memory is reported by both adapters as item code `0x0A`, normalised to `address-out-of-range`. Stock Snap7 has no code for refused access (`0x03`), so this suite does not exercise it against the peers; the Self-interop workflow does, against go-s7comm's own server.
-- The python adapter changes stock python-snap7 behaviour for out-of-range access, read-only access and bit writes so that it matches native Snap7 (snap7-interop `docs/compatibility.md`). Agreement between the peers on these points is therefore by construction, not two independent observations.
+- The harness's python adapter answers Read Var and Write Var itself, aligned with Snap7, so a pass of `python` is not evidence for python-snap7 by itself. `python-stock` is the same image with python-snap7's own handlers. It gives the same results, except for a write to a read-only area: `0x03`, as the recorded S7-1200 sends it, where `python` copies Snap7's `0x0A`. For that code the agreement of `native` and `python` is by construction, not two observations.
 
 ## Recorded traffic of real CPUs
 
@@ -76,15 +102,15 @@ The server's SZL and block answers: given the CPU's values, all 530 recorded ans
 
 ## Not covered
 
-DBREAD and the server's timers and counters have no interop peer: neither Snap7 nor python-snap7 implements DBREAD, snap7-interop's fixtures have no timer or counter areas, and Snap7's server maps timer addresses differently (`Start >> 1`) and accepts the writes a real CPU refuses. Their evidence is the recorded traffic above.
+DBREAD and the server's timers and counters have no interop peer: neither Snap7 nor python-snap7 implements DBREAD, s7comm-interop's fixtures have no timer or counter areas, and Snap7's server maps timer addresses differently (`Start >> 1`) and accepts the writes a real CPU refuses. Their evidence is the recorded traffic above.
 
-No independent peer and no recorded traffic covers these; they are tested only against the fake server, if at all: timers and counters through the client, `Discover`, `ProbeRackSlots`, `CompareRead`, `ProbeReadableRanges`, multi-PDU read chunking. snap7-interop lists them as deferred or client-side (`docs/go-s7comm-coverage.md`).
+No independent peer and no recorded traffic covers these; they are tested only against the fake server, if at all: timers and counters through the client, `Discover`, `ProbeRackSlots`, `CompareRead`, `ProbeReadableRanges`, multi-PDU read chunking. s7comm-interop lists them as deferred or client-side (`docs/go-s7comm-coverage.md`).
 
 ## Our own server (not a peer)
 
-snap7-interop publishes go-s7comm's own `server` package behind the same contract as `ghcr.io/otfabric/snap7-interop-otfabric` (adapter `otfabric`, `independentEngine: false`), built from the latest go-s7comm release. The manual **Self-interop** workflow runs this repository's client against its `:latest` and logs the digest. A pass there shows that the client and a released server of this library agree on the wire; it is not independent verification and adds nothing to the results above. Some fixture steps differ on purpose, listed in `knownDifferences` in [interop/runner.go](interop/runner.go), by item for a multi-item step. The server answers a write to a read-only area with `0x03` (write-protected, the Siemens code, and what a recorded S7-1200 sends), where both peers send `0x0A`: step 1 of `read-only-reject` and items 1 and 2 of `multi-item-read-only`. The released server does not serve the block functions, so `block-list` is unsupported; since v0.28.0 it can, once the harness's adapter gives it the blocks. Run locally on 2026-12-14 against `snap7-interop-otfabric:latest` (go-s7comm v0.27.0): all 22 fixtures passed with these differences. snap7-interop classifies it as an intentional difference ([COMPATIBILITY.md](https://github.com/otfabric/snap7-interop/blob/main/docs/COMPATIBILITY.md#write-to-a-read-only-area-0x03-and-0x0a)); the codes are compared in [ERRORS.md](ERRORS.md#refused-access-item-codes-and-header-errors).
+s7comm-interop publishes go-s7comm's own `server` package behind the same contract as `ghcr.io/otfabric/snap7-interop-otfabric` (adapter `otfabric`, `independentEngine: false`), built from the latest go-s7comm release. The manual **Self-interop** workflow runs this repository's client against its `:latest` and logs the digest. A pass there shows that the client and a released server of this library agree on the wire; it is not independent verification and adds nothing to the results above. Some fixture steps differ on purpose, listed in `knownDifferences` in [interop/runner.go](interop/runner.go), by item for a multi-item step. The server answers a write to a read-only area with `0x03` (write-protected, the Siemens code, and what a recorded S7-1200 sends), where both peers send `0x0A`: step 1 of `read-only-reject` and items 1 and 2 of `multi-item-read-only`. The released server does not serve the block functions, so `block-list` is unsupported; since v0.28.0 it can, once the harness's adapter gives it the blocks. Run locally on 2026-12-14 against `snap7-interop-otfabric:latest` (go-s7comm v0.27.0): all 22 fixtures passed with these differences. s7comm-interop classifies it as an intentional difference ([COMPATIBILITY.md](https://github.com/otfabric/s7comm-interop/blob/main/docs/COMPATIBILITY.md#write-to-a-read-only-area-0x03-and-0x0a)); the codes are compared in [ERRORS.md](ERRORS.md#refused-access-item-codes-and-header-errors).
 
-Last run, 2026-11-07: Self-interop ([run 42349307896](https://github.com/otfabric/go-s7comm/actions/runs/42349307896)), this repository's client at v0.12.0 against `snap7-interop-otfabric:v0.12.0` (`sha256:3a5e98b34f6fcdfa767b5badcc9b46aad4efdb565e72324045e643888f929eaf`), all 15 fixtures passed, with that known difference. snap7-interop's Own stack run of the same image ([run 42349157492](https://github.com/otfabric/snap7-interop/actions/runs/42349157492), harness v0.6.1): 14 pass and 1 known difference against each reference.
+Last run, 2026-11-07: Self-interop ([run 42349307896](https://github.com/otfabric/go-s7comm/actions/runs/42349307896)), this repository's client at v0.12.0 against `snap7-interop-otfabric:v0.12.0` (`sha256:3a5e98b34f6fcdfa767b5badcc9b46aad4efdb565e72324045e643888f929eaf`), all 15 fixtures passed, with that known difference. s7comm-interop's Own stack run of the same image ([run 42349157492](https://github.com/otfabric/s7comm-interop/actions/runs/42349157492), harness v0.6.1): 14 pass and 1 known difference against each reference.
 
 ## Reproduce
 

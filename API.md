@@ -41,7 +41,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - **wire** — S7 PDU encoding/parsing and S7 TSAP helpers (does not own TPKT or COTP framing)
 - **server** — In-memory S7 server for tests: Setup Communication, Read Var, Write Var
 - **project** — Offline reader for data blocks, user-defined types and tag tables from TIA Portal exports
-- **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for snap7-interop dual-server black-box tests
+- **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for s7comm-interop dual-server black-box tests
 
 There is no `transport` package. Live I/O uses go-cotp; go-tpkt is only a transitive dependency of go-cotp.
 
@@ -1029,7 +1029,7 @@ Protocol behaviour follows the codes Siemens defines, as Wireshark's s7comm diss
 | Request | Answer |
 |---|---|
 | Setup Communication | PDU size = the smaller of the request and `MaxPDUSize`; AmQ calling and called = the smaller of the request and 2, at least 1, as the recorded CPUs grant (WinCC asking 1/3 gets 1/2). Jobs are answered in the order they arrive |
-| Read Var | One result per item. Data transport sizes: BIT `0x03` (length 1 bit), BYTE/WORD/DWORD `0x04` (bits), INTEGER `0x05` (bits), DINTEGER `0x06` (bytes), REAL `0x07` (bytes), OCTET STRING `0x09` for CHAR, TIMER and COUNTER (bytes). An answer that would exceed the negotiated PDU: header error `0x8500` ("wrong frames"), no items |
+| Read Var | One result per item. Data transport sizes: BIT `0x03` (length 1 bit), BYTE/WORD/DWORD `0x04` (bits), INTEGER `0x05` (bits) for INT and DINT (for DINT as Snap7's server, no recorded CPU: [INTEROPERABILITY.md](INTEROPERABILITY.md#the-form-of-a-read-answer)), REAL `0x07` (bytes), OCTET STRING `0x09` for CHAR, TIMER and COUNTER (bytes). An answer that would exceed the negotiated PDU: header error `0x8500` ("wrong frames"), no items |
 | Timers, counters | S7ANY with transport size TIMER `0x1D` on area T or COUNTER `0x1C` on area C, addressed by element number, 2 bytes per element. A write is refused with `0x03`, as a recorded CPU 315-2 PN/DP refuses it; the host-side `Write` sets them |
 | DBREAD items (syntax `0xB0`, S7-400) | Read only. One OCTET STRING item holding, per range, `0xFF` and the bytes read, without padding, as a recorded S7-400 answers WinCC. A range of a DB not held refuses the whole item with `0x0A`, past the end or of no bytes with `0x05` (the recordings hold no refused range). In a Write Var job: `0x05` |
 | Write Var | One return code per item. With `OnWrite` set, each item that passes the checks above is offered to it in order and applied only when it answers `0xFF` before `Close`; a panic or an allow after `Close` is answered `0x01` and nothing is applied |

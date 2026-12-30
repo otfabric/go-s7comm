@@ -6,9 +6,9 @@ None of this is a conformance claim: nothing is certified, no Siemens test has b
 
 ## Versions
 
-| go-s7comm | Go | snap7-interop | Supported |
+| go-s7comm | Go | s7comm-interop (snap7-interop before v0.10.0) | Supported |
 |---|---|---|---|
-| v0.28.x | 1.26 or later (CI: 1.26 and 1.27) | v0.9.0 (contract 1.1) | latest release ([SECURITY.md](../SECURITY.md)) |
+| v0.28.x | 1.26 or later (CI: 1.26 and 1.27) | v0.10.0 (contract 1.2) | latest release ([SECURITY.md](../SECURITY.md)) |
 | v0.20.x to v0.27.x | 1.26 or later (CI: 1.26 and 1.27) | the version in the notes of each release ([RELEASE.md](../RELEASE.md)) | no |
 | v0.19.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | no |
 | v0.18.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | no |
@@ -27,7 +27,7 @@ None of this is a conformance claim: nothing is certified, no Siemens test has b
 | Platform | Tests | Notes |
 |---|---|---|
 | Linux amd64 | unit, fuzz and interop in CI | |
-| Linux arm64 | interop run locally, not in CI | snap7-interop images exist for this platform |
+| Linux arm64 | interop in CI | with the s7comm-interop images for this platform |
 | Linux 386 | unit tests nightly (`extended.yml`), without the race detector | the 32-bit run of the decoders ([TESTING.md](../TESTING.md#tiers)) |
 | Linux arm, macOS arm64, Windows amd64 | `make cross` builds without cgo; not in CI | |
 
@@ -68,8 +68,8 @@ The module is pure Go; go-cotp and go-tpkt are its only dependencies, apart from
 | Rack/slot probe | `ProbeRackSlots` | ✅ | yes | no |
 | Discovery | `Discover` | ◐ IPv4 only, up to `/12` | validation, CIDR handling and cancellation only | no |
 | Block download, PLC start and stop | — | — | n/a | n/a |
-| Test server: setup, Read Var, Write Var on DB, I, Q, M, T, C; DBREAD | `server.New`, `RegisterDB`, `RegisterArea`, `Serve` | ◐ for tests; timers and counters do not run | this module's client (`server/`); every recorded job of real CPUs, byte for byte | snap7-interop's probe, all 22 fixtures of v0.9.2 against both references, the read-only code `0x03` (as a recorded S7-1200 sends it) an intentional difference from the Snap7 references' `0x0A` ([LIMITATIONS.md](../LIMITATIONS.md#verification)) |
-| Server engineering services, read only: SZL lists (identity, CPU state, diagnostic buffer, any other), block counts, lists and info | `SetIdentity`, `SetCPUState`, `SetSZL`, `SetBlocks` | ✅ the application gives the values; no block content | this module's client on loopback (`server/engineering_test.go`) | recorded: 530 answers of S7-300 and S7-400 CPUs, byte for byte, 33 follow-ups and 29 refusals among them |
+| Test server: setup, Read Var, Write Var on DB, I, Q, M, T, C; DBREAD | `server.New`, `RegisterDB`, `RegisterArea`, `Serve` | ◐ for tests; timers and counters do not run | this module's client (`server/`); every recorded job of real CPUs, byte for byte | the clients of Snap7 (22 fixtures) and python-snap7 (18; it has no job of several items with an outcome for each) in `interop/clients_test.go`; the harness's probe, all 22 fixtures against both references, the read-only code `0x03` (as a recorded S7-1200 sends it) an intentional difference from the Snap7 references' `0x0A` ([LIMITATIONS.md](../LIMITATIONS.md#verification)) |
+| Server engineering services, read only: SZL lists (identity, CPU state, diagnostic buffer, any other), block counts, lists and info | `SetIdentity`, `SetCPUState`, `SetSZL`, `SetBlocks` | ✅ the application gives the values; no block content | this module's client on loopback (`server/engineering_test.go`) | recorded: 530 answers of S7-300 and S7-400 CPUs, byte for byte, 33 follow-ups and 29 refusals among them; the clients of Snap7 and python-snap7 decode the values given to it, lists of several packets among them (`interop/clients_test.go`) |
 | Server read check and write hook (an item refused with the host's code; a write applied only when the host accepts it) | `server.Config.CheckRead`, `server.Config.OnWrite`, `server.Item` | ✅ | this module's client (`server/hooks_test.go`: bytes, bits, multi-item jobs, DBREAD ranges, refusals, `Close` ending a hook); lifecycle rows L9 to L11; concurrent clients and host access; chaos with hooks | no |
 | Server decision points (admission by TSAP, read and write items: a panic, a Goexit and an allow after `Close` refuse) and typed facts (connections refused, opened, closed; requests refused, negotiated and decided) | `server.Config.Admit`, `CheckRead`, `OnWrite`, `OnConnection`, `OnRequest`, `server.Peer`, `ConnectionEvent`, `RequestEvent` | ✅ | this module's client on loopback (`server/security_test.go`, `e2e/security_test.go`); the refuse-all sweep over every function code, message type, user data group and subfunction and area; allocation budget unset | no |
 | Client request tables (job function codes, user data function groups), checked before anything is sent | `client.WithAllowedJobs`, `WithAllowedUserdata`, `ErrNotAllowed`, `NotAllowedError` | ✅ | every operation of a client that allows nothing (`client/allowed_test.go`); e2e read-only client | no |

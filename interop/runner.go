@@ -27,24 +27,23 @@ const opTimeout = 10 * time.Second
 // knownDifferences are steps where a server answers differently from the
 // fixture on purpose, keyed by server, fixture and step (and item, for a
 // multi-item step: every other item keeps its expectation): the outcome
-// that server must give instead. Only the otfabric image (go-s7comm's own server,
-// not a reference) has one: it answers a write to a read-only area with the
-// Siemens code 0x03 (write-protected) where both references send 0x0A,
-// which the fixture normalises to address-out-of-range. snap7-interop lists
-// the same step as an intentional difference in tests/known-differences.tsv.
+// that server must give instead. python-snap7's own handlers and the otfabric
+// image (go-s7comm's own server, not a reference) answer a write to a read-only
+// area with the Siemens code 0x03 (write-protected), where Snap7 and the
+// harness's python adapter send 0x0A, which the fixture normalises to
+// address-out-of-range. The harness lists the same steps in
+// tests/known-differences.tsv.
 var knownDifferences = map[string]Outcome{
+	"python-stock/read-only-reject/1":       OutcomeWriteProtected,
+	"python-stock/multi-item-read-only/0.1": OutcomeWriteProtected,
+	"python-stock/multi-item-read-only/0.2": OutcomeWriteProtected,
+
 	"otfabric/read-only-reject/1":       OutcomeWriteProtected,
 	"otfabric/multi-item-read-only/0.1": OutcomeWriteProtected,
 	"otfabric/multi-item-read-only/0.2": OutcomeWriteProtected,
 	// The test server serves no user data: the block functions are refused.
 	"otfabric/block-list/0": OutcomeUnsupported,
 }
-
-// oneMultiRead names the server/fixture pairs that get one multi-item read, not
-// two: with a read-only area native Snap7 serves reads through its callback, and
-// there it clears a whole PDU for every item, past the end of its answer. The
-// process ends with SIGSEGV on the second such read (INTEROPERABILITY.md).
-var oneMultiRead = map[string]bool{"native/multi-item-read-only": true}
 
 func runFixtureAgainst(t *testing.T, server, host string, port, rack, slot int, fx *CompiledFixture) {
 	t.Helper()
@@ -76,7 +75,7 @@ func runFixtureAgainst(t *testing.T, server, host string, port, rack, slot int, 
 		ok := t.Run(name, func(t *testing.T) {
 			stepCtx, stepCancel := context.WithTimeout(ctx, opTimeout)
 			defer stepCancel()
-			if err := executeExpectation(stepCtx, &c, host, port, rack, slot, exp, oneMultiRead[server+"/"+fx.ID]); err != nil {
+			if err := executeExpectation(stepCtx, &c, host, port, rack, slot, exp); err != nil {
 				t.Fatalf("%s/%s expectation[%d] %s %s#%d@%d: %v",
 					t.Name(), fx.ID, i, exp.Operation, exp.AreaType, exp.AreaNum, exp.Offset, err)
 			}
@@ -96,7 +95,7 @@ func newClient(host string, port, rack, slot int) *client.Client {
 	)
 }
 
-func executeExpectation(ctx context.Context, c **client.Client, host string, port, rack, slot int, exp Expectation, once bool) error {
+func executeExpectation(ctx context.Context, c **client.Client, host string, port, rack, slot int, exp Expectation) error {
 	switch exp.Operation {
 	case "reconnect":
 		_ = (*c).Close()
@@ -114,7 +113,7 @@ func executeExpectation(ctx context.Context, c **client.Client, host string, por
 		return executeConcurrentRead(ctx, host, port, rack, slot, exp)
 
 	case "multi-read":
-		return executeMultiRead(ctx, *c, exp, once)
+		return executeMultiRead(ctx, *c, exp)
 
 	case "multi-write":
 		return executeMultiWrite(ctx, *c, exp)
@@ -377,7 +376,7 @@ func classifyTransportOrProtocol(err error) Outcome {
 func mapItemReturnCode(code byte) Outcome {
 	switch code {
 	case wire.RetCodeAddressFault, wire.RetCodeNotAvailable:
-		// snap7-interop normalizes OOR and RO-reject (0x0A) to address-out-of-range.
+		// s7comm-interop normalizes OOR and RO-reject (0x0A) to address-out-of-range.
 		return OutcomeAddressOutOfRange
 	case wire.RetCodeAccessFault: // 0x03; the otfabric image's answer for a read-only area
 		return OutcomeWriteProtected
@@ -413,8 +412,8 @@ func modelItem(exp Expectation, n int) (model.Item, error) {
 // executeMultiRead reads the items of a multi-read, bits and word lengths
 // included, with one ReadItems call. The step fails at the first item that
 // differs. The same bytes are then read with ReadMulti, which has no bits and
-// no word lengths, and have to agree; not when once is set.
-func executeMultiRead(ctx context.Context, c *client.Client, exp Expectation, once bool) error {
+// no word lengths, and have to agree.
+func executeMultiRead(ctx context.Context, c *client.Client, exp Expectation) error {
 	items := make([]model.Item, len(exp.Items))
 	var addrs []model.Address
 	var idx []int
@@ -447,9 +446,6 @@ func executeMultiRead(ctx context.Context, c *client.Client, exp Expectation, on
 		if err := check("ReadItems", i, r); err != nil {
 			return err
 		}
-	}
-	if once {
-		return nil
 	}
 	if res, err = c.ReadMulti(ctx, addrs); err != nil {
 		return fmt.Errorf("ReadMulti: %w (outcome %s)", err, classifyTransportOrProtocol(err))

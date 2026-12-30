@@ -12,7 +12,7 @@
 | Benchmarks | `make bench`; `make bench-smoke` runs each once | none | `extended.yml` (`Benchmarks run once`, nightly): `make bench-smoke`, so a benchmark that no longer runs is seen the next night. Timings are not compared |
 | Cross-compilation | `make cross` | none | not run |
 | 32-bit architecture | `GOARCH=386 go test -count=1 ./...` | a host that runs linux/386 binaries (linux/amd64 does) | `extended.yml`, nightly (`Tests on a 32-bit architecture`), without the race detector, which 386 does not have |
-| Interoperability | `make interop` | Docker, ports 1102 and 2102 free; without Docker it fails (`SNAP_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
+| Interoperability | `make interop` | Docker, ports 1102, 2102 and 2103 free; without Docker it fails (`SNAP_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
 | Recorded traffic of real CPUs | part of `make test` | none; the captures are in `testdata/captures` | `ci.yml` (go-ci) |
 
 `make check` runs formatting, both linters, govulncheck, vet (including a compile of `interop/`), `test` and `coverage-pkg-check`. It does not start Docker.
@@ -92,18 +92,20 @@ Rows C1 to C12 of otfabric/engineering `standards/concurrency.md` (policy 1.8, C
 
 ## Interoperability suite
 
-`make interop` runs `go test -tags=interop ./interop/...` against the servers of snap7-interop. Peers, digests and results are in [INTEROPERABILITY.md](INTEROPERABILITY.md).
+`make interop` runs `go test -tags=interop ./interop/...` against the servers of s7comm-interop. Peers, digests and results are in [INTEROPERABILITY.md](INTEROPERABILITY.md).
 
 | Variable | Purpose |
 |---|---|
 | `SNAP_INTEROP_NATIVE_IMAGE`, `SNAP_INTEROP_PYTHON_IMAGE` | Override the pinned images |
 | `SNAP_INTEROP_MANAGED=0` | Use running servers instead of Docker containers |
-| `SNAP_INTEROP_NATIVE_ADDR`, `SNAP_INTEROP_PYTHON_ADDR`, `SNAP_INTEROP_OTFABRIC_ADDR` | Addresses of those servers |
+| `SNAP_INTEROP_NATIVE_ADDR`, `SNAP_INTEROP_PYTHON_ADDR`, `SNAP_INTEROP_PYTHON_STOCK_ADDR`, `SNAP_INTEROP_OTFABRIC_ADDR` | Addresses of those servers |
 | `SNAP_INTEROP_FIXTURE=<id>` | Run one fixture |
-| `SNAP_INTEROP_OTFABRIC_IMAGE` | Adds `otfabric`, go-s7comm's own server as snap7-interop publishes it (`ghcr.io/otfabric/snap7-interop-otfabric`). Never set by default; not a reference |
+| `SNAP_INTEROP_OTFABRIC_IMAGE` | Adds `otfabric`, go-s7comm's own server as s7comm-interop publishes it (`ghcr.io/otfabric/snap7-interop-otfabric`). Never set by default; not a reference |
 | `SNAP_INTEROP_SERVERS=otfabric` | Run only the named servers (comma-separated) |
 
-The **Self-interop** workflow (manual, never required) runs this commit's client against `snap7-interop-otfabric:latest` with `SNAP_INTEROP_SERVERS=otfabric` and logs the image digest. It finds a wire change that breaks an earlier release; it is not independent verification. One step is a known difference (`knownDifferences` in `interop/runner.go`): that image answers a write to a read-only area with `0x03` (write-protected, the Siemens code), the references with `0x0A`; snap7-interop lists it in `tests/known-differences.tsv` as an intentional difference.
+`TestReferenceClients*` turns the direction around: the clients of the same images, against package `server` in the test's process. It needs no fixed port, and images of contract 1.2 or later.
+
+The **Self-interop** workflow (manual, never required) runs this commit's client against `snap7-interop-otfabric:latest` with `SNAP_INTEROP_SERVERS=otfabric` and logs the image digest. It finds a wire change that breaks an earlier release; it is not independent verification. One step is a known difference (`knownDifferences` in `interop/runner.go`): that image answers a write to a read-only area with `0x03` (write-protected, the Siemens code), the references with `0x0A`; s7comm-interop lists it in `tests/known-differences.tsv` as an intentional difference.
 
 With managed servers and no Docker, the suite skips (`interop/harness.go`), unless `SNAP_INTEROP_REQUIRE_DOCKER=1`: then it fails. `make interop` and the Interop workflow set that variable, so neither can pass without running the matrix; a plain `go test -tags=interop ./interop/...` still skips.
 
@@ -128,7 +130,7 @@ Regression procedure: when a fuzz run fails, Go writes the input to `testdata/fu
 The end-to-end and interoperability suites open real connections on loopback. A closed connection holds its port for a while, 30 seconds on macOS, and macOS has 16,384 ports for clients. Many repetitions at once used all of them on 2026-12-30: a test failed with a connection error, and so did other programs on the machine. So:
 
 - Repeat with `-count`, in one process at a time, and not `make check`, `e2e` and `make interop` beside each other. `netstat -an | grep -c TIME_WAIT` shows how many ports wait.
-- The interoperability suite uses the fixed ports 1102, 2102 and 3102, so only one run at a time can work on a machine.
+- The interoperability suite uses the fixed ports 1102, 2102, 2103 and 3102, so only one run at a time can work on a machine.
 - A test that repeats an operation many times, for load or for a long time, uses an in-memory pipe and virtual time (`testing/synctest`), as the tests of `client.Session` do, and opens no socket for it.
 
 ## Not tested here

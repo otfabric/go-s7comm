@@ -8,9 +8,9 @@
 # Parent otfabric/go.work may pin older modules; isolate toolchain commands.
 export GOWORK := off
 
-# Pinned snap7-interop v0.9.0 multi-arch index digests (override to test other builds).
-SNAP_INTEROP_NATIVE_IMAGE ?= ghcr.io/otfabric/snap7-interop-native@sha256:bd70eca6c37cd6cf1e79dfd3e41eacc80fcca5cc2d965dbb713a19505538ad94
-SNAP_INTEROP_PYTHON_IMAGE ?= ghcr.io/otfabric/snap7-interop-python@sha256:568fb64c14a51126b17fd5b63a2dff68b003e517189226c1a6b743508f5740df
+# Pinned s7comm-interop v0.10.0 multi-arch index digests (override to test other builds).
+SNAP_INTEROP_NATIVE_IMAGE ?= ghcr.io/otfabric/s7comm-interop-native@sha256:6d991a5d72c42a5b69d4b432e0b44e3b9637094c41b4b4ad610afaf4bcc08e3d
+SNAP_INTEROP_PYTHON_IMAGE ?= ghcr.io/otfabric/s7comm-interop-python@sha256:19008ac7c99848bfd53673dc186989f17ed9c0f652b9139c591588156a9f45f2
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -122,7 +122,7 @@ clean: ## Remove generated coverage artifacts
 # skipping (TEST-007). It applies to managed servers only; with
 # SNAP_INTEROP_MANAGED=0 the suite uses running servers and needs no Docker.
 test-interop: ## Run SNAP7 interop suite (Docker; full fixture matrix × native+python)
-	@echo "Running interop tests against snap7-interop servers"
+	@echo "Running interop tests against s7comm-interop servers"
 	@SNAP_INTEROP_REQUIRE_DOCKER=1 \
 		SNAP_INTEROP_NATIVE_IMAGE="$(SNAP_INTEROP_NATIVE_IMAGE)" \
 		SNAP_INTEROP_PYTHON_IMAGE="$(SNAP_INTEROP_PYTHON_IMAGE)" \

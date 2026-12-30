@@ -147,13 +147,13 @@ See [section 5](#5-s7commplus) and [ADR 0002](adr/0002-s7commplus-profile.md).
 
 | ID | Gap | Today |
 |---|---|---|
-| I1 | **No client role.** Our server is tested by one other client, the harness's own probe | contract 1.1 is server-only |
-| I2 | Agreement of the two references on out-of-range access, read-only access and bit writes is by construction: the python adapter changes stock python-snap7 to match Snap7 | go-s7comm `INTEROPERABILITY.md` |
+| I1 | **No client role.** Our server is tested by one other client, the harness's own probe | closed: contract 1.2 has the role, and `interop/clients_test.go` runs both clients against our server |
+| I2 | Agreement of the two references on out-of-range access, read-only access and bit writes is by construction: the python adapter changes stock python-snap7 to match Snap7. Closed by harness v0.10.0 and `python-stock`: python-snap7's own handlers give the same results by themselves, except for the code of a refused write to a read-only area | go-s7comm `INTEROPERABILITY.md` |
 | I3 | No fixture for timers, counters, SZL, CPU state, block lists (beyond counts), block info, upload | "deferred" in the harness README |
 | I4 | Third and further engines | [section 4](#4-references-for-classic-s7comm) |
 | I5 | The name, and the three consumers | [ADR 0003](adr/0003-harness-rename.md) |
 | I6 | No ledger of evidence by feature and pairing | `FEATURE-STATUS.md` has one column "Independent" |
-| I7 | go-s7comm pins harness v0.9.0, go-otfp v0.4.2; the harness is at v0.9.2 | closed with the rename |
+| I7 | go-s7comm pins harness v0.9.0, go-otfp v0.4.2; the harness is at v0.9.2 | go-s7comm: closed, pins v0.10.0. go-otfp: open |
 
 ### Documents that are behind (not changed by this roadmap)
 
@@ -217,6 +217,20 @@ Nothing of it exists in the three repositories. [ADR 0002](adr/0002-s7commplus-p
 | X7 | A second suite in the harness | with slice 1 |
 | X8 | An S7commPlus face of the twin | M3 |
 
+### Further sources of recorded traffic and decoders
+
+Looked at on 2026-12-30, after the baseline. The files were opened and compared with [testdata/captures](../testdata/captures/README.md). None is added yet.
+
+| Source | Terms | What it holds | Use |
+|---|---|---|---|
+| [cisagov/icsnpp-s7comm](https://github.com/cisagov/icsnpp-s7comm) at `102a35c`, `s7comm_plus.pcap` | Repository BSD-3-Clause; nothing said about the captures themselves | Recorded in July 2020 with a device whose network card is from Siemens. 121 S7commPlus PDUs of protocol version 3, each with a digest of 32 bytes: the session-key kind, no TLS, and it starts in the middle of the session. **And a classic session with the same device**: connect, setup with a PDU of 480 bytes granted, reads and writes of DB 5 and outputs | **Candidate for the classic corpus.** A recorded S7-1200 grants 240, so 480 points to an S7-1500, but nothing in the file names the model: it does not close the S7-1500 row below by itself. Not evidence for S7commPlus over TLS |
+| The same, `s7comm_plus_port_change.pcap` | the same | The same recording with another port number | None: a copy |
+| The same, `snap7.pcap` | the same | Byte for byte a file that the corpus has. So the repository holds recordings of others, and its licence alone does not settle where a capture is from | Already there |
+| The same, `s7ident.pcap` | the same | A server that names itself `SNAP7-SERVER` | Not a CPU |
+| [qut-infosec/2017QUT_S7comm](https://github.com/qut-infosec/2017QUT_S7comm) | **No licence** | Traffic of a test plant with Siemens controllers, 2016, normal and under attack; 284 MB | May be read locally. Not added without the authors' permission |
+| Zeek analyzers: cisagov/icsnpp-s7comm (both protocols), [amzn/zeek-plugin-s7comm](https://github.com/amzn/zeek-plugin-s7comm) (classic) | BSD-3-Clause | Passive decoders. Whether they are independent of Wireshark's is not checked | Possible second opinion on headers |
+| Snort 3, `s7commplus` inspector | GPL-2.0 | Decodes the header of S7commPlus | Facts only |
+
 ## 6. What the evidence does not allow
 
 These stay open until somebody shows the bytes or the document. No release waits for them.
@@ -227,7 +241,7 @@ These stay open until somebody shows the bytes or the document. No release waits
 | How a CPU marks one refused range of a DBREAD | The recordings hold only successful ranges |
 | What a timer or counter address means beyond T0 and C0 | The recordings address only those |
 | The code for a write to a write-protected DB on an S7-300 or S7-1500 | Recorded for an S7-1200 only ([snap7-interop#19](https://github.com/otfabric/snap7-interop/issues/19)) |
-| Classic S7comm of an S7-1500 | No recording |
+| Classic S7comm of an S7-1500 | No recording that names one. One candidate: [section 5](#further-sources-of-recorded-traffic-and-decoders) |
 | The layout of a data block with optimized access | There is none to find: it is not fixed, by design |
 | S7commPlus over TLS on a CPU | No recording with keys |
 | The session-key kind of S7commPlus | Not a matter of evidence: see ADR 0002 |

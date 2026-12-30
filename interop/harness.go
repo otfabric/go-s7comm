@@ -17,10 +17,10 @@ import (
 	"time"
 )
 
-// Multi-arch index digests for snap7-interop v0.9.0.
+// Multi-arch index digests for s7comm-interop v0.10.0.
 const (
-	defaultNativeImage = "ghcr.io/otfabric/snap7-interop-native@sha256:bd70eca6c37cd6cf1e79dfd3e41eacc80fcca5cc2d965dbb713a19505538ad94"
-	defaultPythonImage = "ghcr.io/otfabric/snap7-interop-python@sha256:568fb64c14a51126b17fd5b63a2dff68b003e517189226c1a6b743508f5740df"
+	defaultNativeImage = "ghcr.io/otfabric/s7comm-interop-native@sha256:6d991a5d72c42a5b69d4b432e0b44e3b9637094c41b4b4ad610afaf4bcc08e3d"
+	defaultPythonImage = "ghcr.io/otfabric/s7comm-interop-python@sha256:19008ac7c99848bfd53673dc186989f17ed9c0f652b9139c591588156a9f45f2"
 )
 
 type serverEndpoint struct {
@@ -28,15 +28,21 @@ type serverEndpoint struct {
 	HostPort     int
 	ImageEnv     string
 	DefaultImage string
+	Env          []string // of the container, besides the contract's
 	container    string
 }
 
-// otfabric is go-s7comm's own server, as snap7-interop publishes it
+// otfabric is go-s7comm's own server, as s7comm-interop publishes it
 // (ghcr.io/otfabric/snap7-interop-otfabric). It is not a reference: it runs
 // only when SNAP_INTEROP_OTFABRIC_IMAGE names an image, and what it shows is
 // compatibility between this commit's client and a released server of this
 // library, not independent verification.
 const otfabric = "otfabric"
+
+// pythonStock is the python image with python-snap7's own handlers for Read Var
+// and Write Var. As "python", the harness's adapter answers them, aligned with
+// Snap7: only a result of pythonStock is evidence for python-snap7 by itself.
+const pythonStock = "python-stock"
 
 // selectedServers returns the servers to run: the two references, plus
 // otfabric when SNAP_INTEROP_OTFABRIC_IMAGE is set, restricted to the
@@ -81,6 +87,13 @@ func defaultServers() []serverEndpoint {
 			ImageEnv:     "SNAP_INTEROP_PYTHON_IMAGE",
 			DefaultImage: defaultPythonImage,
 		},
+		{
+			Name:         pythonStock,
+			HostPort:     2103,
+			ImageEnv:     "SNAP_INTEROP_PYTHON_IMAGE",
+			DefaultImage: defaultPythonImage,
+			Env:          []string{"SNAP_INTEROP_PYTHON_SERVER=stock"},
+		},
 	}
 }
 
@@ -103,8 +116,8 @@ func newHarness(t *testing.T) *harness {
 		servers:     selectedServers(t),
 	}
 	for i := range h.servers {
-		// SNAP_INTEROP_NATIVE_ADDR, SNAP_INTEROP_PYTHON_ADDR, SNAP_INTEROP_OTFABRIC_ADDR
-		if addr := os.Getenv("SNAP_INTEROP_" + strings.ToUpper(h.servers[i].Name) + "_ADDR"); addr != "" {
+		// SNAP_INTEROP_NATIVE_ADDR, SNAP_INTEROP_PYTHON_ADDR, SNAP_INTEROP_PYTHON_STOCK_ADDR, SNAP_INTEROP_OTFABRIC_ADDR
+		if addr := os.Getenv("SNAP_INTEROP_" + strings.ToUpper(strings.ReplaceAll(h.servers[i].Name, "-", "_")) + "_ADDR"); addr != "" {
 			h.servers[i].HostPort = mustHostPort(t, addr)
 		}
 	}
@@ -154,13 +167,16 @@ func (h *harness) restartWithFixture(t *testing.T, fixtureFile string) {
 			"--cap-drop", "ALL",
 			"--cap-add", "NET_BIND_SERVICE",
 			"--security-opt", "no-new-privileges:true",
-			img,
 		}
+		for _, e := range srv.Env {
+			args = append(args, "-e", e)
+		}
+		args = append(args, img)
 		out, err := exec.Command("docker", args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("docker run %s: %v\n%s", srv.Name, err, out)
 		}
-		srv.container = strings.TrimSpace(string(out))
+		srv.container = name // not the output: a warning about the platform is in it too
 	}
 	for _, srv := range h.servers {
 		if err := waitS7Ready("127.0.0.1", srv.HostPort, 30*time.Second); err != nil {
@@ -194,7 +210,7 @@ func (h *harness) containerLogs(srv serverEndpoint) string {
 
 // dockerPull pulls image. When the pull fails but the image exists locally
 // (a local build, such as make -f own/go-s7comm/Makefile image in
-// snap7-interop), the local image is used.
+// s7comm-interop), the local image is used.
 func dockerPull(image string) error {
 	cmd := exec.Command("docker", "pull", image)
 	cmd.Stdout = os.Stdout
