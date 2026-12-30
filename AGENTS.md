@@ -20,6 +20,8 @@ This repository follows **otfabric/engineering policy 1.12**, profile **protocol
 | Test tiers | TESTING.md |
 | Peers, results | INTEROPERABILITY.md |
 | Feature verification | docs/FEATURE-STATUS.md |
+| Plans, gaps and the baseline they start from | docs/ROADMAP.md, docs/GAP-ANALYSIS.md |
+| Decisions that are hard to reverse | docs/adr/ |
 | Recorded traffic of real CPUs (sources, devices) | testdata/captures/README.md |
 | Release history | RELEASE.md |
 

@@ -1,0 +1,163 @@
+# Roadmap
+
+**Status: accepted by the maintainer, 2026-12-30.** This is a plan. Nothing in it is built yet, and no feature below is a promise of a release. What the three repositories have today is in [GAP-ANALYSIS.md](GAP-ANALYSIS.md), and what is verified in [FEATURE-STATUS.md](FEATURE-STATUS.md).
+
+## Goal
+
+Somebody who has to work with a Siemens controller can, with go-s7comm, s7commctl and no Siemens software:
+
+1. read an export of the engineering project and see its tags and data blocks, with what is known about where each value lies and how that is known;
+2. get Go code with types and names from it, instead of offsets written by hand;
+3. start a simulated controller from the same file, with values that change and faults on demand, and test a program against it in CI, with this library and with a client that was not written here;
+4. compare what a controller holds with a snapshot, and with the project;
+5. do the first three for data blocks with optimized access as well, over S7commPlus, where the controller offers it over TLS.
+
+This is not a replacement for TIA Portal and not an emulator of a CPU. No PLC program runs anywhere in it.
+
+**The demonstration that ends the work:** one small project export that anybody may redistribute; `s7commctl project inspect` shows it; `s7commctl generate go` writes a client; `s7commctl serve --project --scenario` is the controller; the generated client and python-snap7 read the same changing values in a CI job; a snapshot is compared; the connection is cut and the client says what it knows. No controller and no Siemens software takes part.
+
+## Rules that hold for all of it
+
+1. **Evidence before code.** A layout or a service that no document, recording or independent implementation shows is not built. It is listed, with what would open it.
+2. **Four classes of evidence, never mixed:** own tests, independent implementation, recorded device traffic, none. The simulator is our own code: what it shows is own tests.
+3. **Two protocols, two backends.** Classic S7comm addresses bytes. S7commPlus addresses names. One project model serves both, and nothing switches from one to the other by itself.
+4. **A project is not a proof.** A classic controller does not say which project it runs. Generated code can show that it fits a layout that was given; it cannot show that the controller has that layout. The documents say "fits", never "is".
+5. **No operation is repeated when its outcome is not known**, and no write is all-or-nothing unless the protocol makes it so.
+6. **No test touches a controller in use**, and nothing scans a network that the operator did not name.
+7. Pure Go, no new dependency without an ADR, the layering on go-cotp unchanged, metrics as hooks and no exporter.
+
+## Milestones
+
+Sizes are rough: S is a pull request of a day or two, M of about a week, L several pull requests.
+
+| | Milestone | Ends with | Size | Needs |
+|---|---|---|---|---|
+| M0 | Baseline, references, harness rename | This document accepted; the harness is `s7comm-interop` with the results it had | S | the maintainer |
+| M1 | Classic client and inspection | Typed values that refuse what they cannot read, batches with an outcome for each item, a server that answers the read-only engineering services, third-party clients run against it | L | M0 |
+| M2 | Project model and generated Go | `project inspect`, `validate`, `diff`; `generate go`; code only for layouts that are given or verified | L | [ADR 0001](adr/0001-project-model.md); the value types of M1 |
+| M2+ | S7commPlus | A client for the TLS profile: session, browsing, typed reads by name, login; a second suite in the harness | L | [ADR 0002](adr/0002-s7commplus-profile.md); independent of M1 and M2 until its last slice |
+| M3 | The twin, and a public image | `serve --project --scenario`, `ghcr.io/otfabric/s7commctl`, guides for Go and for python-snap7 | L | M1 (server services), M2 (model) |
+| M4 | Snapshots and diagnosis | Capture, compare and validate, read only; traces that say what happened to each operation | M | M2, M3 |
+| M5 | Hardening, release, freeze | A hardening round over the three repositories; the classic API frozen; S7commPlus frozen on its own, later, for what it then has | L | all of the above for classic |
+| M6 | What else | An assessment, each item with its own approval | | demand |
+
+### Order
+
+```text
+M0 ──► M1 ──────────┐
+  │                 ├──► M3 ──► M4 ──► M5 (classic)
+  ├──► M2 ──────────┘                      
+  │      └── last slice of M2+ needs it
+  └──► M2+ slices 1 to 5 ───────────────► M5 (S7commPlus, when it is ready)
+```
+
+Classic releases do not wait for S7commPlus.
+
+## M0: baseline and rename
+
+| Deliverable | Where |
+|---|---|
+| The state of the three repositories with commits, digests and results | [GAP-ANALYSIS.md](GAP-ANALYSIS.md), sections 1 and 2 |
+| Every gap, with the milestone that closes it and where it is verified | [GAP-ANALYSIS.md](GAP-ANALYSIS.md), section 3 |
+| References for classic S7comm and for S7commPlus | [GAP-ANALYSIS.md](GAP-ANALYSIS.md), sections 4 and 5 |
+| The project model | [ADR 0001](adr/0001-project-model.md) |
+| The S7commPlus profile | [ADR 0002](adr/0002-s7commplus-profile.md) |
+| The rename of the harness, step by step | [ADR 0003](adr/0003-harness-rename.md) |
+
+After acceptance, one pull request in the harness and the rename itself (ADR 0003, steps 1 to 7). The consumers follow with their next change.
+
+## M1: classic client and inspection
+
+| # | Pull request | Has | Verified by |
+|---|---|---|---|
+| 1.1 | Values | The types of gap C1, each with a decoder that returns an error for bytes that do not fit (C2). The eight old functions stay as they are. Strings with their declared length; times and dates with their documented ranges | the documented formats; fixtures compiled by the harness; fuzz |
+| 1.2 | Typed items and batches | WORD, INT, DWORD, DINT, REAL and bit items on the wire (C3); a planner that puts typed items into as few requests as the PDU allows, with an outcome for each item (C5); arrays and structures by a given layout (C4) | both reference servers |
+| 1.3 | Server: read-only engineering services | SZL identity and state, block counts, lists and info, the diagnostic buffer, with values that the application gives (S1). A service that is not served stays `0x8104`; a served one without data gives the answer a CPU gives for nothing | the recorded requests and answers of the CPU 315-2 PN/DP and the IM151-8, byte for byte |
+| 1.4 | Harness: a client role | Contract 1.2: an adapter may be a client that runs a fixture against a server (I1). First clients: Snap7, python-snap7; then one of another lineage (below) | the references against each other first, then against our server |
+| 1.5 | Session and profile | A session that reconnects when asked and reports what was in flight (C6); polling with change detection (C7); one read-only profile call and `s7commctl profile` on it (C8) | own tests; captures for the profile |
+
+Fixtures for timers, counters and the engineering services (I3) come with 1.3 and 1.4, as far as two references answer them alike. Where they do not, the difference is recorded and not smoothed over.
+
+## M2: project model and generated Go
+
+[ADR 0001](adr/0001-project-model.md) has the decisions. The pull requests:
+
+| # | Has |
+|---|---|
+| 2.1 | Package `project`: the model, the reader for TIA Portal source files (`.db`, `.udt`), limits, the list of what was left out. Offline; no network code imports it |
+| 2.2 | Layout of data blocks with standard access by the documented rules; the manifest; the four states of a layout: declared, computed, given, verified |
+| 2.3 | The reader for the XML of TIA Portal Openness: data blocks, user-defined types, tag tables, and the offsets that an export with `WithReadOnly` has |
+| 2.4 | `s7commctl project inspect`, `validate`, `diff` |
+| 2.5 | Package `gen` and `s7commctl generate go`: types, typed names, and a write method only where the layout is verified |
+
+A first check was made for this plan: a calculator written after Siemens' pages gave the measured offset for all 624 values in 29 data blocks of a public set, and refused two blocks with types of unknown size. The ADR has the details and what is still open.
+
+## M2+: S7commPlus
+
+[ADR 0002](adr/0002-s7commplus-profile.md) has the profile and its six slices. It starts when the maintainer has answered its questions, and its first five slices need nothing from M1 or M2.
+
+## M3: the twin
+
+A package of its own, on the public API of `server`, in the way of go-ads ADR 0021:
+
+- one store for all areas, with names and types from the project; start values from the export where it has them, and a list of what had none;
+- behaviour as Go functions that run in steps, where a step applies all it sets or nothing; a scenario in JSON for constants, steps, ramps, counters and noise with a seed; a clock that a test moves;
+- faults by name: refused, late, never, done and the answer lost, connection lost, another project;
+- `s7commctl serve --project --scenario --check`, on loopback unless told otherwise, with the clients that may connect named;
+- an image `ghcr.io/otfabric/s7commctl` for linux/amd64 and linux/arm64: the binary of the release, no root, no shell, read-only files, a tag that is never moved, the digest in the notes. It is a product for users, and not the image of the harness.
+
+It runs no PLC program, has no firmware, no password that could be mistaken for protection, and does not claim the timing of a CPU.
+
+## M4: snapshots and diagnosis
+
+Read only: capture chosen values with the digest of their mapping, the time, the source and what was left out; compare two snapshots, and a snapshot with a project. A restore is not part of this roadmap; if it is wanted it gets an ADR, and it never touches inputs, outputs, timers, counters or anything whose mapping is not verified.
+
+`record`, `sniff` and `pcap-decode` learn to say what happened to each operation and how long it took, without values and without credentials by default.
+
+## M5: hardening and freeze
+
+A hardening round after engineering ADR-0023 with the skill `otfabric-hardening-round`, over go-s7comm, s7commctl and the harness. Releases in the order of the dependency graph, on the maintainer's word. Then the classic API is frozen, and what is left becomes a backlog that waits for demand, as in go-ads. v1.0.0 is proposed when the conditions of that freeze hold, and not before.
+
+## M6: assessed, not planned
+
+- More of S7commPlus than the first profile: subscriptions, alarms, more firmware.
+- A guide for OPC UA on controllers that have it switched on, with go-opcua. A guide, and no fallback.
+- Legacy formats of STEP 7 V5: symbol tables and STL sources.
+
+## Not under this roadmap
+
+Download of blocks, forcing, start and stop of a CPU, changes of protection, tools for passwords, the session-key kind of S7commPlus, safety programs, benchmarks against other libraries, an exporter for a metrics system, buying hardware.
+
+## Every release
+
+1. `make check` and the interoperability suite pass on amd64 and arm64, without a skipped test.
+2. Each new wire format has its source named, a decoder with limits and a fuzz target.
+3. Each new feature was tested with an independent implementation in every direction that one offers. Where none has it, the documents say so.
+4. [FEATURE-STATUS.md](FEATURE-STATUS.md) names the class of evidence for each feature and each side.
+5. No refusal turned into a guess, and no repetition that the caller did not ask for.
+
+## What the maintainer decided
+
+All of it was accepted as proposed on 2026-12-30. Two rows had no proposal and stay open: the AGPL-3.0 server (5), which is not used until it is decided, and the export with offsets (3a), which only the reader for offsets in milestone 2.3 waits for.
+
+| # | Question | Proposed | Where |
+|---|---|---|---|
+| 1 | The scope and order above | accept | this document |
+| 2 | Rename the harness to `s7comm-interop`, as v0.10.0, with new image names and the old ones left alone | yes | [ADR 0003](adr/0003-harness-rename.md) |
+| 3 | The project model: source files first and Openness XML second, four states of a layout, writes only on a verified one | yes | [ADR 0001](adr/0001-project-model.md) |
+| 3a | Can the maintainer, or somebody they know, make an Openness export with `WithReadOnly` that may be redistributed | it is the one fixture that nothing public replaces | [ADR 0001](adr/0001-project-model.md), "Open" |
+| 4 | S7commPlus over TLS only; own code in a nested module; s7commplus-go as a peer | yes | [ADR 0002](adr/0002-s7commplus-profile.md) |
+| 5 | An AGPL-3.0 server as a container in the harness | to decide | [ADR 0002](adr/0002-s7commplus-profile.md), question 5 |
+| 6 | A client role in the harness contract (1.2) | yes | M1, 1.4 |
+
+## Where this plan differs from the proposal
+
+The proposal of 2026-12-30 was written from the documents of the repositories. Reading the code and the sources changed five things:
+
+| The proposal says | Found |
+|---|---|
+| A project export has no verified offsets | The XML of TIA Portal Openness has them, in bits, for data blocks with standard access, when it is exported with `WithReadOnly`. The other formats have none. [ADR 0001](adr/0001-project-model.md) |
+| Siemens entry 67295801 is about standard and optimized access | That entry is about an OPC server. The FAQ on block access is entry 67655611 |
+| Two consumers of the harness | Three users of its images: go-s7comm, go-otfp and the harness's own workflow. s7commctl uses none of it. [ADR 0003](adr/0003-harness-rename.md) |
+| S7commPlus, with supported protocol and security modes | One mode can be built with standard cryptography: TLS. The older one needs key material from Siemens software and is left out for good. [ADR 0002](adr/0002-s7commplus-profile.md) |
+| Check that the Python adapter is an engine of its own | It is: python-snap7 has not used the C library since 3.0.0, and the image is built without it. But on three behaviours the adapter was made to answer like Snap7, so their agreement is by construction (gap I2) |
