@@ -21,6 +21,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -316,6 +317,10 @@ func TestOpenRefused(t *testing.T) {
 		{"connection ends in place of TLS", pinned(), func(p *cpu) {
 			p.reply(p.expect(wire.FuncInitSSL), "00 00000000")
 		}, StageTLS, ErrDisconnected, 0},
+		{"connection ends inside the handshake", pinned(), func(p *cpu) {
+			p.reply(p.expect(wire.FuncInitSSL), "00 00000000")
+			p.sendHex("16 0303 0040 02") // the header and first octet of a record
+		}, StageTLS, ErrDisconnected, 0},
 		{"another reply to InitSSL", pinned(), func(p *cpu) {
 			p.sendHex(hex.EncodeToString(message(1, wire.FuncCreateObject, 0, "00")))
 			p.drain()
@@ -547,6 +552,73 @@ func TestTransportRefused(t *testing.T) {
 	var opened *OpenError
 	if _, err := Dial(t.Context(), l.Addr().String(), pinned()); !errors.As(err, &opened) || opened.Stage != StageTransport {
 		t.Error(err)
+	}
+}
+
+// A connection that is closed already fails like any other, whatever the
+// setting of its keep-alive does.
+func TestOpenClosedConnection(t *testing.T) {
+	conn, err := net.Dial("tcp", startCPU(t, 1024, func(*cpu) {}))
+	must(err)
+	_ = conn.Close()
+	var opened *OpenError
+	if _, err := Open(t.Context(), conn, pinned()); !errors.As(err, &opened) || opened.Stage != StageTransport {
+		t.Error(err)
+	}
+}
+
+// oneWrite is a connection that breaks after the first write, the COTP
+// connect request.
+type oneWrite struct {
+	net.Conn
+	writes atomic.Int32
+}
+
+func (c *oneWrite) Write(p []byte) (int, error) {
+	if c.writes.Add(1) > 1 {
+		return 0, io.ErrClosedPipe
+	}
+	return c.Conn.Write(p)
+}
+
+func TestStartOfTLSNotSent(t *testing.T) {
+	conn, err := net.Dial("tcp", startCPU(t, 1024, (*cpu).drain))
+	must(err)
+	var opened *OpenError
+	_, err = Open(t.Context(), &oneWrite{Conn: conn}, pinned())
+	if !errors.Is(err, ErrDisconnected) || !errors.As(err, &opened) || opened.Stage != StageStartTLS {
+		t.Error(err)
+	}
+}
+
+// onLog calls itself for every line of the log.
+type onLog func(line []byte)
+
+func (f onLog) Write(p []byte) (int, error) { f(p); return len(p), nil }
+
+// The context ends when the last reply has been received, and is not handled
+// yet: no session is returned then. The event in the same TLS record as the
+// reply gives the moment.
+func TestContextEndsWithLastReply(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg := pinned()
+	cfg.Logger = slog.New(slog.NewTextHandler(onLog(func(line []byte) {
+		if bytes.Contains(line, []byte("system event")) {
+			cancel()
+		}
+	}), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	event := unhex(strings.Replace(fatalEvent, "fffffffffffffffe", "0000000000000001", 1))
+	s, err := Dial(ctx, startCPU(t, 1024, func(p *cpu) {
+		p.startTLS()
+		p.create()
+		r := p.expect(wire.FuncSetMultiVariables)
+		p.send(append(event, message(r.version, r.function, r.sequence, "00 00000000")...))
+		p.drain()
+	}), cfg)
+	var opened *OpenError
+	if s != nil || !errors.Is(err, context.Canceled) || !errors.As(err, &opened) || opened.Stage != StageSetup {
+		t.Errorf("session %v, error %v", s, err)
 	}
 }
 

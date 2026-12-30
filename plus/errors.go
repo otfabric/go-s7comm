@@ -112,8 +112,6 @@ func readError(err error) error {
 		return fmt.Errorf("%w: %w", ErrLimit, err)
 	case errors.Is(err, wire.ErrMalformed), errors.Is(err, wire.ErrUnsupported):
 		return fmt.Errorf("%w: %w", ErrProtocol, err)
-	case errors.Is(err, ErrProtocol):
-		return err
 	}
 	return fmt.Errorf("%w: %w", ErrDisconnected, err)
 }
