@@ -86,7 +86,7 @@ Fixtures for timers, counters and the engineering services (I3) come with 1.3 an
 |---|---|
 | 2.1 | Package `project`: the model, the reader for TIA Portal source files (`.db`, `.udt`), limits, the list of what was left out. Offline; no network code imports it |
 | 2.2 | Layout of data blocks with standard access by the documented rules; the manifest; the states declared, computed and verified; the canonical form. The fourth state, given, comes with the tags of 2.3, whose address is their declaration |
-| 2.3 | The reader for the XML of TIA Portal Openness: data blocks, user-defined types, tag tables, and the offsets that an export with `WithReadOnly` has |
+| 2.3 | The reader for the XML of TIA Portal Openness: data blocks with their numbers, user-defined types, tag tables with the state given, user constants. The offsets that an export with `WithReadOnly` has are kept and not used until there is such an export to test with (gap P5) |
 | 2.4 | `s7commctl project inspect`, `validate`, `diff` |
 | 2.5 | Package `gen` and `s7commctl generate go`: types, typed names, and a write method only where the layout is verified |
 

@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"iter"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -13,6 +14,9 @@ import (
 // name, and the variables that start values are for.
 func (r *reader) resolve() error {
 	p := r.p
+	if err := r.tables(); err != nil {
+		return err
+	}
 	for i := range p.Types {
 		r.in = p.Types[i].Name
 		if err := r.typesOf(p.Types[i].Members); err != nil {
@@ -35,22 +39,29 @@ func (r *reader) resolve() error {
 		return err
 	}
 	ix := index{}
+	var err error
+	for i := range p.Types {
+		u := &p.Types[i]
+		r.in = u.Name
+		if u.starts, err = r.startsOf(ix, Type{Kind: KindStruct, Members: u.Members}, u.Starts); err != nil {
+			return err
+		}
+	}
 	for i := range p.Blocks {
 		b := &p.Blocks[i]
 		r.in = b.Name
-		b.starts = make(map[string]int, len(b.Starts))
-		for k := range b.Starts {
-			s := &b.Starts[k]
-			key := fold(s.Path)
-			_, twice := b.starts[key]
-			t, ok := p.find(ix, b, s.steps)
-			if ok {
-				b.starts[key] = k
-			}
-			if !ok || twice || !t.single() {
-				if err := r.issueAt(s.Pos, s.Path, ReasonStart, cut(s.Text)); err != nil {
-					return err
-				}
+		if b.starts, err = r.startsOf(ix, b.typ(), b.Starts); err != nil {
+			return err
+		}
+		if b.Number != 0 {
+			p.numbers[b.Number]++
+		}
+	}
+	for i := range p.Blocks {
+		if b := &p.Blocks[i]; p.numbers[b.Number] > 1 {
+			r.in = b.Name
+			if err := r.issueAt(b.Pos, "", ReasonNumber, strconv.Itoa(b.Number)); err != nil {
+				return err
 			}
 		}
 	}
@@ -62,6 +73,35 @@ func (r *reader) resolve() error {
 		return cmp.Or(cmp.Compare(order[a.Pos.Source], order[b.Pos.Source]), cmp.Compare(a.Pos.Line, b.Pos.Line))
 	})
 	return nil
+}
+
+// startsOf finds the variables of a block or type that start values are for. It
+// returns the values by the folded path.
+func (r *reader) startsOf(ix index, t Type, starts []StartValue) (map[string]int, error) {
+	out := make(map[string]int, len(starts))
+	for k := range starts {
+		s := &starts[k]
+		key := fold(s.Path)
+		_, twice := out[key]
+		of, ok := r.p.find(ix, t, s.steps)
+		if ok {
+			out[key] = k
+		}
+		if !ok || twice || !of.single() {
+			if err := r.issueAt(s.Pos, s.Path, ReasonStart, cut(s.Text)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
+// typ returns the type that a block would have as a variable.
+func (b *DataBlock) typ() Type {
+	if b.Of != nil {
+		return *b.Of
+	}
+	return Type{Kind: KindStruct, Members: b.Members}
 }
 
 // typesOf finds the types that members name.
@@ -77,6 +117,9 @@ func (r *reader) typesOf(ms []Member) error {
 }
 
 func (r *reader) typeOf(t *Type, pos Position) error {
+	if err := r.constantsOf(t, pos); err != nil {
+		return err
+	}
 	switch t.Kind {
 	case KindStruct:
 		return r.typesOf(t.Members)
@@ -92,6 +135,47 @@ func (r *reader) typeOf(t *Type, pos Position) error {
 		return r.issue(pos, reason, cut(t.Name))
 	}
 	return nil
+}
+
+// constantsOf puts in the values of the constants in array limits and lengths.
+func (r *reader) constantsOf(t *Type, pos Position) error {
+	for i := range t.Dimensions {
+		d := &t.Dimensions[i]
+		if d.Text == "" {
+			continue
+		}
+		low, high, _ := strings.Cut(d.Text, "..")
+		l, okLow := r.p.number(low)
+		h, okHigh := r.p.number(high)
+		if !okLow || !okHigh {
+			if err := r.issue(pos, ReasonConstant, "Array["+cut(d.Text)+"]"); err != nil {
+				return err
+			}
+			continue
+		}
+		*d = Dimension{Low: l, High: h}
+		r.pos = pos
+		if err := r.checkDimensions(t.Dimensions); err != nil {
+			return err
+		}
+	}
+	if t.LengthText != "" {
+		if n, ok := r.p.number(t.LengthText); ok && n >= 1 && n <= longest(t) {
+			t.Length, t.LengthText = n, ""
+			return nil
+		}
+		return r.issue(pos, ReasonConstant, t.Name+"["+cut(t.LengthText)+"]")
+	}
+	return nil
+}
+
+// number returns the value of a number, or of a constant that is one.
+func (p *Project) number(text string) (int, bool) {
+	if c := p.Constant(strings.Trim(text, "\"")); c != nil {
+		text = c.Value
+	}
+	n, err := strconv.ParseInt(text, 10, 32)
+	return int(n), err == nil
 }
 
 // checkDepth refuses types that contain themselves, and those nested too deep.
@@ -182,12 +266,8 @@ func (p *Project) membersOf(t *Type) []Member {
 	return t.Members
 }
 
-// find returns the type of what the steps lead to in a block.
-func (p *Project) find(ix index, b *DataBlock, steps []step) (Type, bool) {
-	t := Type{Kind: KindStruct, Members: b.Members}
-	if b.Of != nil {
-		t = *b.Of
-	}
+// find returns the type of what the steps lead to in a variable of type t.
+func (p *Project) find(ix index, t Type, steps []step) (Type, bool) {
 	for _, s := range steps {
 		if s.name == "" {
 			if len(s.index) != len(t.Dimensions) {
@@ -217,9 +297,9 @@ func (p *Project) find(ix index, b *DataBlock, steps []step) (Type, bool) {
 type StartFrom string
 
 const (
-	StartFromBlock       StartFrom = "block"       // an assignment after BEGIN
+	StartFromBlock       StartFrom = "block"       // DataBlock.Starts
 	StartFromDeclaration StartFrom = "declaration" // the declaration in the block
-	StartFromType        StartFrom = "type"        // the declaration in a user-defined type
+	StartFromType        StartFrom = "type"        // a user-defined type: the declaration, or UserType.Starts
 	StartFromNone        StartFrom = "none"        // the sources give none: the default of the type
 	StartFromUnclear     StartFrom = "unclear"     // the sources give one to the whole array or structure, which is not taken apart
 )
@@ -255,10 +335,38 @@ type walker struct {
 	pl    *placer // nil when the places are not known
 	yield func(Variable, Offset) bool
 	empty map[*Member]bool
+	given []givenStarts // of the block, and of the types that are walked, the innermost last
+}
+
+// givenStarts are the start values of a block or type.
+type givenStarts struct {
+	list  []StartValue
+	index map[string]int
+	from  StartFrom
+	path  int // length of the path to it
+}
+
+// start returns the start value that the block or a type gives for a variable, and
+// which of them does. That of the block and of an outer type is there to replace
+// that of an inner one.
+func (w *walker) start(path string, in place) (*StartValue, int) {
+	for k, g := range w.given {
+		if in.unclear && k > in.by {
+			break
+		}
+		if len(g.list) == 0 {
+			continue
+		}
+		if i, ok := g.index[fold(strings.TrimPrefix(path[g.path:], "."))]; ok {
+			return &g.list[i], k
+		}
+	}
+	return nil, 0
 }
 
 func (w *walker) block() {
 	w.empty = map[*Member]bool{}
+	w.given = []givenStarts{{list: w.b.Starts, index: w.b.starts, from: StartFromBlock}}
 	if w.b.Of != nil {
 		w.typ("", w.b.Of, nil, place{from: StartFromDeclaration})
 		return
@@ -271,6 +379,7 @@ type place struct {
 	at      Offset
 	from    StartFrom // what a start value in a declaration counts as
 	unclear bool      // something around it has a start value for all of it
+	by      int       // which of walker.given has that, or has the declaration with it
 	element bool      // it is the element of an array, for which the start value in the declaration is not
 }
 
@@ -280,7 +389,7 @@ func (w *walker) members(within string, ms []Member, in place) bool {
 		var path strings.Builder
 		path.WriteString(within)
 		writeName(&path, ms[i].Name)
-		if !w.typ(path.String(), &ms[i].Type, &ms[i], place{at: in.at + w.pl.offset(ms, i), from: in.from, unclear: in.unclear}) {
+		if !w.typ(path.String(), &ms[i].Type, &ms[i], place{at: in.at + w.pl.offset(ms, i), from: in.from, unclear: in.unclear, by: in.by}) {
 			return false
 		}
 	}
@@ -291,7 +400,8 @@ func (w *walker) typ(path string, t *Type, m *Member, in place) bool {
 	if len(t.Dimensions) == 0 {
 		return w.one(path, t, m, in)
 	}
-	in.unclear, in.element = in.unclear || w.whole(path, m), true
+	in = w.whole(path, m, in)
+	in.element = true
 	one := *t
 	one.Dimensions = nil
 	if w.nothing(&one) {
@@ -353,10 +463,14 @@ func (w *walker) nothing(t *Type) bool {
 	return empty
 }
 
-// whole reports whether an array or a structure has a start value for all of it.
-func (w *walker) whole(path string, m *Member) bool {
-	_, ok := w.b.starts[fold(path)]
-	return ok || m != nil && m.Start != ""
+// whole adds to in whether an array or a structure has a start value for all of it.
+func (w *walker) whole(path string, m *Member, in place) place {
+	if s, by := w.start(path, in); s != nil {
+		in.unclear, in.by = true, by
+	} else if !in.unclear && m != nil && m.Start != "" {
+		in.unclear, in.by = true, len(w.given)-1
+	}
+	return in
 }
 
 // one walks what is no array.
@@ -367,15 +481,20 @@ func (w *walker) one(path string, t *Type, m *Member, in place) bool {
 	}
 	switch t.Kind {
 	case KindStruct, KindUser:
-		in.unclear = in.unclear || w.whole(path, declared)
-		if t.Kind == KindUser {
-			in.from = StartFromType
+		in = w.whole(path, declared, in)
+		if t.Kind == KindStruct {
+			return w.members(path, t.Members, in)
 		}
-		return w.members(path, w.p.membersOf(t), in)
+		u := w.p.Type(t.Name)
+		in.from = StartFromType
+		w.given = append(w.given, givenStarts{list: u.Starts, index: u.starts, from: StartFromType, path: len(path)})
+		more := w.members(path, u.Members, in)
+		w.given = w.given[:len(w.given)-1]
+		return more
 	}
 	v := Variable{Path: path, Type: *t, From: StartFromNone, Member: m}
-	if i, ok := w.b.starts[fold(path)]; ok {
-		v.Start, v.From = w.b.Starts[i].Text, StartFromBlock
+	if s, by := w.start(path, in); s != nil {
+		v.Start, v.From = s.Text, w.given[by].from
 	} else if in.unclear {
 		v.From = StartFromUnclear
 	} else if declared != nil && declared.Start != "" {

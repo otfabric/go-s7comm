@@ -483,6 +483,10 @@ func FuzzRead(f *testing.F) {
 	for src := range syntaxErrors {
 		f.Add([]byte(src), []byte{})
 	}
+	f.Add(xmlInput("", everythingXML).Data, xmlInput("", xmlTags("T", xmlTag("a", "Int", "%MW2")+xmlConstant("N", "Int", "4"))).Data)
+	for _, src := range xmlErrors {
+		f.Add([]byte(src), []byte{})
+	}
 	f.Fuzz(func(t *testing.T, a, b []byte) {
 		checkRead(t, project.Input{Name: "a", Data: a}, project.Input{Name: "b", Data: b})
 	})

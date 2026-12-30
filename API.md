@@ -40,7 +40,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - **model/codec** — Encode/decode helpers (also re-exported from `model`)
 - **wire** — S7 PDU encoding/parsing and S7 TSAP helpers (does not own TPKT or COTP framing)
 - **server** — In-memory S7 server for tests: Setup Communication, Read Var, Write Var
-- **project** — Offline reader for data blocks and user-defined types from TIA Portal source files
+- **project** — Offline reader for data blocks, user-defined types and tag tables from TIA Portal exports
 - **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for snap7-interop dual-server black-box tests
 
 There is no `transport` package. Live I/O uses go-cotp; go-tpkt is only a transitive dependency of go-cotp.
@@ -1045,12 +1045,19 @@ Server-side codec in `wire`: `ParseSetupCommRequest`, `EncodeSetupCommResponse`,
 
 ## project
 
-`project` reads the source files that TIA Portal writes with "Generate source from blocks" (`.db`, `.udt`, and the data blocks and types in an `.scl`). It opens no file and no connection: the caller gives the bytes.
+`project` reads what TIA Portal exports, in two formats, which can be mixed in one call. It opens no file and no connection: the caller gives the bytes.
+
+| Format | Made with | Has |
+|---|---|---|
+| Source files: `.db`, `.udt`, and the data blocks and types in an `.scl` | "Generate source from blocks" | Names, types, start values, comments, attributes |
+| XML: `SW.Blocks.GlobalDB`, `SW.Types.PlcStruct`, `SW.Tags.PlcTagTable` | TIA Portal Openness, V14 SP1 to V21 | The same, the block numbers, the PLC tags with their addresses, and the user constants |
 
 ```go
 func Read(inputs ...Input) (*Project, error) // Input{Name, Data}
 func (p *Project) Block(name string) *DataBlock
 func (p *Project) Type(name string) *UserType
+func (p *Project) Tag(name string) *Tag           // from any of p.Tables
+func (p *Project) Constant(name string) *Constant // from any of p.Tables
 func (p *Project) Variables(b *DataBlock) iter.Seq[Variable]
 func (p *Project) Canonical() ([]byte, error) // JSON for comparing
 
@@ -1076,22 +1083,38 @@ for _, i := range p.Issues {
 }
 ```
 
-- **All sources at once.** A block can use a type of another source, in any order. A definition that two sources have with the same text is there once; with another text it is an `ErrConflict`.
+- **All sources of one controller at once.** A block can use a type of another source, in any order. A definition that two sources have with the same text is there once; with another text, and so also in two formats, it is an `ErrConflict`. So are two tags or two constants of one name.
 - **Kept as written:** names, declared types with array limits and string lengths, start values, comments, attributes, and the source and line of each. Names are compared without regard to upper and lower case.
 - **Access.** `DataBlock.Access` is `standard`, `optimized`, or `unspecified` when the source has no `S7_Optimized_Access`.
+- **`DataBlock.Number`** is that of an XML file, and 0 for a source file. Two blocks with one number are among the issues.
+- **Attributes.** An XML file made with the setting `WithDefaults` has every attribute, and another one only those that differ. Values that are the default (`ExternalAccessible`, `ExternalVisible`, `ExternalWritable`, `UserVisible` and `UserDeletable` true, `SetPoint` and `UserReadOnly` false) are left out of the model, so that both give the same one. Names and values are those of the file: a source has `S7_SetPoint := 'True'` where an XML file has `SetPoint`, `true`.
+- **Constants.** A user constant of a tag table with a whole number for its value is put in where an array limit or a string length names it.
 - **`Variables`** takes arrays, structures and types apart, one value at a time, with its start value as text and where that comes from: the block, the declaration, the type, or nowhere. A start value for a whole array or structure is not taken apart: `StartFromUnclear`.
-- **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths, unknown attributes, start values without a variable, and the functions, function blocks and organisation blocks that were left out. Look at it before you rely on a project.
+- **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths whose value is not there, unknown attributes, start values without a variable, tags without a usable address, and the functions, function blocks, instance data blocks and organisation blocks that were left out. Look at it before you rely on a project.
 - **`Canonical`** gives the same bytes for the same sources in any order, with sorted keys and without line numbers, so that a change of a project is a diff that can be read.
 - **What it cannot say.** Start values are text and not decoded. See [LIMITATIONS.md](LIMITATIONS.md#project-files).
 - **Limits:** `MaxBytes`, `MaxParts`, `MaxDepth`, `MaxElements`, `MaxName`, `MaxText`, `MaxBlockBytes` ([SECURITY.md](SECURITY.md#project-files)).
 
+### PLC tags
+
+A tag has its place in the project itself. Its `State` is `given` when the address was understood and fits the type; another one is `declared`, and among the issues.
+
+```go
+g := p.Tag("Tank_Level")
+if g != nil && g.State == project.StateGiven {
+	fmt.Println(g.Address, g.At.Area, g.At.Offset, g.Type.Name) // %MW10 M 10.0 Int
+}
+```
+
+`At` has the area (`I`, `Q`, `M`, `T`, `C`), the offset from its start or the number of the timer or counter, and `Peripheral` for an address with `:P`.
+
 ### Where a value lies
 
-Source files have no offsets. `Layout` computes them for a data block with standard access, and always says how the result is known:
+Neither format gives an offset that is used ([LIMITATIONS.md](LIMITATIONS.md#project-files)). `Layout` computes them for a data block with standard access, and always says how the result is known:
 
 | `Layout.State` | Means |
 |---|---|
-| `declared` | Names and types only. `Notes` has every reason: optimized access, access not stated, a type without a known size, a constant as a limit, a type that the CPU family lacks, more than 64 KiB |
+| `declared` | Names and types only. `Notes` has every reason: optimized access, access not stated, a type without a known size, a constant as a limit, a type that the CPU family lacks, know-how protection, more than 64 KiB |
 | `computed` | The offsets follow from the declaration by the rules that Siemens documents. Nothing has confirmed them |
 | `verified` | A manifest gives every offset that `Required` names, as TIA Portal shows them, and all are the computed ones |
 
@@ -1103,7 +1126,7 @@ for v := range l.Variables() {
 }
 ```
 
-A manifest is a file that a person writes. It says what the sources do not:
+A manifest is a file that a person writes. It says what the sources do not, and its block numbers have to be those of the sources that have them:
 
 ```json
 {
@@ -1117,7 +1140,7 @@ A manifest is a file that a person writes. It says what the sources do not:
 ```
 
 - `format`, `source` and `family` (`S7-300`, `S7-400`, `S7-1200`, `S7-1500`) are needed; in a block everything can be left out. Offsets count from the start of the block. A key that is not known, a key that is there twice, and a block or member that the project does not have are an `ErrManifest`.
-- **One difference refuses the block.** When an offset or the size in the manifest is not the computed one, `Layout` returns an `ErrConflict` with both numbers and no layout.
+- **One difference refuses the block.** When an offset or the size in the manifest is not the computed one, or a number is not that of the source, `Layout` returns an `ErrConflict` with both values and no layout.
 - **A block that does not state its access** (sources for an S7-300 or S7-400) gets a layout when the manifest names one of those families, or gives an offset: TIA Portal shows offsets for standard access only.
 - **`Digest`** stands for the mapping: name, number and size of the block, and name, type and offset of every value. Comments, start values and the state do not change it. It does not say what a controller runs.
 

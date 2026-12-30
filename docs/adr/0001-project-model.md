@@ -103,6 +103,10 @@ This evidence is in [testdata/project](../../testdata/project/README.md): all so
 - **Offsets say that the access is standard.** A source for an S7-300 or S7-400 does not state the access. An offset in the manifest does, because TIA Portal shows offsets for standard access only; so does the family.
 - **Hardware types have a size after all.** Siemens documents the base type of `HW_IO`, `OB_ANY`, `DB_ANY`, `CONN_R_ID` and their kind, and the measured sizes agree. `EVENT_ANY` rests on `AOM_IDENT`, which is not documented, and stays without a size, like the OPC UA types.
 - **No data block is `given`.** With all offsets given and the rules in agreement it is `verified`, and with a difference it is an error. The state is for tags.
+- **What Openness XML means where Siemens' pages are silent** was read from exports of ten public projects, V15 to V21 (member format v3 to v5; no real file of v2 was found). The `Path` of a `Subelement` has the indexes of all arrays on the way to the value, the outermost first: a member in `Array[1..10] of Struct` that is `Array[1..100] of Int` has the paths `1,1` to `10,100`. Members under `Sections` in a member of a user-defined type are there for the values that differ from the type; they do not have to be all of them, so they never define a type.
+- **Both formats against each other.** One public project has 118 types and 71 data blocks in both, all written by TIA Portal but not at the same time. 115 types and 61 blocks have the same members, types and start values in both readings. In the other 13 the project itself had changed, in the names of members or types, the access, or types that one side lacks. The files have no licence and are not kept.
+- **Offsets in real exports, again.** Four exports with `WithReadOnly` (V15 and V21) state 103 offsets of members. All are the computed ones in bits, with the timer `TON_TIME` taken as 16 bytes. None may be redistributed, all are of members that are not in a structure, and another project's test file for V14 SP1 has the numbers in bytes. So the reader keeps the number as an attribute and uses it for nothing (point 12).
+- **Constants of a tag table are put in** where an array limit or a string length names one. Real projects do that, and without the value the whole block has no layout.
 - **The canonical form has no line numbers.** With them, one line added at the top of a source would change everything below it. The model has them.
 
 ## Consequences
@@ -123,7 +127,7 @@ This evidence is in [testdata/project](../../testdata/project/README.md): all so
 
 1. **An Openness export with `WithReadOnly`** of a data block with standard access that has nested structures, arrays and a user-defined type, made by somebody who may give it away, with the version of TIA Portal. It would also answer whether the offset of a nested member counts from the block.
 2. A case with an array of several dimensions and rows of an odd number of single bytes.
-3. The sizes of the system types. Siemens documents none.
+3. The sizes of the system types. The page "System data types" has the length of 21 of them, 16 bytes for `IEC_TIMER`; the export of V21 that was read agrees for `TON_TIME`. A measured case that can be kept is missing.
 4. Whether "Generate source from blocks" writes anything that the generator of the ground truth does not, and the reverse. One real source file under MIT was found (`AIH.db` in pupenasan/PACFramework) and has the `STRUCT` form; more would show it. *Update, 2026-12-30: two more under MIT are in `testdata/project/exports`. They have what the generator does not write: attributes in the declaration of a member (`ExternalWritable`, `S7_SetPoint`), types in a `.db` file, and assignments to members of types that the file does not have.*
 5. Whether a paste from the editor of a data block into a spreadsheet has the offset column. Siemens documents the paste and not its columns.
 
@@ -152,9 +156,11 @@ Files that were read:
 | File | Licence | What |
 |---|---|---|
 | [gijzelaerr/s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth) at `faab0c3` | MIT | source files and offsets; they are in `testdata/project` |
-| [asier-vega-gutierrez/Smart_Factory](https://github.com/asier-vega-gutierrez/Smart_Factory), `src/ProgramBlocks/I_Q/DB_DI.xml`, `src/PLCTags/DI.xml` | Apache-2.0 | Openness XML of V18: a data block with standard access without offsets, a tag table |
-| [practicalseries/PS2001-pal-software](https://github.com/practicalseries/PS2001-pal-software), `CON100/PLC data types/` | MIT | Openness XML of V16: user-defined types |
+| [asier-vega-gutierrez/Smart_Factory](https://github.com/asier-vega-gutierrez/Smart_Factory), `src/ProgramBlocks/I_Q/DB_DI.xml`, `src/PLCTags/DI.xml` | Apache-2.0 | Openness XML of V18: data blocks with standard access without offsets, tag tables, types; 11 files are in `testdata/project` |
+| [practicalseries/PS2001-pal-software](https://github.com/practicalseries/PS2001-pal-software), `CON100/` | MIT | Openness XML of V16: user-defined types, a data block, a tag table; 5 files are in `testdata/project` |
 | [pupenasan/PACFramework](https://github.com/pupenasan/PACFramework), `platforms/tiaportal/example/AIH.db` | MIT | a source file of a data block |
-| factory-x/fx-example, `output/plc_TIA/LIC004_sp.xml`; ypf2001/DigitalTwin, `docs/tia_export_DB1.xml` | none | Openness XML of V15 and V21 with offsets. Read, not kept |
+| factory-x/fx-example, `output/plc_TIA/` (`FIC100_sp.xml`, `LIC001_sp.xml`, `LIC004_sp.xml`); ypf2001/DigitalTwin, `docs/tia_export_DB1.xml` | none | Openness XML of V15 and V21 with offsets. Read, not kept |
+| CJMORE66/Garett-GMT-OP010, 66flaR/HCA-Aetzanlage, DeLuAle/FRAMEWORK_PARSER, RemanufacturingLab-StudentTeams/FischerFactory, AlbertjanPieffers/Eklund_Engineering, BjAlvestad/vscode-simatic-scl | none | Openness XML of real projects, the first with source files of the same blocks. Read, not kept |
+| [heilingbrunner/vscode-tiaportal-language-support](https://github.com/heilingbrunner/vscode-tiaportal-language-support), `fixtures/tag-table.xml`; [asckye/automation-engineering-workbench](https://github.com/asckye/automation-engineering-workbench), `tests/` | MIT | Test files for Openness XML that those projects made. Read, not kept: they are not exports |
 
 Siemens' own Openness samples (siemens/tia-portal-openness-code-snippets) have a licence that allows their use only for software for Siemens products. They are not copied here.

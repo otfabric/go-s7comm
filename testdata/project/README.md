@@ -10,6 +10,8 @@ Files that [ADR 0001](../../docs/adr/0001-project-model.md) names as its evidenc
 | `exports/siemens-open-library-wincc-oa/` | [dmc-inc/siemens-open-library-wincc-oa](https://github.com/dmc-inc/siemens-open-library-wincc-oa), `samples/WaterTreatment/dplist/Open Lib DB Files/dbAirSystem.db` | commit `a45e78617cc644fea9957b4680c8f478a9af4bdc`, copied 2026-12-30 | MIT: [LICENSE](exports/siemens-open-library-wincc-oa/LICENSE) |
 | `exports/s7-knx/` | [A3KSA/s7-knx](https://github.com/A3KSA/s7-knx), `resources/KNX.db` | commit `a501f349b415da2eb93d7a8ba0c2cbcb4b008388`, copied 2026-12-30 | MIT: [LICENSE.txt](exports/s7-knx/LICENSE.txt) |
 | `exports/PACFramework/` | [pupenasan/PACFramework](https://github.com/pupenasan/PACFramework), `platforms/tiaportal/example/AIH.db` | commit `5ff28393539bfc1152248f696a8f7972aabacdaf`, copied 2026-12-30 | MIT: [LICENSE.txt](exports/PACFramework/LICENSE.txt) |
+| `exports/Smart_Factory/` | [asier-vega-gutierrez/Smart_Factory](https://github.com/asier-vega-gutierrez/Smart_Factory), `src/` | commit `a2fdad2cd4643facb8d175d04ff896fc42c29ad7`, copied 2026-12-30 | Apache-2.0: [LICENSE](exports/Smart_Factory/LICENSE) |
+| `exports/PS2001-pal-software/` | [practicalseries/PS2001-pal-software](https://github.com/practicalseries/PS2001-pal-software) by Michael Gledhill, `CON100/` | commit `e46b222ed9fb736456ccda40c4aa33af6c143b32`, copied 2026-12-30 | MIT: [LICENCE.md](exports/PS2001-pal-software/LICENCE.md) |
 
 ## Files
 
@@ -21,6 +23,8 @@ Files that [ADR 0001](../../docs/adr/0001-project-model.md) names as its evidenc
 | `exports/siemens-open-library-wincc-oa/dbAirSystem.db` | byte for byte | A block with optimized access and the two types that it uses, with attributes on their members |
 | `exports/s7-knx/KNX.db` | byte for byte | A block with arrays of types that the file does not have, and start values for their members |
 | `exports/PACFramework/AIH.db` | byte for byte | A block in the `STRUCT` form, with members of a type that the file does not have |
+| `exports/Smart_Factory/*.xml` | byte for byte; `PLCTags/DI.xml` is `tags_DI.xml` here, and so on | Openness XML of TIA Portal V18: three tag tables, three user-defined types, four data blocks with standard access, and an instance data block, which the reader leaves out |
+| `exports/PS2001-pal-software/*.xml` | byte for byte | Openness XML of TIA Portal V16: a tag table of markers, three user-defined types, one with values for the members of a type in it, and a data block with optimized access |
 
 The files keep their line ends (`.gitattributes`). `shasum -a 256 -c SHA256SUMS` in this directory checks them.
 

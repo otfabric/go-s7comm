@@ -12,7 +12,7 @@ import (
 
 // Canonical returns the project as JSON for comparing: the same sources give the
 // same bytes, in whatever order they were read. Keys are sorted, and so are
-// sources, types and blocks by name; members and start values keep the order of
+// sources, types, blocks and tables by name; members and start values keep the order of
 // the source. Lines are left out, so that a line added at the top of a source is no
 // change of everything below it.
 //
@@ -21,11 +21,12 @@ import (
 func (p *Project) Canonical() ([]byte, error) {
 	c := Project{
 		Sources: slices.Clone(p.Sources), Types: slices.Clone(p.Types),
-		Blocks: slices.Clone(p.Blocks), Issues: slices.Clone(p.Issues),
+		Blocks: slices.Clone(p.Blocks), Tables: slices.Clone(p.Tables), Issues: slices.Clone(p.Issues),
 	}
 	slices.SortFunc(c.Sources, func(a, b Source) int { return strings.Compare(a.Name, b.Name) })
 	slices.SortFunc(c.Types, func(a, b UserType) int { return strings.Compare(fold(a.Name), fold(b.Name)) })
 	slices.SortFunc(c.Blocks, func(a, b DataBlock) int { return strings.Compare(fold(a.Name), fold(b.Name)) })
+	slices.SortFunc(c.Tables, func(a, b TagTable) int { return strings.Compare(fold(a.Name), fold(b.Name)) })
 	slices.SortFunc(c.Issues, func(a, b Issue) int {
 		return cmp.Or(strings.Compare(a.In, b.In), strings.Compare(a.Member, b.Member), cmp.Compare(a.Reason, b.Reason), strings.Compare(a.Text, b.Text))
 	})

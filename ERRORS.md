@@ -218,9 +218,9 @@ The older `Decode` functions return no error ([API.md](API.md#value-encodersdeco
 
 | Sentinel | Meaning |
 |---|---|
-| `project.ErrSyntax` | The text is not what TIA Portal writes, is not UTF-8, or has a type that contains itself |
+| `project.ErrSyntax` | The text is not what TIA Portal writes, is not UTF-8, or has a type that contains itself; an XML file has a version of the member format that is not known, a document type, or a member that shares the place of another one |
 | `project.ErrLimit` | A source is larger than the package takes ([SECURITY.md](SECURITY.md#project-files)) |
-| `project.ErrConflict` | Two sources have one name, or define one block or type differently; or a manifest gives an offset or a size that is not the computed one |
+| `project.ErrConflict` | Two sources have one name, or define one block, type, tag table, tag or constant differently; or a manifest gives an offset or a size that is not the computed one, or another block number than the source |
 | `project.ErrManifest` | A manifest is not well formed, or names a block or member that the project does not have |
 
 What is well formed and not understood is no error. It is in `Project.Issues`, and what keeps a block from having offsets is in `Layout.Notes`.
