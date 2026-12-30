@@ -96,6 +96,26 @@ func connectErr(port int, opts ...client.Option) error {
 	return c.Connect(context.Background())
 }
 
+// dialFreed connects once a connection that has ended gives its place back. The
+// fact of its end is reported before that: its goroutine holds the place, and its
+// source's share, until it returns.
+func dialFreed(t *testing.T, port int) *client.Client {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c := client.New("127.0.0.1", client.WithPort(port), client.WithRackSlot(0, 2), client.WithTimeout(2*time.Second))
+		t.Cleanup(func() { _ = c.Close() })
+		err := c.Connect(context.Background())
+		if err == nil {
+			return c
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the place is not given back: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestAdmitSeesThePeerAndRefusesWithADisconnect(t *testing.T) {
 	f := newFacts()
 	var mu sync.Mutex
@@ -177,8 +197,8 @@ func TestAdmitThatFailsRefuses(t *testing.T) {
 			if !errors.Is(ev.Err, want) {
 				t.Errorf("refused fact err = %v, want %v", ev.Err, want)
 			}
-			// The connection's place is free again: the next client is served.
-			c := dial(t, port)
+			// The connection's place becomes free: the next client is served.
+			c := dialFreed(t, port)
 			readDB(t, c, 1, 0, 1)
 		})
 	}
@@ -301,7 +321,7 @@ func TestHooksThatEndTheirGoroutineReleaseTheConnection(t *testing.T) {
 				t.Errorf("closed fact err = %v", ev.Err)
 			}
 			_ = c.Close()
-			c2 := dial(t, port)
+			c2 := dialFreed(t, port)
 			readDB(t, c2, 1, 0, 1)
 		})
 	}

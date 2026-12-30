@@ -108,7 +108,7 @@ Each gap has the milestone that closes it and where its result will be verified.
 | C5 (closed by pull request 1.2) | A batch of typed items planned over PDUs, with an outcome for each item and none repeated | `ReadMulti` stops at 20 items; no planner | peers; the split read is also independent then. How many items a CPU takes is not known: no recording shows it |
 | C6 (closed by pull request 1.5) | A session that reconnects, and says what is known about the operation that was in flight | repeated `Connect` by hand | own tests; twin faults (M3) |
 | C7 (closed by pull request 1.5) | Polling of chosen variables with change detection, in the application layer, named polling | `s7commctl record` writes periodic reads to a file | own tests; twin |
-| C8 (library: closed by pull request 1.5; `s7commctl profile` moves to it with the release) | One read-only profile of a controller: identity, state, protection, blocks, diagnostics, in one call and one document | `s7commctl profile`, `fingerprint`, `identify` each give a part | captures; peer for the parts that peers serve |
+| C8 (library: closed by pull request 1.5; `s7commctl profile` uses it on `main`) | One read-only profile of a controller: identity, state, protection, blocks, diagnostics, in one call and one document | `s7commctl profile`, `fingerprint`, `identify` each give a part | captures; peer for the parts that peers serve |
 
 ### Server (M1, M3)
 
@@ -137,11 +137,11 @@ See [section 5](#5-s7commplus) and [ADR 0002](adr/0002-s7commplus-profile.md).
 
 | ID | Gap | Today |
 |---|---|---|
-| L1 | `project inspect`, `validate`, `diff`; `generate go` | none |
+| L1 (`project` closed on `main` of s7commctl, not in a release yet) | `project inspect`, `validate`, `diff`; `generate go` | no `generate go` |
 | L2 | A server from a project and a scenario, with a readiness check | `replay`, raw frames |
 | L3 | A public image `ghcr.io/otfabric/s7commctl` | none: the release has archives only |
 | L4 | Snapshots: capture, compare, validate | `record`, `compare read` |
-| L5 | The typed values of C1 | five types |
+| L5 (closed on `main` of s7commctl, not in a release yet) | The typed values of C1 | five types |
 
 ### Harness (M0, M1, M2+)
 
