@@ -80,6 +80,8 @@ An application that must keep a durable record before a client's write changes m
 
 ### Project files
 
+Package `gen` puts names of a project into Go code: into strings and tags with quotation, and into comments with everything that could end a line escaped. A name cannot add code. Its output has a limit too (`gen.Options.Size`, 8 MiB); more is a `gen.ErrLimit`. Look at generated code like at other code before it is used.
+
 Package `project` parses text that may come from anybody. It opens no file, connects to nothing and runs nothing of the program; it does not read `.ap*` projects or protected blocks. A source over a limit is refused with `project.ErrLimit`:
 
 | Limit | Value |

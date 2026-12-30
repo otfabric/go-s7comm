@@ -34,6 +34,7 @@ The library provides:
 - [Rack/Slot Probe](#rackslot-probe)
 - [Readable range scan](#readable-range-scan)
 - [Compare read](#compare-read)
+- [Go code from a project](#go-code-from-a-project)
 - [Test server](#test-server)
 - [Development](#development)
 - [Interop tests](#interop-tests)
@@ -92,9 +93,13 @@ go-s7comm/
 ├── wire/              S7 PDU encode/decode and TSAP helpers (no TPKT/COTP)
 ├── server/            In-memory S7 server for tests (setup, Read Var, Write Var)
 ├── project/           Offline reader for TIA Portal exports (data blocks, types, tags)
+├── gen/               Offline generator: Go types and typed names from a project
+├── typed/             What generated code reads values with
 ├── plus/              Module of its own, experimental: S7commPlus sessions over TLS (no reads yet)
 ├── interop/           Build-tagged (`-tags=interop`) Snap7 black-box tests
 ├── internal/capture/  Reader for the recorded captures (tests only)
+├── internal/gentest/  Kept generated code and its comparison with s7-ground-truth (tests only)
+├── internal/plctype/  The Go type for each Siemens type
 ├── testdata/          Frame fixtures; captures/ recorded traffic of real CPUs; project/ engineering sources
 ├── API.md             Public API reference
 ├── ERRORS.md          Error / ReadResult semantics
@@ -273,6 +278,23 @@ s7commctl probe rackslot --ip 192.168.0.10 --strict
 s7commctl probe rackslot --ip 192.168.0.10 --confirm szl
 s7commctl probe rackslot --ip 192.168.0.10 --strict --first-confirmed
 ```
+
+## Go code from a project
+
+`gen` writes a Go file from an export of the engineering project: a structure for each data block and type, and a name for each value that has a known place. It needs no controller and no Siemens software.
+
+```go
+p, err := project.Read(project.Input{Name: "motor.db", Data: source}) // exports of TIA Portal
+code, err := gen.Generate(p, manifest, gen.Options{Package: "plc"})   // the manifest gives the block numbers
+err = os.WriteFile("plc/plc.go", code.Source, 0o644)
+```
+
+```go
+speed, err := plc.MotorSpeed.Read(ctx, c) // float32
+motor, err := plc.Motor.Read(ctx, c)      // plc.MotorDB, the whole data block
+```
+
+Generated code reads and does not write. A data block with optimized access has no offsets, so it gets a type and no name to read it with; the file lists what was left out and why. The code says what the project declares, and cannot say what the controller runs. See [API.md](API.md#gen-and-typed).
 
 ## Test server
 

@@ -1,0 +1,64 @@
+DATA_BLOCK "Motor"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      Speed : Real;
+      Running : Bool;
+      "Speed, set" : Real := 25.5;
+      Axis : Array[1..2] of "UT_Axis";
+      Limits : Struct
+         Low : Int := -10;
+         High : Int := 10;
+      END_STRUCT;
+      Started : Date_And_Time;
+      Name : String[10] := 'M1';
+      Drive : HW_IO := 260;
+      Open : Bool;
+      Closed : Bool;
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "Curve"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+Array[0..3] of Real
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "Spare"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      Hours : DInt;
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "Recipe"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      Steps : Array[1..3] of Struct
+         Amount : LReal;
+         Axis : "UT_Axis";
+      END_STRUCT;
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "Legacy"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      Count : Int;
+      Valve : "UT_Valve";
+      After : Int;
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK

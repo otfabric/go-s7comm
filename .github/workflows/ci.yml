@@ -39,6 +39,17 @@ jobs:
       go-versions: '["1.26", "1.27"]'
     secrets: inherit
 
+  # TEST-011: the kept generated code is what package gen writes.
+  generate-check:
+    name: Generated code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - run: make generate-check
+
   # go-ci gates the total; this gates each package (COVER_PKG_MIN).
   coverage-floor:
     name: Per-package coverage

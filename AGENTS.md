@@ -2,7 +2,7 @@
 
 ## What this is
 
-Pure Go client for the classic Siemens S7 communication protocol on [go-cotp](https://github.com/otfabric/go-cotp): read/write, discovery, rack/slot probing, SZL diagnostics and block upload. Package `server` is an in-memory S7 server for tests (setup, Read Var, Write Var, with the Siemens item and error codes). Package `project` reads data blocks, types and tags from TIA Portal exports, offline. Module `plus/` (own `go.mod` and version) opens S7commPlus sessions over TLS; the classic packages and it do not import each other. Consumed by [s7commctl](https://github.com/otfabric/s7commctl). Profile: **protocol-library**. Nothing is certified; see LIMITATIONS.md.
+Pure Go client for the classic Siemens S7 communication protocol on [go-cotp](https://github.com/otfabric/go-cotp): read/write, discovery, rack/slot probing, SZL diagnostics and block upload. Package `server` is an in-memory S7 server for tests (setup, Read Var, Write Var, with the Siemens item and error codes). Package `project` reads data blocks, types and tags from TIA Portal exports, offline; package `gen` writes Go code from that, and generated code reads with package `typed`. Module `plus/` (own `go.mod` and version) opens S7commPlus sessions over TLS; the classic packages and it do not import each other. Consumed by [s7commctl](https://github.com/otfabric/s7commctl). Profile: **protocol-library**. Nothing is certified; see LIMITATIONS.md.
 
 ## Organisation standards
 
@@ -41,6 +41,7 @@ This repository follows **otfabric/engineering policy 1.12**, profile **protocol
 |---|---|
 | anything | `make check` |
 | interop-relevant behaviour | `make interop` (Docker; images pinned in the Makefile) |
+| `gen/` or its samples | `make generate generate-check` |
 | `plus/` | `make plus`, `make plus-interop` (Docker) |
 
 ## Definition of Done

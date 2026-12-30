@@ -41,6 +41,19 @@ Package `project` reads files and knows nothing else:
 - **A project is not a proof.** Nothing says that a controller runs what the files declare.
 - **Evidence.** The names, types and start values of 50 data blocks, and the 624 offsets of 29 of them with standard access, agree with [s7-ground-truth](testdata/project/README.md), whose sources its generator wrote. Three source files and 16 XML files of real projects, the latter of TIA Portal V16 and V18, are in the tests. The files of eight more public projects were read once and are not kept ([ADR 0001](docs/adr/0001-project-model.md)). They are of TIA Portal V15 to V21; the member format v2 of V14 SP1 is read by its description only. No export was made for this project.
 
+## Generated code
+
+Packages `gen` and `typed`:
+
+- **Read only.** No generated name has a write.
+- **It cannot know the controller.** Classic S7comm has no names and no types. A controller with another project answers with other bytes, and they decode to wrong values without an error. `typed.Block.Check` finds another length of the data block, where the CPU tells it. Its answer is known from S7-300 CPUs only; an odd length and one of 65,536 bytes may stay unverified ([API.md](API.md#gen-and-typed)).
+- **Data blocks with optimized access cannot be read**: classic S7comm does not address them.
+- **A `computed` offset is a claim of the rules** in package `project`; its limits are under [Project files](#project-files).
+- **Whole data blocks and their members have names, single elements and members of structures have none.** An array or a structure is read as a whole.
+- **PLC tags of a structure**, and addresses past the process image (`:P`), get no name.
+- **No batch.** Each `Read` is a call of its own; `Client.ReadItems` puts several places into one request.
+- **Evidence.** The 511 values of the 24 data blocks with a layout that the kept code has are read from Snap7's server, from python-snap7's and from our own. The servers hold bytes and know no types, so this shows places and decoding, and not what a CPU does. No controller took part.
+
 ## Decision points: what has none
 
 The decision points are in [SECURITY.md](SECURITY.md#decision-points-and-facts). These classes of operation have none, and why:

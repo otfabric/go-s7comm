@@ -3,7 +3,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet clean test-interop interop plus plus-coverage plus-interop docs-check
+.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet clean test-interop interop plus plus-coverage plus-interop docs-check generate generate-check
 
 # Parent otfabric/go.work may pin older modules; isolate toolchain commands.
 export GOWORK := off
@@ -132,6 +132,15 @@ vet: ## Run go vet (includes -tags=interop compile of ./interop)
 # The documents against the code (DOC-008): docsync, as docs-check.yml runs it.
 docs-check: ## Check that the documents agree with the code (docsync)
 	@go run github.com/otfabric/docsync@$(DOCSYNC_VERSION) check .
+
+# The generated code that is kept to be compiled and tested (TEST-011).
+GENERATED := internal/gentest/plant internal/gentest/truth internal/gentest/truth300
+
+generate: ## Write the kept generated code again with package gen
+	@go test -count=1 -run '^TestKept$$' ./gen -update
+
+generate-check: generate ## Fail when the kept generated code is not what package gen writes
+	@git diff --exit-code --stat -- $(GENERATED) || { echo "The kept code is out of date: run make generate and commit the result."; exit 1; }
 
 clean: ## Remove generated coverage artifacts
 	@rm -f coverage.out coverage.html

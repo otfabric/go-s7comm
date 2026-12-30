@@ -27,7 +27,10 @@ The arrows follow the import graph (`go list -f '{{.Imports}}' ./...`).
 - **`wire`** encodes and parses S7 PDUs and TSAPs. It performs no I/O. It is strict on framing and declared lengths and leaves semantic interpretation to `client` and `model` ([wire/doc.go](wire/doc.go)).
 - **`model`** holds transport-agnostic value types. `model/codec` is its only module dependency.
 - **`server`** accepts COTP connections through go-cotp and answers jobs with the `wire` server codec from memory it holds. It does not import `client`.
-- **`project`** reads the source files and Openness XML of an engineering project. It imports the standard library only, no network code and no other package of this module, and no other package imports it.
+- **`project`** reads the source files and Openness XML of an engineering project. It imports the standard library only, no network code and no other package of this module.
+- **`gen`** writes Go code from a `project.Project`. It imports `project`, `internal/plctype` and `model/codec`, and no network code.
+- **`typed`** is imported by generated code. It reads through `client` and decodes with the offsets in the tags of the generated types. It has no function that writes.
+- **`internal/plctype`** has the Go type and the decoder for each Siemens type, so that `gen` and `typed` cannot differ.
 - **`internal/capture`** reads the recorded captures in `testdata/captures` for the tests of `wire`, `client` and `server`; no library package imports it.
 - **`interop`** carries the build tag `interop` and is excluded from normal builds. It uses `client`, `model` and `wire` through their public API.
 
