@@ -59,9 +59,9 @@ State of 2026-12-30. M1 is closed with v0.28.0, which also has M2.1 to M2.3.
 
 | Milestone | Merged | Open |
 |---|---|---|
-| M0 | Baseline, references, ADRs 0001 to 0003 | The repository of the harness is renamed to s7comm-interop, and the change is merged there. Its release v0.10.0 has the images under the new names, and this repository pins them. Open: the pins in go-otfp, the image of our own server under the new name, and the engineering inventory |
+| M0 | Baseline, references, ADRs 0001 to 0003 | The repository of the harness is renamed to s7comm-interop, and the change is merged there. Its release v0.10.0 has the images under the new names, and this repository pins them. The image of our own server is published under the new name since v0.28.0, and go-otfp uses the new name ([go-otfp PR 59](https://github.com/otfabric/go-otfp/pull/59)). Open: the engineering inventory |
 | M1 | 1.1 to 1.5. The clients of Snap7 and python-snap7 pass against our server with the published images of harness v0.10.0, on amd64 and arm64 | Closed. A client of a third lineage (the last part of 1.4) follows by itself |
-| M2 | 2.1, 2.2, 2.3 | 2.4, 2.5, and start values as bytes, which M3 needs |
+| M2 | 2.1, 2.2, 2.3; 2.4 in s7commctl ([PR 48](https://github.com/otfabric/s7commctl/pull/48)), not in a release yet | 2.5, and start values as bytes, which M3 needs |
 | M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture | Slice 1. It runs beside the classic work and waits for none of it |
 | M3 to M6 | | not started |
 
