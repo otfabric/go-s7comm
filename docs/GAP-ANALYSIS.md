@@ -186,6 +186,8 @@ Checked on 2026-12-30 at each project's repository or registry. An engine counts
 | conpot | GPL-2.0 | v1.0.0 | no | honeypot | Not a reference: it imitates, on purpose |
 | node-snap7, rust-snap7, OpenPLC's S7 server | | | | | Wrappers of Snap7 |
 
+**A newer Snap7 for the `native` server.** The harness pins a fork whose last commit is of April 2017. On 2026-12-30 the adapter was built, unchanged, with the official repository at `30f37da3114024a71ba93f7fd855c680b97a406f` (version 1.4.3, 2025-07-14) and ran this module's whole suite on linux/arm64: every fixture passes, `multi-item-read-only` too, which ends the pinned server with SIGSEGV when it is read a second time. So the exception for that fixture can go when the pin moves. The one for items after REAL and CHAR data stays until Snap7 is corrected ([davenardella/snap7#4](https://github.com/davenardella/snap7/issues/4)). The pin moves with a harness release of its own after the rename, with a build for amd64 as well, and the results of the old pin stay in the baseline above. The official repository has open reports of memory errors with malformed requests, so the image stays what it is now: a peer for tests, on loopback.
+
 So there are two server engines that can be used as references today, and they are in the harness. On the client side there are at least four lineages (Snap7, python-snap7, PLC4X, and the C# and Go clients), and none is in it: gap I1.
 
 None of the candidates was built for linux/arm64 for this analysis.

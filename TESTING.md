@@ -123,11 +123,21 @@ Each limit of [SECURITY.md](SECURITY.md#limits-on-what-a-peer-can-send) has a te
 
 Regression procedure: when a fuzz run fails, Go writes the input to `testdata/fuzz/<FuzzName>/` in the package. Commit that file with the fix, so `go test` replays it as a seed from then on.
 
+## Running a suite many times
+
+The end-to-end and interoperability suites open real connections on loopback. A closed connection holds its port for a while, 30 seconds on macOS, and macOS has 16,384 ports for clients. Many repetitions at once used all of them on 2026-12-30: a test failed with a connection error, and so did other programs on the machine. So:
+
+- Repeat with `-count`, in one process at a time, and not `make check`, `e2e` and `make interop` beside each other. `netstat -an | grep -c TIME_WAIT` shows how many ports wait.
+- The interoperability suite uses the fixed ports 1102, 2102 and 3102, so only one run at a time can work on a machine.
+- A test that repeats an operation many times, for load or for a long time, uses an in-memory pipe and virtual time (`testing/synctest`), as the tests of `client.Session` do, and opens no socket for it.
+
 ## Not tested here
 
 - No test against a live PLC: the captures are recorded traffic, and only the requests in them are covered ([LIMITATIONS.md](LIMITATIONS.md#verification)).
 
 ## When CI runs
+
+The check `ci / ci / Policy` is always skipped. The shared CI workflow offers it, and `ci.yml` switches it off (`run-policy: false`) because `docs.yml` runs the same policy check as `docs / docs / Policy`, also for pull requests that change documents only and on every push to `main`. `OT Fabric Required Checks` fails when that one fails.
 
 | Event | Workflow | What runs |
 |---|---|---|

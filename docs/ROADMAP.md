@@ -1,6 +1,6 @@
 # Roadmap
 
-**Status: accepted by the maintainer, 2026-12-30.** This is a plan. Nothing in it is built yet, and no feature below is a promise of a release. What the three repositories have today is in [GAP-ANALYSIS.md](GAP-ANALYSIS.md), and what is verified in [FEATURE-STATUS.md](FEATURE-STATUS.md).
+**Status: accepted by the maintainer, 2026-12-30.** This is a plan, and no feature below is a promise of a release. How far it is, is in [Progress](#progress). What the three repositories have today is in [GAP-ANALYSIS.md](GAP-ANALYSIS.md), and what is verified in [FEATURE-STATUS.md](FEATURE-STATUS.md).
 
 ## Goal
 
@@ -52,6 +52,29 @@ M0 ──► M1 ──────────┐
 ```
 
 Classic releases do not wait for S7commPlus.
+
+## Progress
+
+State of 2026-12-30, after the maintainer's evaluation of that day. Nothing of it is released: `v0.28.0` is a draft.
+
+| Milestone | Merged | Open |
+|---|---|---|
+| M0 | Baseline, references, ADRs 0001 to 0003 | The rename of the harness: its pull request is ready and waits for the repository to be renamed in GitHub's settings. After it: images under the new names, the pins here and in go-otfp, the engineering inventory |
+| M1 | 1.1, 1.2, 1.3, 1.5 | **1.4, clients that were not written here against our server. It comes first of all classic work.** Until then the engineering services of 1.3 have recorded traffic as evidence and no independent client |
+| M2 | 2.1, 2.2, 2.3 | 2.4, 2.5, and start values as bytes, which M3 needs |
+| M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture | Slice 1. It runs beside the classic work and waits for none of it |
+| M3 to M6 | | not started |
+
+After 1.4, one project goes the whole way to generated Go (2.4 and 2.5) before the readers learn another construct of Siemens' exports.
+
+### The release v0.28.0
+
+It was planned for M1 alone. M2.1 to M2.3 are on `main` since, so it has them too:
+
+1. **The commit** is the one that merges 1.4, or the first after it on which every check and the interoperability suite pass. The release candidate names it.
+2. **Package `project` is experimental in it.** The generator (2.5) is its first user inside this project and may show that names or types have to change. Its documents say so. The other packages keep to the rules for compatibility as before.
+3. **Results that it needs:** third-party clients against our server for setup, Read Var, Write Var, SZL and block information, on amd64 and arm64.
+4. **Then s7commctl**, which builds on released versions only: `profile` on `ReadProfile`, the value types of gap L5, and `project inspect`, `validate` and `diff` (2.4) in its next minor release. `generate go` follows with package `gen` in the release after it.
 
 ## M0: baseline and rename
 
