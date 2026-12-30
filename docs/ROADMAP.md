@@ -1,6 +1,6 @@
 # Roadmap
 
-**Status: proposed, 2026-12-30.** This is a plan that waits for the maintainer. Nothing in it is built yet, and no feature below is a promise of a release. What the three repositories have today is in [GAP-ANALYSIS.md](GAP-ANALYSIS.md), and what is verified in [FEATURE-STATUS.md](FEATURE-STATUS.md).
+**Status: accepted by the maintainer, 2026-12-30.** This is a plan. Nothing in it is built yet, and no feature below is a promise of a release. What the three repositories have today is in [GAP-ANALYSIS.md](GAP-ANALYSIS.md), and what is verified in [FEATURE-STATUS.md](FEATURE-STATUS.md).
 
 ## Goal
 
@@ -136,7 +136,9 @@ Download of blocks, forcing, start and stop of a CPU, changes of protection, too
 4. [FEATURE-STATUS.md](FEATURE-STATUS.md) names the class of evidence for each feature and each side.
 5. No refusal turned into a guess, and no repetition that the caller did not ask for.
 
-## What the maintainer decides now
+## What the maintainer decided
+
+All of it was accepted as proposed on 2026-12-30. Two rows had no proposal and stay open: the AGPL-3.0 server (5), which is not used until it is decided, and the export with offsets (3a), which only the reader for offsets in milestone 2.3 waits for.
 
 | # | Question | Proposed | Where |
 |---|---|---|---|

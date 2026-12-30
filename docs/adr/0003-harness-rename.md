@@ -1,6 +1,6 @@
 # ADR 0003: snap7-interop becomes s7comm-interop
 
-- Status: Proposed (waits for the maintainer)
+- Status: Accepted (maintainer, 2026-12-30)
 - Date: 2026-12-30
 
 ## Context

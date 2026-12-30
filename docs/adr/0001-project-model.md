@@ -1,6 +1,6 @@
 # ADR 0001: A project model that says how it knows where a value lies
 
-- Status: Proposed (waits for the maintainer)
+- Status: Accepted (maintainer, 2026-12-30)
 - Date: 2026-12-30
 
 ## Context

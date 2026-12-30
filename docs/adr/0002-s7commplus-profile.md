@@ -1,6 +1,6 @@
 # ADR 0002: S7commPlus, a first profile over TLS, in a module of its own
 
-- Status: Proposed (waits for the maintainer)
+- Status: Accepted (maintainer, 2026-12-30), as proposed. Question 5, a server under AGPL-3.0 in the harness, had no proposal and stays open: until it is answered none is used
 - Date: 2026-12-30
 
 ## Context

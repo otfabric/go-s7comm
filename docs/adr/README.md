@@ -4,6 +4,6 @@ One file per decision that is hard to reverse, numbered in order. The maintainer
 
 | ADR | Decision | Status |
 |---|---|---|
-| [0001](0001-project-model.md) | A project model that is read offline from engineering sources, says for each value how its place is known, and gives no place to a data block with optimized access | Proposed |
-| [0002](0002-s7commplus-profile.md) | S7commPlus: a first profile over TLS only, own code in a module of its own, and no session-key support | Proposed |
-| [0003](0003-harness-rename.md) | snap7-interop becomes s7comm-interop: a rename with a release of its own, new image names, and every old image left where it is | Proposed |
+| [0001](0001-project-model.md) | A project model that is read offline from engineering sources, says for each value how its place is known, and gives no place to a data block with optimized access | Accepted |
+| [0002](0002-s7commplus-profile.md) | S7commPlus: a first profile over TLS only, own code in a module of its own, and no session-key support | Accepted. Question 5 (AGPL-3.0 server in the harness) is open |
+| [0003](0003-harness-rename.md) | snap7-interop becomes s7comm-interop: a rename with a release of its own, new image names, and every old image left where it is | Accepted |
