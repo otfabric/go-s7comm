@@ -59,7 +59,7 @@ State of 2026-12-30, after the maintainer's evaluation of that day. Nothing of i
 
 | Milestone | Merged | Open |
 |---|---|---|
-| M0 | Baseline, references, ADRs 0001 to 0003 | The rename of the harness: its pull request is ready and waits for the repository to be renamed in GitHub's settings. After it: images under the new names, the pins here and in go-otfp, the engineering inventory |
+| M0 | Baseline, references, ADRs 0001 to 0003 | The repository of the harness is renamed to s7comm-interop, and the change is merged there. Open: its release v0.10.0 with the images under the new names, then the pins here and in go-otfp and the engineering inventory |
 | M1 | 1.1, 1.2, 1.3, 1.5 | **1.4, clients that were not written here against our server. It comes first of all classic work.** Until then the engineering services of 1.3 have recorded traffic as evidence and no independent client |
 | M2 | 2.1, 2.2, 2.3 | 2.4, 2.5, and start values as bytes, which M3 needs |
 | M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture | Slice 1. It runs beside the classic work and waits for none of it |
