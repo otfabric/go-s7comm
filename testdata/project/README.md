@@ -1,24 +1,29 @@
 # Engineering sources for the project model
 
-Files that [ADR 0001](../../docs/adr/0001-project-model.md) names as its evidence, and measured values. `values.tsv` is read by the tests of `model/codec`. No code reads the others yet: the reader comes with milestone M2 of the [roadmap](../../docs/ROADMAP.md).
+Files that [ADR 0001](../../docs/adr/0001-project-model.md) names as its evidence, exports of real projects, and measured values. The tests of `project` read all of them but `values.tsv`, which the tests of `model/codec` read.
 
 ## Source and terms
 
 | Directory | Source | Revision | Terms |
 |---|---|---|---|
 | `s7-ground-truth/` | [gijzelaerr/s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth) by Gijs Molenaar | commit `faab0c3919df4ec4e2a8803b3adb759e1661d604`, copied 2026-12-30 | MIT: [LICENSE](s7-ground-truth/LICENSE), copied with the files |
+| `exports/siemens-open-library-wincc-oa/` | [dmc-inc/siemens-open-library-wincc-oa](https://github.com/dmc-inc/siemens-open-library-wincc-oa), `samples/WaterTreatment/dplist/Open Lib DB Files/dbAirSystem.db` | commit `a45e78617cc644fea9957b4680c8f478a9af4bdc`, copied 2026-12-30 | MIT: [LICENSE](exports/siemens-open-library-wincc-oa/LICENSE) |
+| `exports/s7-knx/` | [A3KSA/s7-knx](https://github.com/A3KSA/s7-knx), `resources/KNX.db` | commit `a501f349b415da2eb93d7a8ba0c2cbcb4b008388`, copied 2026-12-30 | MIT: [LICENSE.txt](exports/s7-knx/LICENSE.txt) |
+| `exports/PACFramework/` | [pupenasan/PACFramework](https://github.com/pupenasan/PACFramework), `platforms/tiaportal/example/AIH.db` | commit `5ff28393539bfc1152248f696a8f7972aabacdaf`, copied 2026-12-30 | MIT: [LICENSE.txt](exports/PACFramework/LICENSE.txt) |
 
 ## Files
 
 | File | From | What it holds |
 |---|---|---|
-| `00_udts.udt` | `sources/00_udts.udt`, byte for byte | Two user-defined types as TIA Portal external source: `GT_UDT_Point`, `GT_UDT_Sample` |
-| `50_structs.db` | `sources/50_structs.db`, byte for byte | Two data blocks with the same members: `GT_Struct_Opt` with optimized access and `GT_Struct_Std` with standard access. Nested structures, both types above, an array, a string, a DTL, ten bits |
-| `expected_values.subset.json` | `expected_values.json`, **cut down**: its `format_version`, `generated_by` and `udts`, and of its 53 blocks the two of `50_structs.db`, unchanged | For each value of both blocks: path, type, start value and its bytes. For the block with standard access also the byte offset, the bit and the size, and the size of the block (102). The block with optimized access has no offsets, because it has none |
-| `values.tsv` | `expected_values.json`, **derived**: of each value in its 53 blocks the type, the start value and the bytes, each combination once, 186 in all | Left out: the types that a program cannot declare freely (hardware identifiers, OPC UA types and the like), and `StrEscapes`, the string on which the PLCs and the project's file disagree |
+| `s7-ground-truth/sources/` | `sources/`, all files byte for byte | TIA Portal external sources: two user-defined types, data blocks of each kind of value with standard and with optimized access, a function block, an alarm block. `s7-300/`, `s7-1200-v4.0/` and `s7-1500-v1.8/` have the variants for those controllers |
+| `s7-ground-truth/expected_values.json` | the file of that name, byte for byte | For each value of 53 blocks: path, type, start value, where that comes from, and its bytes. For a block with standard access also the byte offset, the bit and the size, and the size of the block |
+| `s7-ground-truth/values.tsv` | `expected_values.json`, **derived**: of each value in its 53 blocks the type, the start value and the bytes, each combination once, 186 in all | Left out: the types that a program cannot declare freely (hardware identifiers, OPC UA types and the like), and `StrEscapes`, the string on which the PLCs and the project's file disagree |
+| `exports/siemens-open-library-wincc-oa/dbAirSystem.db` | byte for byte | A block with optimized access and the two types that it uses, with attributes on their members |
+| `exports/s7-knx/KNX.db` | byte for byte | A block with arrays of types that the file does not have, and start values for their members |
+| `exports/PACFramework/AIH.db` | byte for byte | A block in the `STRUCT` form, with members of a type that the file does not have |
 
-The two source files keep their CRLF line ends (`.gitattributes`). `shasum -a 256 -c SHA256SUMS` in this directory checks all five.
+The files keep their line ends (`.gitattributes`). `shasum -a 256 -c SHA256SUMS` in this directory checks them.
 
 ## What the offsets are worth
 
-The sources were written by that project's generator, and not exported from TIA Portal. Its README says that they were imported into TIA Portal V21 and read from an S7-1500 on 2026-12-03, and from S7-1200, S7-1500 V1.8 and S7-300 controllers on 2026-12-05, and that every value and offset matched but one string value that is not in these two blocks. That is a report of another project about its own measurement. This project has not repeated it and has no controller.
+The sources were written by that project's generator, and not exported from TIA Portal. Its README says that they were imported into TIA Portal V21 and read from an S7-1500 on 2026-12-03, and from S7-1200, S7-1500 V1.8 and S7-300 controllers on 2026-12-05, and that every value and offset matched but one string value (`StrEscapes`). That is a report of another project about its own measurement. This project has not repeated it and has no controller.

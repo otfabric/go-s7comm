@@ -5,7 +5,7 @@
 **Status:** draft
 **Previous release:** v0.27.0
 
-Minor release: values of 28 S7 data types, with errors, typed items in batches, a session that reconnects, polling, a controller profile, and engineering services in the test server (milestones M1.1 to M1.3 and M1.5 of [docs/ROADMAP.md](docs/ROADMAP.md)). Every function of v0.27.0 behaves as before and sends what it sent.
+Minor release: values of 28 S7 data types, with errors, typed items in batches, a session that reconnects, polling, a controller profile, engineering services in the test server, and a reader for TIA Portal source files (milestones M1.1 to M1.3, M1.5 and M2.1 of [docs/ROADMAP.md](docs/ROADMAP.md)). Every function of v0.27.0 behaves as before and sends what it sent.
 
 ### Added
 
@@ -14,6 +14,7 @@ Minor release: values of 28 S7 data types, with errors, typed items in batches, 
 - **`Session`** connects a client again when there is something to do, with waits that grow. `Do` runs an operation once and never repeats it; an operation that did not run matches `ErrNotSent`, a write that may have been applied `ErrOutcomeUnknown`.
 - **`Session.Poll`** reads typed items at an interval and reports only what changed, a lost and a returned connection included.
 - **`Client.ReadProfile`** reads identity, state, protection level, blocks and diagnostic buffer in one read-only call, with an error for each part that the PLC refuses.
+- **Package `project`** reads data blocks and user-defined types from TIA Portal source files (`.db`, `.udt`), offline: names, types, start values, comments and attributes with their lines, and a list of what was not understood. It has no offsets and no block numbers, because the files have none.
 - **Package `server`: read-only engineering services.** `SetIdentity`, `SetCPUState`, `SetSZL` and `SetBlocks` give the server values, and it then answers SZL reads and block counts, lists and info. Without a call it answers `0x8104` as before. A list or block it does not hold is refused as recorded CPUs refuse it, and reported as `OutcomeNoData`.
 - **Package `wire`:** `ParseUserdataRequest`, `ParseSZLRequest`, `ParseBlockListRequest`, `ParseBlockInfoRequest`, `EncodeUserdataResponse` and `EncodeBlockInfoRecord`; `BlockInfoData` has the times of the last change of code and interface, and `UserdataParam` the data unit reference.
 - **Package `wire`:** `S7AnyItem`, `EncodeS7AnyItem`, `EncodeReadVarTypedRequest`, `EncodeWriteVarTypedRequest`, `TransportElementSize`.
@@ -24,6 +25,7 @@ Minor release: values of 28 S7 data types, with errors, typed items in batches, 
 ### Tests
 
 - The session and polling on virtual time, with a network that breaks: a write is applied once, attempts keep to the waits, and nothing runs twice. The profile with the connection breaking at each of its requests, and from recordings of a CPU 315-2 PN/DP.
+- Package `project`: every variable of 50 data blocks of s7-ground-truth, three exports of real projects, `FuzzRead`.
 - Every recorded SZL and block answer (530), given by the server byte for byte from the same values. `FuzzEngineering`, `FuzzParseUserdataRequest`.
 - Every S7ANY Read Var and Write Var job in the recordings, built again byte for byte from its decoded fields. The plans of 400 random batches at six PDU sizes. `FuzzEncodeTypedItem`.
 - The interop suite sends the word lengths and the bits of the fixtures as typed items, and `TestSnapInteropTypedItems` adds DINT writes, a REAL array over two requests and random items. Two defects of Snap7's server that this found are in [INTEROPERABILITY.md](INTEROPERABILITY.md#differences-that-the-fixtures-normalise).

@@ -212,6 +212,18 @@ COTP/TPKT transport errors come from [go-cotp](https://github.com/otfabric/go-co
 
 The older `Decode` functions return no error ([API.md](API.md#value-encodersdecoders)).
 
+### Project errors (`project`)
+
+`project.Read` returns a `*project.Error` with the source and the line, and no project with it.
+
+| Sentinel | Meaning |
+|---|---|
+| `project.ErrSyntax` | The text is not what TIA Portal writes, is not UTF-8, or has a type that contains itself |
+| `project.ErrLimit` | A source is larger than the package takes ([SECURITY.md](SECURITY.md#project-files)) |
+| `project.ErrConflict` | Two sources have one name, or define one block or type differently |
+
+What is well formed and not understood is no error. It is in `Project.Issues`.
+
 ## Server errors
 
 Package `server` (the in-memory test server) returns plain errors that wrap these sentinels; match them with `errors.Is`.

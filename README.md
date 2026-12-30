@@ -91,9 +91,10 @@ go-s7comm/
 │   └── codec/         Typed encode/decode helpers
 ├── wire/              S7 PDU encode/decode and TSAP helpers (no TPKT/COTP)
 ├── server/            In-memory S7 server for tests (setup, Read Var, Write Var)
+├── project/           Offline reader for TIA Portal source files (data blocks, types)
 ├── interop/           Build-tagged (`-tags=interop`) Snap7 black-box tests
 ├── internal/capture/  Reader for the recorded captures (tests only)
-├── testdata/          Frame fixtures; captures/ recorded traffic of real CPUs
+├── testdata/          Frame fixtures; captures/ recorded traffic of real CPUs; project/ engineering sources
 ├── API.md             Public API reference
 ├── ERRORS.md          Error / ReadResult semantics
 ├── OBSERVABILITY.md   Logging (silent by default)

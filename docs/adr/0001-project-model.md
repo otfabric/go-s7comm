@@ -57,7 +57,7 @@ What that file cannot decide, because it has no case of it: an array of several 
 
 Two real exports from Openness with `WithReadOnly`, of TIA Portal V15 and V21, were looked at as well. They have no licence, so they are not in this repository. In both, the offsets are in bits and fit the rules: a `Real` at 0, a `Bool` at 32, a `Real` at 48, a `Bool` at 80; and in the other 91 members, with a `Byte` behind a row of bits at 136.
 
-A sample of this evidence is in [testdata/project](../../testdata/project/README.md): one source file with the same members in a block with standard and one with optimized access, and the expected offsets of the first.
+This evidence is in [testdata/project](../../testdata/project/README.md): all source files, and the expected values and offsets.
 
 ## Decision
 
@@ -116,7 +116,7 @@ A sample of this evidence is in [testdata/project](../../testdata/project/README
 1. **An Openness export with `WithReadOnly`** of a data block with standard access that has nested structures, arrays and a user-defined type, made by somebody who may give it away, with the version of TIA Portal. It would also answer whether the offset of a nested member counts from the block.
 2. A case with an array of several dimensions and rows of an odd number of single bytes.
 3. The sizes of the system types. Siemens documents none.
-4. Whether "Generate source from blocks" writes anything that the generator of the ground truth does not, and the reverse. One real source file under MIT was found (`AIH.db` in pupenasan/PACFramework) and has the `STRUCT` form; more would show it.
+4. Whether "Generate source from blocks" writes anything that the generator of the ground truth does not, and the reverse. One real source file under MIT was found (`AIH.db` in pupenasan/PACFramework) and has the `STRUCT` form; more would show it. *Update, 2026-12-30: two more under MIT are in `testdata/project/exports`. They have what the generator does not write: attributes in the declaration of a member (`ExternalWritable`, `S7_SetPoint`), types in a `.db` file, and assignments to members of types that the file does not have.*
 5. Whether a paste from the editor of a data block into a spreadsheet has the offset column. Siemens documents the paste and not its columns.
 
 ## Sources
@@ -143,7 +143,7 @@ Files that were read:
 
 | File | Licence | What |
 |---|---|---|
-| [gijzelaerr/s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth) at `faab0c3` | MIT | source files and offsets; a part is in `testdata/project` |
+| [gijzelaerr/s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth) at `faab0c3` | MIT | source files and offsets; they are in `testdata/project` |
 | [asier-vega-gutierrez/Smart_Factory](https://github.com/asier-vega-gutierrez/Smart_Factory), `src/ProgramBlocks/I_Q/DB_DI.xml`, `src/PLCTags/DI.xml` | Apache-2.0 | Openness XML of V18: a data block with standard access without offsets, a tag table |
 | [practicalseries/PS2001-pal-software](https://github.com/practicalseries/PS2001-pal-software), `CON100/PLC data types/` | MIT | Openness XML of V16: user-defined types |
 | [pupenasan/PACFramework](https://github.com/pupenasan/PACFramework), `platforms/tiaportal/example/AIH.db` | MIT | a source file of a data block |
