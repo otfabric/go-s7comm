@@ -143,6 +143,83 @@ func TestReadTransportSizesAndCodes(t *testing.T) {
 	}
 }
 
+// The form of a Read Var answer for every data type but BIT, and that clients of both
+// readings of the length field get all the data: Snap7's, which counts bits for
+// every form but 0x03, 0x07 and 0x09, and Wireshark's, which package wire has.
+// Recorded CPUs answer BIT, BYTE, WORD, DWORD, REAL, TIMER and COUNTER so
+// (TestCaptureReplayMatchesRealCPUs); CHAR, INT and DINT have the form of
+// Snap7's server, and no recording.
+func TestReadAnswerForms(t *testing.T) {
+	srv, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := make([]byte, 32)
+	for i := range mem {
+		mem[i] = byte(0x81 + i)
+	}
+	for _, err := range []error{
+		srv.RegisterDB(1, mem, AreaOptions{}),
+		srv.RegisterArea(AreaTimers, mem, AreaOptions{}),
+		srv.RegisterArea(AreaCounters, mem, AreaOptions{}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &session{srv: srv, pduSize: 480, log: slog.New(slog.DiscardHandler)}
+	for _, tc := range []struct {
+		name            string
+		area, transport byte
+		size            int
+		form            byte
+		bits            bool // the length counts bits
+	}{
+		{"BYTE", wire.AreaDB, wire.TransportSizeByte, 1, 0x04, true},
+		{"CHAR", wire.AreaDB, wire.TransportSizeChar, 1, 0x09, false},
+		{"WORD", wire.AreaDB, wire.TransportSizeWord, 2, 0x04, true},
+		{"INT", wire.AreaDB, wire.TransportSizeInt, 2, 0x05, true},
+		{"DWORD", wire.AreaDB, wire.TransportSizeDWord, 4, 0x04, true},
+		{"DINT", wire.AreaDB, wire.TransportSizeDInt, 4, 0x05, true},
+		{"REAL", wire.AreaDB, wire.TransportSizeReal, 4, 0x07, false},
+		{"TIMER", wire.AreaTimer, transportTimer, 2, 0x09, false},
+		{"COUNTER", wire.AreaCounter, transportCounter, 2, 0x09, false},
+	} {
+		for _, count := range []int{1, 3} {
+			db := uint16(0)
+			if tc.area == wire.AreaDB {
+				db = 1
+			}
+			item := any12(tc.transport, uint16(count), db, tc.area, 0)
+			// Two items: the second is found only where the first really ends.
+			_, data := answer(t, s, readJob(item, item))
+			n := tc.size * count
+			length := n
+			if tc.bits {
+				length *= 8
+			}
+			one := append([]byte{0xFF, tc.form, byte(length >> 8), byte(length)}, mem[:n]...)
+			want := bytes.Clone(one)
+			if n%2 != 0 {
+				want = append(want, 0)
+			}
+			want = append(want, one...)
+			if !bytes.Equal(data, want) {
+				t.Errorf("%s x %d:\n got % x\nwant % x", tc.name, count, data, want)
+				continue
+			}
+			snap7 := int(binary.BigEndian.Uint16(data[2:4]))
+			if data[1] != 0x03 && data[1] != 0x07 && data[1] != 0x09 {
+				snap7 >>= 3
+			}
+			wireshark, err := wire.NormalizeResponseDataLength(wire.ResponseTransportSize(data[1]), binary.BigEndian.Uint16(data[2:4]))
+			if err != nil || snap7 != n || wireshark != n {
+				t.Errorf("%s x %d: Snap7 reads %d bytes, Wireshark %d (%v), want %d", tc.name, count, snap7, wireshark, err, n)
+			}
+		}
+	}
+}
+
 func TestReadNonS7AnyItem(t *testing.T) {
 	s := testSession(t, 480)
 	item := []byte{0x12, 0x03, wire.SyntaxID1200Symbolic, 1, 2}

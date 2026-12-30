@@ -15,7 +15,7 @@ Upstream versions are from snap7-interop `versions.yaml` at v0.9.0.
 
 ## Results
 
-`interop.yml` runs the suite on every pull request. The suite runs all 22 fixtures vendored in [interop/testdata/fixtures](interop/testdata/fixtures) against both peers, at rack 0, slot 2, PDU size 480. Each server is restarted for each fixture.
+`interop.yml` runs the suite on every pull request, on linux/amd64 and linux/arm64. The suite runs all 22 fixtures vendored in [interop/testdata/fixtures](interop/testdata/fixtures) against both peers, at rack 0, slot 2, PDU size 480. Each server is restarted for each fixture.
 
 | Fixture | Exercises | native | python |
 |---|---|---|---|
@@ -59,8 +59,19 @@ Recorded: a local `make interop` against the v0.9.0 images (linux/arm64) on 2026
 | Refusals: a list, a block and a block type that the server does not have | refused | refused |
 
 - A write to a read-only area gets `0x03` from this server. Snap7's client has no name for that code and reports "function refused by CPU"; python-snap7 names it.
-- This found that Snap7's client read zeros for a DINT, without an error ([RELEASE.md](RELEASE.md), v0.28.0).
+- This found that Snap7's client read zeros for a DINT, without an error ([RELEASE.md](RELEASE.md), v0.28.0; [The form of a read answer](#the-form-of-a-read-answer)).
 - python-snap7 follows Snap7's API and documentation, so the two clients are not fully independent of each other. Both are independent of this module.
+
+### The form of a read answer
+
+What the server's choice of data transport size rests on, by the type of the item. `TestReadAnswerForms` pins every row, and that Snap7's and Wireshark's reading of the length give the same bytes.
+
+| Item | Data transport size, length | Rests on |
+|---|---|---|
+| BIT, BYTE, WORD, DWORD, REAL, TIMER, COUNTER | `0x03` bits; `0x04` bits (BYTE, WORD, DWORD); `0x07` bytes; `0x09` bytes (TIMER, COUNTER) | Recorded CPUs, byte for byte (`TestCaptureReplayMatchesRealCPUs`) |
+| CHAR | `0x09` bytes | Snap7's server; no recorded CPU |
+| INT | `0x05` bits | Snap7's server; no recorded CPU |
+| DINT | `0x05` bits | Snap7's server; no recorded CPU. Not verified against Siemens hardware: a real CPU may send `0x06`, which this client reads with its length in bytes, as Wireshark does |
 
 ## Differences that the fixtures normalise
 
@@ -69,7 +80,7 @@ Recorded: a local `make interop` against the v0.9.0 images (linux/arm64) on 2026
 - `pdu-negotiation` asks for 480 bytes or more. Below 480, native Snap7 grants 480 whatever is asked and python-snap7 grants the smaller size (snap7-interop `docs/COMPATIBILITY.md`), so the fixtures do not cover it.
 
 - A rejected write to read-only memory is reported by both adapters as item code `0x0A`, normalised to `address-out-of-range`. Stock Snap7 has no code for refused access (`0x03`), so this suite does not exercise it against the peers; the Self-interop workflow does, against go-s7comm's own server.
-- The python adapter changes stock python-snap7 behaviour for out-of-range access, read-only access and bit writes so that it matches native Snap7 (snap7-interop `docs/compatibility.md`). Agreement between the peers on these points is therefore by construction, not two independent observations.
+- The harness's python adapter answers Read Var and Write Var itself, aligned with Snap7, so a pass of `python` is not evidence for python-snap7 by itself. `python-stock` is the same image with python-snap7's own handlers. It gives the same results, except for a write to a read-only area: `0x03`, as the recorded S7-1200 sends it, where `python` copies Snap7's `0x0A`. For that code the agreement of `native` and `python` is by construction, not two observations.
 
 ## Recorded traffic of real CPUs
 

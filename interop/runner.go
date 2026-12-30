@@ -27,12 +27,17 @@ const opTimeout = 10 * time.Second
 // knownDifferences are steps where a server answers differently from the
 // fixture on purpose, keyed by server, fixture and step (and item, for a
 // multi-item step: every other item keeps its expectation): the outcome
-// that server must give instead. Only the otfabric image (go-s7comm's own server,
-// not a reference) has one: it answers a write to a read-only area with the
-// Siemens code 0x03 (write-protected) where both references send 0x0A,
-// which the fixture normalises to address-out-of-range. snap7-interop lists
-// the same step as an intentional difference in tests/known-differences.tsv.
+// that server must give instead. python-snap7's own handlers and the otfabric
+// image (go-s7comm's own server, not a reference) answer a write to a read-only
+// area with the Siemens code 0x03 (write-protected), where Snap7 and the
+// harness's python adapter send 0x0A, which the fixture normalises to
+// address-out-of-range. The harness lists the same steps in
+// tests/known-differences.tsv.
 var knownDifferences = map[string]Outcome{
+	"python-stock/read-only-reject/1":       OutcomeWriteProtected,
+	"python-stock/multi-item-read-only/0.1": OutcomeWriteProtected,
+	"python-stock/multi-item-read-only/0.2": OutcomeWriteProtected,
+
 	"otfabric/read-only-reject/1":       OutcomeWriteProtected,
 	"otfabric/multi-item-read-only/0.1": OutcomeWriteProtected,
 	"otfabric/multi-item-read-only/0.2": OutcomeWriteProtected,

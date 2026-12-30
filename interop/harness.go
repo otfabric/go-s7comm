@@ -28,6 +28,7 @@ type serverEndpoint struct {
 	HostPort     int
 	ImageEnv     string
 	DefaultImage string
+	Env          []string // of the container, besides the contract's
 	container    string
 }
 
@@ -37,6 +38,11 @@ type serverEndpoint struct {
 // compatibility between this commit's client and a released server of this
 // library, not independent verification.
 const otfabric = "otfabric"
+
+// pythonStock is the python image with python-snap7's own handlers for Read Var
+// and Write Var. As "python", the harness's adapter answers them, aligned with
+// Snap7: only a result of pythonStock is evidence for python-snap7 by itself.
+const pythonStock = "python-stock"
 
 // selectedServers returns the servers to run: the two references, plus
 // otfabric when SNAP_INTEROP_OTFABRIC_IMAGE is set, restricted to the
@@ -81,6 +87,13 @@ func defaultServers() []serverEndpoint {
 			ImageEnv:     "SNAP_INTEROP_PYTHON_IMAGE",
 			DefaultImage: defaultPythonImage,
 		},
+		{
+			Name:         pythonStock,
+			HostPort:     2103,
+			ImageEnv:     "SNAP_INTEROP_PYTHON_IMAGE",
+			DefaultImage: defaultPythonImage,
+			Env:          []string{"SNAP_INTEROP_PYTHON_SERVER=stock"},
+		},
 	}
 }
 
@@ -103,8 +116,8 @@ func newHarness(t *testing.T) *harness {
 		servers:     selectedServers(t),
 	}
 	for i := range h.servers {
-		// SNAP_INTEROP_NATIVE_ADDR, SNAP_INTEROP_PYTHON_ADDR, SNAP_INTEROP_OTFABRIC_ADDR
-		if addr := os.Getenv("SNAP_INTEROP_" + strings.ToUpper(h.servers[i].Name) + "_ADDR"); addr != "" {
+		// SNAP_INTEROP_NATIVE_ADDR, SNAP_INTEROP_PYTHON_ADDR, SNAP_INTEROP_PYTHON_STOCK_ADDR, SNAP_INTEROP_OTFABRIC_ADDR
+		if addr := os.Getenv("SNAP_INTEROP_" + strings.ToUpper(strings.ReplaceAll(h.servers[i].Name, "-", "_")) + "_ADDR"); addr != "" {
 			h.servers[i].HostPort = mustHostPort(t, addr)
 		}
 	}
@@ -154,13 +167,16 @@ func (h *harness) restartWithFixture(t *testing.T, fixtureFile string) {
 			"--cap-drop", "ALL",
 			"--cap-add", "NET_BIND_SERVICE",
 			"--security-opt", "no-new-privileges:true",
-			img,
 		}
+		for _, e := range srv.Env {
+			args = append(args, "-e", e)
+		}
+		args = append(args, img)
 		out, err := exec.Command("docker", args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("docker run %s: %v\n%s", srv.Name, err, out)
 		}
-		srv.container = strings.TrimSpace(string(out))
+		srv.container = name // not the output: a warning about the platform is in it too
 	}
 	for _, srv := range h.servers {
 		if err := waitS7Ready("127.0.0.1", srv.HostPort, 30*time.Second); err != nil {

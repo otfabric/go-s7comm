@@ -148,7 +148,7 @@ See [section 5](#5-s7commplus) and [ADR 0002](adr/0002-s7commplus-profile.md).
 | ID | Gap | Today |
 |---|---|---|
 | I1 | **No client role.** Our server is tested by one other client, the harness's own probe | contract 1.1 is server-only |
-| I2 | Agreement of the two references on out-of-range access, read-only access and bit writes is by construction: the python adapter changes stock python-snap7 to match Snap7 | go-s7comm `INTEROPERABILITY.md` |
+| I2 | Agreement of the two references on out-of-range access, read-only access and bit writes is by construction: the python adapter changes stock python-snap7 to match Snap7. Closed by harness v0.10.0 and `python-stock`: python-snap7's own handlers give the same results by themselves, except for the code of a refused write to a read-only area | go-s7comm `INTEROPERABILITY.md` |
 | I3 | No fixture for timers, counters, SZL, CPU state, block lists (beyond counts), block info, upload | "deferred" in the harness README |
 | I4 | Third and further engines | [section 4](#4-references-for-classic-s7comm) |
 | I5 | The name, and the three consumers | [ADR 0003](adr/0003-harness-rename.md) |

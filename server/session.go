@@ -227,10 +227,12 @@ func lengthField(n int) uint16 {
 // readResult builds the answer item for a resolved target. Data transport
 // sizes as Wireshark's s7comm dissector names them: BIT 0x03 (length in
 // bits), BYTE/WORD/DWORD 0x04 (bits), INTEGER 0x05 (bits) for INT and DINT, REAL
-// 0x07 (bytes), OCTET STRING 0x09 (bytes) for CHAR, TIMER and COUNTER. No
-// recorded CPU answers a DINT item. DINTEGER 0x06 has its length in bytes for
-// Wireshark and in bits for Snap7's client, which then takes no data and reports
-// success; 0x05, which Snap7's server sends, has one reading.
+// 0x07 (bytes), OCTET STRING 0x09 (bytes) for CHAR, TIMER and COUNTER.
+//
+// The form of a DINT is that of Snap7's server, not of a recorded CPU: no
+// recording has a DINT item. DINTEGER 0x06 has two readings: its length counts
+// bytes for Wireshark and bits for Snap7's client, which then takes too little
+// data and reports success. 0x05 has one. CHAR and INT have no recording either.
 func readResult(t target) wire.ReadVarResult {
 	src := t.reg.data[t.start : t.start+t.size]
 	r := wire.ReadVarResult{ReturnCode: wire.RetCodeSuccess, Data: append([]byte(nil), src...)}

@@ -68,7 +68,7 @@ func referenceClients(t *testing.T) []serverEndpoint {
 	}
 	var out []serverEndpoint
 	for _, s := range newHarness(t).servers {
-		if s.Name != otfabric { // our own image has no client role
+		if s.Name != otfabric && s.Name != pythonStock { // our own image has no client role; the client of the other is python's
 			out = append(out, s)
 		}
 	}
@@ -94,7 +94,7 @@ func serve(t *testing.T, srv *server.Server) int {
 }
 
 // runClient runs one operation of a reference's client against 127.0.0.1:port of
-// this host. The container options are those of a server (container contract).
+// this host. A client needs no capability.
 func runClient(t *testing.T, ref serverEndpoint, port int, operation string, args ...string) clientDocument {
 	t.Helper()
 	fixtures, err := filepath.Abs(filepath.Join("testdata", "fixtures"))
@@ -108,7 +108,7 @@ func runClient(t *testing.T, ref serverEndpoint, port int, operation string, arg
 		// this name reaches the loopback interface of the real host.
 		host, target = nil, "host.docker.internal"
 	}
-	cmd := append([]string{"run", "--rm", "--read-only", "--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE", "-v", fixtures + ":/fixtures:ro"}, host...)
+	cmd := append([]string{"run", "--rm", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "-v", fixtures + ":/fixtures:ro"}, host...)
 	cmd = append(cmd, getenv(ref.ImageEnv, ref.DefaultImage), "client", operation, "--host", target, "--port", strconv.Itoa(port))
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

@@ -24,11 +24,13 @@ Minor release: values of 28 S7 data types, with errors, typed items in batches, 
 
 ### Fixed
 
-- **Package `server`: a DINT read by Snap7's client.** The answer had data transport size `0x06` with its length in bytes, as Wireshark reads it. Snap7's client takes that length for bits, so it got no data, reported success and left zeros. The answer now has `0x05` with the length in bits, as Snap7's own server sends it, and every client tested reads it. No recorded CPU answers a DINT item, so what one sends is not known.
+- **Package `server`: a DINT read by Snap7's client.** The answer had data transport size `0x06` with its length in bytes, as Wireshark reads it. Snap7's client takes that length for bits, so it got no data, reported success and left zeros. The answer now has `0x05` with the length in bits, as Snap7's own server sends it, and every client tested reads it. This rests on the reference, not on a Siemens CPU: no recording has a DINT item, so what a CPU sends is not known. The answers to all other types are unchanged.
 
 ### Tests
 
 - Package `server` with clients that are not ours: Snap7's and python-snap7's own, from the interop harness, run all 22 fixtures and read identity, CPU state, protection, block counts, lists and info and SZL lists of several packets, compared with the values given to the server.
+- The form of a read answer for every data type, read by Snap7's rule and by Wireshark's (`TestReadAnswerForms`).
+- The interop suite also runs against python-snap7's own handlers (`python-stock`), next to the harness's adapter, which aligns its answers with Snap7.
 - The session and polling on virtual time, with a network that breaks: a write is applied once, attempts keep to the waits, and nothing runs twice. The profile with the connection breaking at each of its requests, and from recordings of a CPU 315-2 PN/DP.
 - Package `project`: every variable of 50 data blocks of s7-ground-truth, 19 exports of real projects; the 624 offsets of 29 blocks that the author of that set read from controllers; `FuzzRead`, `FuzzLayout`.
 - Every recorded SZL and block answer (530), given by the server byte for byte from the same values. `FuzzEngineering`, `FuzzParseUserdataRequest`.

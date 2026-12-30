@@ -12,8 +12,16 @@ permissions:
 
 jobs:
   snap7-interop:
-    name: snap7-interop (native + python)
-    runs-on: ubuntu-latest
+    name: snap7-interop (native + python)${{ matrix.arch == 'arm64' && ' (arm64)' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -45,6 +53,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: interop-logs
+          name: interop-logs-${{ matrix.arch }}
           path: artifacts/
           if-no-files-found: ignore
