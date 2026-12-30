@@ -233,10 +233,16 @@ What is well formed and not understood is no error. It is in `Project.Issues`, a
 |---|---|
 | `gen.ErrName` | A name cannot be one of Go, two things get the same one, or an option names something that the project does not have |
 | `gen.ErrLimit` | The code is larger than `gen.Options.Size` |
-| `typed.ErrMapping` | The generated type was changed and does not describe the value, a member of a member was asked for, or there can be no data block with that number or size. Nothing was sent |
-| `typed.ErrValue` | Some bytes are no value of their type. The error is a `typed.ValueErrors` with a `typed.ValueError` for each, which has its name, and it matches the error of `model/codec`; the result has every other value |
-| `typed.ErrBlock` | `Block.Check`: the controller tells another length for the data block than the project has |
-| `typed.ErrUnverified` | `Block.Check`: not known. The controller did not tell (the error also matches that of the client), or its answer can mean both: see [API.md](API.md#gen-and-typed). Not a match, and not a mismatch |
+| `gen.ErrNotWritable` | A value in `gen.Options.Writable` cannot be written, or a data block does not end with the marker of its layout. The text has the reason for each |
+| `typed.ErrMapping` | The generated type was changed and does not describe the value, a member of a member was asked for, there can be no data block with that number or size, or the value is not one that can be written. Nothing was written |
+| `typed.ErrValue` | Some bytes are no value of their type. The error is a `typed.ValueErrors` with a `typed.ValueError` for each, which has its name, and it matches the error of `model/codec`; the result has every other value. From `Write`: the value is NaN or infinity, or does not fit its type exactly; nothing was sent |
+| `typed.ErrBlock` | `Block.Check` and `Write`: the controller tells another length for the data block than the project has |
+| `typed.ErrUnverified` | `Block.Check`, `Block.CheckMarker` and `Write`: not known. The controller did not tell (the error also matches that of the client), or its answer can mean both: see [API.md](API.md#gen-and-typed). Not a match, and not a mismatch |
+| `typed.ErrMarker` | `Block.CheckMarker` and `Write`: the data block of the controller has no layout marker, that of another layout, or one of another version |
+| `typed.ErrNotAuthorized` | `Write`: the function of the `Writer` refused it (its error matches too), or there is none. Nothing was sent |
+| `typed.ErrUnresolved` | `Write`: an earlier write of this value had an unknown outcome, and nobody called `Writer.Resolve` |
+
+`typed.Writable.Write` returns an `Outcome` with every error: `refused`, `unknown` or `not-sent`. Only `unknown` matches `client.ErrOutcomeUnknown`. After it, do not write again before you know what happened. The table is in [API.md](API.md#writes-from-generated-code).
 
 An error of the client comes out of `typed.ReadOnly.Read` wrapped, with the name of the value before it.
 

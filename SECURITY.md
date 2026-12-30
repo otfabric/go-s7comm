@@ -78,6 +78,17 @@ An application that must keep a durable record before a client's write changes m
 - Received PDUs are parsed by the `wire` package, which checks lengths before use. The S7 header, read-var, SZL and upload response parsers, the TPDU inspector and the server-side request decoders are fuzzed, and so are the client's SZL record decoders and its collection of user data answers ([TESTING.md](TESTING.md#fuzzing))
 - The decoders of `wire` return slices borrowed from their input, without capacity beyond their length. What the client returns (`ReadResult.Data`, `BlockData.Data`, SZL data, block lists) is a copy that belongs to the caller
 
+### Writes from generated code
+
+Package `typed` writes only values that were listed when the code was generated, to a data block that carries the marker of that layout, and only after the function of the `Writer` permitted that one write ([API.md](API.md#writes-from-generated-code)). These checks are against accidents:
+
+- The marker is no signature. Everybody can compute it, and who can write to the data block can write the marker.
+- S7comm has no authentication here. Who reaches the controller can write to it without this library. Keep the network closed.
+- The function of the `Writer` is the place for your rules: who, when, and between which limits. A function that always returns nil has none.
+- Nothing of this is a safety function. Interlocks belong in the PLC program.
+
+Before the first write to a controller, somebody who is responsible for it follows [Commissioning](docs/adr/0004-writes-from-generated-code.md#commissioning) in ADR 0004. A program that must not write uses `WithAllowedJobs`; it refuses these writes before anything is sent.
+
 ### Project files
 
 Package `gen` puts names of a project into Go code: into strings and tags with quotation, and into comments with everything that could end a line escaped. A name cannot add code. Its output has a limit too (`gen.Options.Size`, 8 MiB); more is a `gen.ErrLimit`. Look at generated code like at other code before it is used.

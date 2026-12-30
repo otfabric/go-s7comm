@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/otfabric/go-s7comm/gen"
 	"github.com/otfabric/go-s7comm/project"
+	"github.com/otfabric/go-s7comm/typed"
 )
 
 var update = flag.Bool("update", false, "write the kept code again")
@@ -102,6 +104,7 @@ type kept struct {
 	name     string
 	sources  []project.Input
 	manifest *project.Manifest
+	writable []string
 }
 
 // keptProjects are those whose code is in internal/gentest, where the compiler, the
@@ -111,9 +114,10 @@ func keptProjects(t testing.TB) []kept {
 		return manifest(t, filepath.Base(name), files(t, "testdata", name)[0].Data)
 	}
 	return []kept{
-		{"plant", files(t, "testdata/plant", "*.db", "*.udt", "*.xml"), m("plant/manifest.json")},
-		{"truth", files(t, truthDir, "*.db", "*.udt", "*.scl"), m("truth.json")},
-		{"truth300", files(t, filepath.Join(truthDir, "s7-300"), "*.db", "*.udt"), m("truth300.json")},
+		{"plant", files(t, "testdata/plant", "*.db", "*.udt", "*.xml"), m("plant/manifest.json"), nil},
+		{"truth", files(t, truthDir, "*.db", "*.udt", "*.scl"), m("truth.json"), nil},
+		{"truth300", files(t, filepath.Join(truthDir, "s7-300"), "*.db", "*.udt"), m("truth300.json"), nil},
+		{"writes", files(t, "testdata/writes", "*.db", "*.udt"), m("writes/manifest.json"), driveWritable},
 	}
 }
 
@@ -121,7 +125,7 @@ func keptProjects(t testing.TB) []kept {
 func TestKept(t *testing.T) {
 	for _, k := range keptProjects(t) {
 		name := "../internal/gentest/" + k.name + "/" + k.name + ".go"
-		code := generate(t, read(t, k.sources), k.manifest, gen.Options{Package: k.name})
+		code := generate(t, read(t, k.sources), k.manifest, gen.Options{Package: k.name, Writable: k.writable})
 		if *update {
 			if err := os.WriteFile(name, code.Source, 0o644); err != nil {
 				t.Fatal(err)
@@ -133,7 +137,7 @@ func TestKept(t *testing.T) {
 		}
 		want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
 		slices.Reverse(k.sources)
-		again := generate(t, read(t, k.sources), k.manifest, gen.Options{Package: k.name})
+		again := generate(t, read(t, k.sources), k.manifest, gen.Options{Package: k.name, Writable: k.writable})
 		if !bytes.Equal(code.Source, want) || !bytes.Equal(again.Source, want) {
 			t.Errorf("%s is not what the generator writes: look at the difference, and run go test ./gen -run TestKept -update", name)
 		}
@@ -220,15 +224,18 @@ DATA_BLOCK E` + std + `FB_Motor END_DATA_BLOCK`
 	typeCheck(t, code.Source)
 }
 
-// No generated code can write: nothing in it, and nothing that it uses.
+// Code that nobody asked to write has nothing that writes, whatever the project has.
+// In package typed one file writes, in one place, and a value for reading has no method
+// for it.
 func TestReadOnly(t *testing.T) {
 	for _, k := range keptProjects(t) {
 		code := generate(t, read(t, k.sources), k.manifest, gen.Options{})
-		if bytes.Contains(code.Source, []byte("Write(")) {
+		if bytes.Contains(code.Source, []byte("Writable")) || bytes.Contains(code.Source, []byte("Write(")) ||
+			slices.ContainsFunc(code.Values, func(v gen.Value) bool { return v.Writable }) {
 			t.Errorf("%s has a write", k.name)
 		}
 	}
-	writes := regexp.MustCompile(`\bWrite(Area|DB|DBBit|Bit|Multi|Items|Inputs|Outputs|Merkers)?\b`)
+	writes := regexp.MustCompile(`\bWrite(Area|DB|DBBit|Bit|Multi|Items|Inputs|Outputs|Merkers)?\b\(`)
 	if !writes.MatchString("c.WriteDB(ctx") || !writes.MatchString("Write(") {
 		t.Error("the test would not see a write")
 	}
@@ -236,13 +243,34 @@ func TestReadOnly(t *testing.T) {
 	if err != nil || len(names) < 3 {
 		t.Fatalf("%v, %v", names, err)
 	}
+	var got []string
 	for _, name := range names {
 		b, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasSuffix(name, "_test.go") && writes.Match(b) {
-			t.Errorf("%s has a write", name)
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		for line := range strings.Lines(string(b)) {
+			if line = strings.TrimSpace(line); !strings.HasPrefix(line, "//") && writes.MatchString(line) {
+				got = append(got, filepath.Base(name)+": "+line)
+			}
+		}
+	}
+	want := []string{
+		"write.go: func (w Writable[T]) Write(ctx context.Context, wr *Writer, v T) (Outcome, error) {",
+		"write.go: if _, err := wr.c.WriteItems(ctx, nil); err != nil {", // sends nothing
+		"write.go: res, err := wr.c.WriteItems(ctx, []client.ItemWrite{{Item: item, Data: data}})",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("package typed writes at:\n%s", strings.Join(got, "\n"))
+	}
+	for _, typ := range []reflect.Type{reflect.TypeFor[typed.ReadOnly[int16]](), reflect.TypeFor[*typed.ReadOnly[int16]](), reflect.TypeFor[*typed.Block]()} {
+		for i := range typ.NumMethod() {
+			if name := typ.Method(i).Name; strings.Contains(name, "Writ") || strings.Contains(name, "Set") {
+				t.Errorf("%v has a method %s", typ, name)
+			}
 		}
 	}
 }
@@ -404,7 +432,7 @@ func TestOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	const module = "github.com/otfabric/go-s7comm/"
-	allowed := []string{module + "gen", module + "project", module + "internal/plctype", module + "model/codec"}
+	allowed := []string{module + "gen", module + "project", module + "internal/marker", module + "internal/plctype", module + "model/codec"}
 	for _, p := range strings.Fields(string(out)) {
 		if p == "net" || strings.HasPrefix(p, "net/") || p == "os/exec" || strings.HasPrefix(p, "github.com/") && !slices.Contains(allowed, p) {
 			t.Errorf("depends on %s", p)

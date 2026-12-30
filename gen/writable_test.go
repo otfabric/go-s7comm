@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: MIT
+
+package gen_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/otfabric/go-s7comm/gen"
+	"github.com/otfabric/go-s7comm/project"
+)
+
+// driveWritable are the values of the sample that its kept code writes.
+var driveWritable = []string{
+	"Drive.Setpoint", "Drive.Ramp", "Drive.Enable", "Drive.Reset", "Drive.Hold",
+	"Drive.Axis[2].Target", `Drive.Axis[1]."Max. speed"`, "Drive.Axis[2].Tool.Number", "Drive.Axis[1].Tool.Locked", "Drive.Grid[1,-1]",
+}
+
+func drive(t testing.TB) (sources []project.Input, m *project.Manifest) {
+	t.Helper()
+	return files(t, "testdata/writes", "*.db", "*.udt"), manifest(t, "manifest.json", files(t, "testdata/writes", "manifest.json")[0].Data)
+}
+
+// change returns the sources with one text replaced, which has to be there once.
+func change(t testing.TB, in []project.Input, from, to string) []project.Input {
+	t.Helper()
+	out, n := slices.Clone(in), 0
+	for i := range out {
+		n += bytes.Count(out[i].Data, []byte(from))
+		out[i].Data = bytes.ReplaceAll(out[i].Data, []byte(from), []byte(to))
+	}
+	if n != 1 {
+		t.Fatalf("%q is there %d times", from, n)
+	}
+	return out
+}
+
+var word = regexp.MustCompile(`(LayoutMarker\[(\d)\] := )[^;]*;`)
+
+// mark enters a marker in the sources.
+func mark(t testing.TB, in []project.Input, words [5]uint32) []project.Input {
+	t.Helper()
+	out, n := slices.Clone(in), 0
+	for i := range out {
+		out[i].Data = word.ReplaceAllFunc(out[i].Data, func(line []byte) []byte {
+			part := word.FindSubmatch(line)
+			n++
+			return fmt.Appendf(nil, "%s16#%08X;", part[1], words[part[2][0]-'0'])
+		})
+	}
+	if n != 5 {
+		t.Fatalf("%d words", n)
+	}
+	return out
+}
+
+func TestWritable(t *testing.T) {
+	sources, m := drive(t)
+	code := generate(t, read(t, sources), m, gen.Options{Package: "writes", Writable: driveWritable})
+	var got []string
+	for _, v := range code.Values {
+		if v.Writable {
+			got = append(got, v.Name+" "+v.Go+" "+string(v.State))
+		}
+	}
+	want := []string{ // in the order of the data block
+		"Drive.Setpoint DriveSetpointWritable verified", "Drive.Ramp DriveRampWritable verified",
+		"Drive.Enable DriveEnableWritable verified", "Drive.Reset DriveResetWritable verified",
+		`Drive.Axis[1]."Max. speed" DriveAxis_1MaxSpeedWritable verified`, "Drive.Axis[1].Tool.Locked DriveAxis_1ToolLockedWritable verified",
+		"Drive.Axis[2].Target DriveAxis_2TargetWritable verified", "Drive.Axis[2].Tool.Number DriveAxis_2ToolNumberWritable verified",
+		"Drive.Grid[1,-1] DriveGrid_1_Minus1Writable verified", "Drive.Hold DriveHoldWritable verified",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("writable:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	typeCheck(t, code.Source)
+	// The order of the list, and how a name is quoted, change nothing.
+	list := slices.Clone(driveWritable)
+	slices.Reverse(list)
+	list[0] = `"Drive"."Grid"[1][-1]`
+	if again := generate(t, read(t, sources), m, gen.Options{Package: "writes", Writable: list}); !bytes.Equal(again.Source, code.Source) {
+		t.Error("the order of the list changes the code")
+	}
+}
+
+// One value that cannot be written ends it, with every reason and without code.
+func TestNotWritable(t *testing.T) {
+	sources, m := drive(t)
+	p := read(t, sources)
+	reasons := map[string]string{
+		"":                            "not the name of a value",
+		".Setpoint":                   "not the name of a value",
+		"Drive..Setpoint":             "not the name of a value",
+		"Drive.Setpoint.":             "not the name of a value",
+		`Drive."Setpoint`:             "not the name of a value",
+		"Drive.Axis[1":                "not the name of a value",
+		"Drive.Axis[x].Target":        "not the name of a value",
+		"Drive.Axis[*].Target":        "not the name of a value",
+		"Drive.Axis[1]Target":         "not the name of a value",
+		"[1].Target":                  "not the name of a value",
+		"Drive.*":                     "no member",
+		"Motor.Speed":                 "no such data block",
+		"Drive":                       "a whole data block",
+		"Drive.Speed":                 "no member",
+		"Drive.Setpoint[0]":           "no array",
+		"Drive.Setpoint.x":            "no member",
+		"Drive.Axis":                  "an array",
+		"Drive.Axis[1]":               "a structure",
+		"Drive.Axis[3].Target":        "3 is not in 1..2",
+		"Drive.Axis[0].Target":        "0 is not in 1..2",
+		"Drive.Axis.Target":           "without the index",
+		"Drive.Grid[1]":               "an array",
+		"Drive.Grid[1].x":             "without the index",
+		"Drive.Name":                  "values of type String[6]",
+		"Drive.Status":                "ExternalWritable",
+		"Drive.Status.Running":        "ExternalWritable", // of the structure it lies in
+		"Drive.Status.Last.Fault":     "ExternalWritable", // two levels up
+		"Drive.Axis[1].Actual":        "ExternalWritable", // of a member of a type
+		"Drive.LayoutMarker":          "it is the marker",
+		"Drive.LayoutMarker[1]":       "it is the marker",
+		"Drive.Axis[1].Tool.Number.x": "no member",
+	}
+	for name, want := range reasons {
+		code, err := gen.Generate(p, m, gen.Options{Writable: []string{"Drive.Setpoint", name}})
+		if code != nil || !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", name, err, want)
+		}
+	}
+	_, err := gen.Generate(p, m, gen.Options{Writable: []string{"Drive.Axis", "Drive.Name", "Drive.Ramp", "drive.ramp"}})
+	if err == nil || strings.Count(err.Error(), "gen: not writable") != 3 || strings.Contains(err.Error(), "Setpoint") || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("not every reason: %v", err)
+	}
+	other := append(slices.Clone(sources), project.Input{Name: "o.db", Data: []byte(`DATA_BLOCK Other` + std + `STRUCT a : Int; END_STRUCT; END_DATA_BLOCK`)}, project.Input{Name: "t.xml", Data: []byte(tagXML)})
+	p = read(t, other)
+	if _, err := gen.Generate(p, m, gen.Options{Names: []string{"Other"}, Writable: []string{"Drive.Setpoint"}}); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "Options.Names") {
+		t.Errorf("a data block that has no code: %v", err)
+	}
+	if _, err := gen.Generate(p, m, gen.Options{Writable: []string{"t"}}); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "a PLC tag") {
+		t.Errorf("a tag: %v", err)
+	}
+}
+
+// A restriction of the project cannot be passed by, wherever it is: each case has one,
+// and the value, which nothing else restricts, can no longer be written. In every case
+// the marker is the one of the layout, so that it is not the reason.
+func TestRestrictions(t *testing.T) {
+	const (
+		value = `Drive.Axis[1].Tool.Number`
+		block = "{ S7_Optimized_Access := 'FALSE' }\nVERSION : 0.1\nNON_RETAIN"
+	)
+	for name, test := range map[string]struct{ from, to, want string }{
+		"nothing":                        {"Ramp : Real", "Ramp : Real", ""},
+		"allowed in words":               {"Number : USInt", "Number { ExternalWritable := 'True'; UserReadOnly := 'False'} : USInt", ""},
+		"of a neighbour":                 {"Locked : Bool", "Locked { ExternalWritable := 'False'} : Bool", ""},
+		"the value":                      {"Number : USInt", "Number { ExternalWritable := 'False'} : USInt", "ExternalWritable"},
+		"the value, not accessible":      {"Number : USInt", "Number { ExternalAccessible := 'false'} : USInt", "ExternalAccessible"},
+		"the value, not visible":         {"Number : USInt", "Number { ExternalVisible := 'FALSE'} : USInt", "ExternalVisible"},
+		"the value, read only for users": {"Number : USInt", "Number { UserReadOnly := 'True'} : USInt", "UserReadOnly"},
+		"the value, read only for HMI":   {"Number : USInt", "Number { HmiReadOnly := 'True'} : USInt", "HmiReadOnly"},
+		"the value, read only for code":  {"Number : USInt", "Number { CodeReadOnly := 'True'} : USInt", "CodeReadOnly"},
+		"the value, what is no word":     {"Number : USInt", "Number { ExternalWritable := 'maybe'} : USInt", "maybe"},
+		"the structure around it":        {`Tool : "UT_Tool"`, `Tool { ExternalWritable := 'False'} : "UT_Tool"`, "Drive.Axis[1].Tool: "},
+		"the array around that":          {`Axis : Array`, `Axis { ExternalWritable := 'False'} : Array`, "Drive.Axis: "},
+		"the type":                       {"TYPE \"UT_Tool\"\n", "TYPE \"UT_Tool\"\n{ ExternalWritable := 'False' }\n", "UT_Tool"},
+		"the type of a type":             {"TYPE \"UT_Joint\"\n", "TYPE \"UT_Joint\"\n{ UserReadOnly := 'True' }\n", "UT_Joint"},
+		"the data block":                 {block, "{ S7_Optimized_Access := 'FALSE'; IsWriteProtectedInAS := 'True' }\nNON_RETAIN", "IsWriteProtectedInAS"},
+		"the data block, only loaded":    {block, "{ S7_Optimized_Access := 'FALSE'; IsOnlyStoredInLoadMemory := 'True' }\nNON_RETAIN", "IsOnlyStoredInLoadMemory"},
+		"the data block, READ_ONLY":      {"NON_RETAIN", "NON_RETAIN\nREAD_ONLY", "READ_ONLY"},
+		"the data block, UNLINKED":       {"NON_RETAIN", "NON_RETAIN\nUNLINKED", "UNLINKED"},
+		"the data block, protected":      {"NON_RETAIN", "NON_RETAIN\nKNOW_HOW_PROTECT", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sources, m := drive(t)
+			p := read(t, change(t, sources, test.from, test.to))
+			code, err := gen.Generate(p, m, gen.Options{Writable: []string{value}})
+			switch {
+			case name == "the data block, protected":
+				// It has no layout then, which is a reason before the keyword.
+				if code != nil || !errors.Is(err, gen.ErrNotWritable) {
+					t.Errorf("%v", err)
+				}
+			case test.want == "":
+				if err != nil {
+					t.Errorf("refused: %v", err)
+				}
+			case code != nil || !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want):
+				t.Errorf("%v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+// The same for an export in XML, which has more places for a restriction, and the
+// language of a data block: one of a safety program is not written.
+func TestRestrictionsXML(t *testing.T) {
+	const (
+		no = `<AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>`
+		up = `<AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">true</BooleanAttribute></AttributeList>`
+	)
+	export := func(block, structure, value, element, words string) []project.Input {
+		return []project.Input{{Name: "A.xml", Data: []byte(`<Document><Engineering version="V18" /><SW.Blocks.GlobalDB ID="0"><AttributeList><Interface>` +
+			`<Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5"><Section Name="Static">` +
+			`<Member Name="s" Datatype="Struct">` + structure + `<Member Name="a" Datatype="Int">` + value + `</Member></Member>` +
+			`<Member Name="l" Datatype="Array[0..1] of Int">` + element + `</Member>` +
+			`<Member Name="LayoutMarker" Datatype="Array[0..4] of DWord">` + words + `</Member>` +
+			`</Section></Sections></Interface>` + block + `<MemoryLayout>Standard</MemoryLayout><Name>A</Name><Number>5</Number></AttributeList></SW.Blocks.GlobalDB></Document>`)}}
+	}
+	m := manifest(t, "m.json", []byte(`{"format": "s7-manifest/1", "source": "a test", "family": "S7-1500", "blocks": {"A": {"number": 5, "size": 26, "offsets": {"s": "0.0", "s.a": "0.0", "l": "2.0", "LayoutMarker": "6.0"}}}}`))
+	marker, err := gen.Marker(read(t, export("", "", "", "", "")), m, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := ""
+	for i, w := range marker {
+		words += fmt.Sprintf(`<Subelement Path="%d"><StartValue>16#%08X</StartValue></Subelement>`, i, w)
+	}
+	for name, test := range map[string]struct{ block, structure, value, element, want string }{
+		"nothing":            {"", "", "", "", ""},
+		"allowed in words":   {"<IsWriteProtectedInAS>false</IsWriteProtectedInAS><ProgrammingLanguage>DB</ProgrammingLanguage>", up, up, "", ""},
+		"the value":          {"", "", no, "", "ExternalWritable"},
+		"the structure":      {"", no, "", "", "ExternalWritable"},
+		"one element":        {"", "", "", `<Subelement Path="1">` + no + `</Subelement>`, "not understood"},
+		"the data block":     {"<IsWriteProtectedInAS>true</IsWriteProtectedInAS>", "", "", "", "IsWriteProtectedInAS"},
+		"in load memory":     {"<IsOnlyStoredInLoadMemory>true</IsOnlyStoredInLoadMemory>", "", "", "", "IsOnlyStoredInLoadMemory"},
+		"a safety program":   {"<ProgrammingLanguage>F_DB</ProgrammingLanguage>", "", "", "", "F_DB"},
+		"an unknown program": {"<ProgrammingLanguage>x</ProgrammingLanguage>", "", "", "", "ProgrammingLanguage"},
+	} {
+		code, err := gen.Generate(read(t, export(test.block, test.structure, test.value, test.element, words)), m, gen.Options{Writable: []string{"A.s.a"}})
+		if (test.want == "") != (err == nil) || err != nil && (code != nil || !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want)) {
+			t.Errorf("%s: %v, want %q", name, err, test.want)
+		}
+	}
+}
+
+// What the reader did not understand of the data block, or of a type in it, can be a
+// restriction.
+func TestNotUnderstood(t *testing.T) {
+	sources, m := drive(t)
+	for name, test := range map[string]struct {
+		in      string
+		refused bool
+	}{"the block": {"Drive", true}, "a type": {"UT_Joint", true}, "a type in a type": {"ut_tool", true}, "something else": {"Pump", false}} {
+		p := read(t, sources)
+		p.Issues = append(p.Issues, project.Issue{In: test.in, Reason: project.ReasonAttribute, Text: "only here: ExternalWritable := 'false'"})
+		_, err := gen.Generate(p, m, gen.Options{Writable: []string{"Drive.Setpoint"}})
+		if test.refused != errors.Is(err, gen.ErrNotWritable) || test.refused != (err != nil) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Two revisions of the data block with one length: two members of one type changed
+// places. The marker has to be renewed before there is code.
+func TestRevision(t *testing.T) {
+	sources, m := drive(t)
+	list := gen.Options{Writable: []string{"Drive.Setpoint"}}
+	old, err := gen.Marker(read(t, sources), m, "Drive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapped := change(t, sources, "Setpoint : Real;\n      Ramp : Real;", "Ramp : Real;\n      Setpoint : Real;")
+	b := files(t, "testdata/writes", "manifest.json")[0].Data
+	b = bytes.Replace(b, []byte(`"Setpoint": "0.0",`), []byte(`"Setpoint": "4.0",`), 1)
+	b = bytes.Replace(b, []byte(`"Ramp": "4.0",`), []byte(`"Ramp": "0.0",`), 1)
+	next := manifest(t, "next.json", b)
+	p := read(t, swapped)
+	before, _ := read(t, sources).Layout("Drive", m)
+	after, err := p.Layout("Drive", next)
+	if err != nil || before.Size != after.Size || after.State != project.StateVerified || before.Digest == after.Digest {
+		t.Fatalf("not two revisions of one length: %+v, %+v, %v", before, after, err)
+	}
+
+	words, err := gen.Marker(p, next, "Drive") // the values to enter, before they are there
+	if err != nil || words == old || words[0] != old[0] {
+		t.Fatalf("%x, %x, %v", words, old, err)
+	}
+	_, err = gen.Generate(p, next, list)
+	if !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), fmt.Sprintf("16#%08X", words[4])) {
+		t.Errorf("a stale marker: %v", err)
+	}
+	renewed := read(t, mark(t, swapped, words))
+	if again, err := gen.Marker(renewed, next, "Drive"); err != nil || again != words {
+		t.Errorf("the marker depends on itself: %x, %v", again, err)
+	}
+	if code := generate(t, renewed, next, list); !bytes.Contains(code.Source, []byte(`(Drive, "4.0", "Setpoint")`)) {
+		t.Error("not the new place")
+	}
+	// An old manifest does not fit the new project at all.
+	if code, err := gen.Generate(renewed, m, list); code != nil || !errors.Is(err, project.ErrConflict) {
+		t.Errorf("an old manifest: %v", err)
+	}
+}
+
+// What a marker has to be in the project.
+func TestMarker(t *testing.T) {
+	sources, m := drive(t)
+	words, err := gen.Marker(read(t, sources), m, "Drive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := fmt.Sprintf("16#%08X", words[1])
+	for name, test := range map[string]struct{ from, to, want string }{
+		"with underscores": {first, first[:7] + "_" + first[7:], ""},
+		"as a DWord":       {first, "DWORD#" + first, ""},
+		"as a DW":          {first, "DW#" + strings.ToLower(first), ""},
+		"in decimal":       {first, fmt.Sprint(words[1]), ""},
+		"a bit":            {first, fmt.Sprintf("16#%08X", words[1]^1), "Its start values have to be 16#53374D01, " + first},
+		"no value":         {"   LayoutMarker[1] := " + first + ";\n", "", "Its start values have to be"},
+		"no number":        {first, "DW#17#1", "Its start values have to be"},
+		"another version":  {"16#53374D01", "16#53374D02", "Its start values have to be"},
+	} {
+		_, err := gen.Generate(read(t, change(t, sources, test.from, test.to)), m, gen.Options{Writable: []string{"Drive.Setpoint"}})
+		if (test.want == "") != (err == nil) || err != nil && (!errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	number := func(p *project.Project) *project.Manifest { return numbers(t, p) }
+	for name, test := range map[string]struct{ block, want string }{
+		"computed":   {`STRUCT a : Int; LayoutMarker : Array[0..4] of DWord; END_STRUCT;`, "computed"},
+		"no offsets": {`STRUCT a : Int; b : IEC_TIMER; LayoutMarker : Array[0..4] of DWord; END_STRUCT;`, "no offsets"},
+	} {
+		p := read(t, text("DATA_BLOCK A"+std+test.block+" END_DATA_BLOCK"))
+		if _, err := gen.Marker(p, number(p), "A"); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := gen.Generate(p, number(p), gen.Options{Writable: []string{"A.a"}}); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, test := range map[string]struct {
+		members, offsets string
+		size             int
+	}{
+		"none":            {`a : Int; b : Int;`, `"a": "0.0", "b": "2.0"`, 4},
+		"alone":           {`LayoutMarker : Array[0..4] of DWord;`, `"LayoutMarker": "0.0"`, 20},
+		"not the last":    {`a : Int; LayoutMarker : Array[0..4] of DWord; b : Int;`, `"a": "0.0", "LayoutMarker": "2.0", "b": "22.0"`, 24},
+		"too short":       {`a : Int; LayoutMarker : Array[0..3] of DWord;`, `"a": "0.0", "LayoutMarker": "2.0"`, 18},
+		"counts from one": {`a : Int; LayoutMarker : Array[1..5] of DWord;`, `"a": "0.0", "LayoutMarker": "2.0"`, 22},
+		"in a type":       {`a : Int; b : Struct LayoutMarker : Array[0..4] of DWord; END_STRUCT;`, `"a": "0.0", "b": "2.0", "b.LayoutMarker": "2.0"`, 22},
+		"another type":    {`a : Int; LayoutMarker : Array[0..4] of UDInt;`, `"a": "0.0", "LayoutMarker": "2.0"`, 22},
+	} {
+		p := read(t, text("DATA_BLOCK A"+std+"STRUCT "+test.members+" END_STRUCT; END_DATA_BLOCK"))
+		m := manifest(t, "m.json", fmt.Appendf(nil, `{"format": "s7-manifest/1", "source": "a test", "family": "S7-1500", "blocks": {"A": {"number": 1, "size": %d, "offsets": {%s}}}}`, test.size, test.offsets))
+		if l, err := p.Layout("A", m); err != nil || l.State != project.StateVerified {
+			t.Fatalf("%s: %+v, %v", name, l, err)
+		}
+		if _, err := gen.Marker(p, m, "A"); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "its last member is not LayoutMarker : Array[0..4] of DWord") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := gen.Marker(read(t, sources), m, "Nothing"); err == nil {
+		t.Error("a marker for no data block")
+	}
+	// A block of 65,536 bytes: no controller can tell that length.
+	p := read(t, text("DATA_BLOCK A"+std+"STRUCT a : Array[0..32767] of Byte; b : Array[0..32747] of Byte; LayoutMarker : Array[0..4] of DWord; END_STRUCT; END_DATA_BLOCK"))
+	m = manifest(t, "m.json", []byte(`{"format": "s7-manifest/1", "source": "a test", "family": "S7-1500", "blocks": {"A": {"number": 1, "size": 65536, "offsets": {"a": "0.0", "b": "32768.0", "LayoutMarker": "65516.0"}}}}`))
+	if _, err = gen.Marker(p, m, "A"); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("a block that is too long: %v", err)
+	}
+}
+
+// Two values that get one name in Go are an error, as for reading.
+func TestWritableName(t *testing.T) {
+	sources, _ := drive(t)
+	p := read(t, append(sources, project.Input{Name: "o.db", Data: []byte(`DATA_BLOCK DriveSetpointWritable` + std + `STRUCT a : Int; END_STRUCT; END_DATA_BLOCK`)}))
+	data := bytes.Replace(files(t, "testdata/writes", "manifest.json")[0].Data, []byte(`"blocks": {`), []byte(`"blocks": {"DriveSetpointWritable": {"number": 21},`), 1)
+	m := manifest(t, "m.json", data)
+	if _, err := gen.Generate(p, m, gen.Options{Writable: []string{"Drive.Setpoint"}}); !errors.Is(err, gen.ErrName) {
+		t.Errorf("%v", err)
+	}
+	code := generate(t, p, m, gen.Options{Writable: []string{"Drive.Setpoint"}, Rename: map[string]string{"Drive": "Motion"}})
+	if !bytes.Contains(code.Source, []byte("MotionSetpointWritable = ")) {
+		t.Errorf("not renamed:\n%s", code.Source)
+	}
+	// A limit on the size holds for these too.
+	p, m = read(t, sources), manifest(t, "m.json", files(t, "testdata/writes", "manifest.json")[0].Data)
+	full := len(generate(t, p, m, gen.Options{Writable: driveWritable}).Source)
+	for size := full / 2; size < full; size += 7 {
+		if code, err := gen.Generate(p, m, gen.Options{Writable: driveWritable, Size: size}); code != nil || !errors.Is(err, gen.ErrLimit) {
+			t.Fatalf("with %d bytes: %v", size, err)
+		}
+	}
+}
+
+// Whatever the name of a value is: there is no code, with a reason, or it writes one
+// value that the project does not restrict, before the marker.
+func FuzzWritable(f *testing.F) {
+	for _, name := range append(slices.Clone(driveWritable), "Drive.Status.Hours", "Drive.LayoutMarker[1]", `"Drive"."Grid"[1][-1]`, "Drive.Axis[ 1 ].Actual", "Drive.Axis[1", `Drive."`, "Drive.Grid[1,2,3]") {
+		f.Add(name)
+	}
+	sources, m := drive(f)
+	p := read(f, sources)
+	line := regexp.MustCompile(`WritableMember\[\w+(?:\.\w+)?\]\(Drive, "(\d+)\.[0-7]", "`)
+	f.Fuzz(func(t *testing.T, name string) {
+		code, err := gen.Generate(p, m, gen.Options{Writable: []string{name}})
+		if err != nil {
+			if code != nil || !errors.Is(err, gen.ErrNotWritable) {
+				t.Fatalf("%q: %v", name, err)
+			}
+			return
+		}
+		found := line.FindAllSubmatch(code.Source, -1)
+		if len(found) != 1 || bytes.Count(code.Source, []byte("WritableMember")) != 1 {
+			t.Fatalf("%q: not one value to write", name)
+		}
+		at, err := strconv.Atoi(string(found[0][1]))
+		if err != nil || at >= 74 || at >= 10 && at < 18 || at >= 26 && at < 34 || at >= 46 && at < 54 {
+			t.Fatalf("%q can be written, at byte %d", name, at)
+		}
+	})
+}

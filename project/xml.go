@@ -455,7 +455,10 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 		pos := x.pos
 		switch e.Name.Local {
 		case "AttributeList":
-			return x.each(func(e xml.StartElement) error { return x.memberAttribute(&m, e) })
+			if err := x.each(func(e xml.StartElement) error { return x.memberAttribute(&m, e) }); err != nil || !inside {
+				return err
+			}
+			return x.leftOut(pos, m.Attributes)
 		case "Comment":
 			return x.first("MultiLanguageText", &m.Comment)
 		case "StartValue":
@@ -471,7 +474,15 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 				return err
 			}
 			return x.each(func(e xml.StartElement) error {
-				if e.Name.Local != "StartValue" { // a comment, or an attribute of one element
+				switch e.Name.Local {
+				case "StartValue":
+				case "AttributeList": // of one element
+					var of Member
+					if err := x.each(func(e xml.StartElement) error { return x.memberAttribute(&of, e) }); err != nil {
+						return err
+					}
+					return x.leftOut(pos, of.Attributes)
+				default: // a comment
 					return x.leave()
 				}
 				text, err := x.startValue(e)
@@ -556,6 +567,26 @@ func (x *xmlReader) addAttribute(to *[]Attribute, name, value string) error {
 	*to = append(*to, Attribute{Name: name, Value: value})
 	if !knownAttributes[fold(name)] {
 		return x.issue(x.pos, ReasonAttribute, cut(name)+" := "+quote(cut(value)))
+	}
+	return nil
+}
+
+// restricting are the attributes that say who may use a member.
+var restricting = map[string]bool{
+	"externalaccessible": true, "externalvisible": true, "externalwritable": true,
+	"userreadonly": true, "hmireadonly": true, "codereadonly": true,
+}
+
+// leftOut reports the restrictions among attributes that the model has no place for:
+// those of one element of an array, and those of a member of a type where the type is
+// used. Whoever writes to a controller has to know that there is one.
+func (x *xmlReader) leftOut(pos Position, as []Attribute) error {
+	for _, a := range as {
+		if restricting[fold(a.Name)] {
+			if err := x.issue(pos, ReasonAttribute, "only here: "+cut(a.Name)+" := "+quote(cut(a.Value))); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

@@ -28,9 +28,10 @@ The arrows follow the import graph (`go list -f '{{.Imports}}' ./...`).
 - **`model`** holds transport-agnostic value types. `model/codec` is its only module dependency.
 - **`server`** accepts COTP connections through go-cotp and answers jobs with the `wire` server codec from memory it holds. It does not import `client`.
 - **`project`** reads the source files and Openness XML of an engineering project. It imports the standard library only, no network code and no other package of this module.
-- **`gen`** writes Go code from a `project.Project`. It imports `project`, `internal/plctype` and `model/codec`, and no network code.
-- **`typed`** is imported by generated code. It reads through `client` and decodes with the offsets in the tags of the generated types. It has no function that writes.
-- **`internal/plctype`** has the Go type and the decoder for each Siemens type, so that `gen` and `typed` cannot differ.
+- **`gen`** writes Go code from a `project.Project`. It imports `project`, `internal/plctype`, `internal/marker` and `model/codec`, and no network code.
+- **`typed`** is imported by generated code. It reads through `client` and decodes with the offsets in the tags of the generated types. `typed/write.go` has the only write: `Writable.Write` through a `Writer`, which makes one write after the other ([ADR 0004](docs/adr/0004-writes-from-generated-code.md)).
+- **`internal/plctype`** has the Go type, the decoder and the encoder for each Siemens type, so that `gen` and `typed` cannot differ.
+- **`internal/marker`** has the layout marker, which `gen` compares with the project and `typed` with the controller.
 - **`internal/capture`** reads the recorded captures in `testdata/captures` for the tests of `wire`, `client` and `server`; no library package imports it.
 - **`interop`** carries the build tag `interop` and is excluded from normal builds. It uses `client`, `model` and `wire` through their public API.
 

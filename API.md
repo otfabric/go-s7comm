@@ -43,7 +43,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - **server** — In-memory S7 server for tests: Setup Communication, Read Var, Write Var
 - **project** — Offline reader for data blocks, user-defined types and tag tables from TIA Portal exports
 - **gen** — Offline generator of Go types and typed names from a project
-- **typed** — What generated code uses to read values: `ReadOnly[T]`
+- **typed** — What generated code uses: `ReadOnly[T]` to read a value, `Writable[T]` to write one that was listed
 - **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for s7comm-interop dual-server black-box tests
 
 There is no `transport` package. Live I/O uses go-cotp; go-tpkt is only a transitive dependency of go-cotp.
@@ -1153,11 +1153,12 @@ A manifest is a file that a person writes. It says what the sources do not, and 
 
 **Experimental:** the API of both packages, and the code that `gen` writes, may change in a minor release.
 
-`gen` writes one Go file from a `project.Project`. `typed` is what that file uses to read. `gen` works offline and imports no code that reaches a controller.
+`gen` writes one Go file from a `project.Project`. `typed` is what that file uses to read, and to write the values that you list. `gen` works offline and imports no code that reaches a controller.
 
 ```go
 func Generate(p *project.Project, m *project.Manifest, o Options) (*Code, error)
-// Options{Package, Names, Rename, Size}; Code{Source, Values, Omitted}
+// Options{Package, Names, Rename, Writable, Size}; Code{Source, Values, Omitted}
+func Marker(p *project.Project, m *project.Manifest, block string) ([5]uint32, error)
 
 func (r typed.ReadOnly[T]) Read(ctx context.Context, c *client.Client) (T, error)
 func (r typed.ReadOnly[T]) Name() string
@@ -1201,7 +1202,7 @@ What gets a name that can be read:
 | PLC tag without a usable address, past the process image (`:P`), or of a structure | | nothing |
 
 - **Nothing is left out in silence.** `Code.Omitted` and a comment at the end of the file name everything that cannot be read, with the reason.
-- **Read only.** Neither package has a function that writes. That holds for a `verified` layout too.
+- **Read only, unless you list a value.** `typed.ReadOnly` has no method that writes. What can be written, and what that takes, is under [Writes from generated code](#writes-from-generated-code).
 - **Offsets are those of `Project.Layout`.** The generator has no rules of its own: it takes places and steps of arrays from the layout and compares every value with it. An offset in the manifest that is not the computed one is a `project.ErrConflict`, and there is no code.
 - **Where it comes from.** The head of the file has the name and SHA-256 of each source and the words of the manifest. Each data block has the digest of its mapping and how its offsets are known. The tags have the names and types that the PLC has.
 - **The same sources and options give the same bytes**, in whatever order the sources were read. There is no date in the code, and no path but the names that were given to `project.Read`. A new export of XML has the time of the export in it, and so another SHA-256.
@@ -1219,7 +1220,72 @@ What gets a name that can be read:
 
   Two answers can mean both. The length has 16 bits, so a block of 65,536 bytes is never verified. And one byte more than an odd length may be that length rounded up: every recorded length is even. The recordings are seven data blocks of S7-300 CPUs; none shows what an S7-1200 or S7-1500 tells, or that it tells anything.
 - **`typed.Member`** takes a data block, and not a member of one: a member of a member is a `typed.ErrMapping`. Read the structure that has it.
-- **Attributes for access from outside** (`ExternalAccessible`, `ExternalWritable`) do not change what is written: the code only reads, by address, and the controller decides whether it answers.
+- **Attributes for access from outside** (`ExternalAccessible`, `ExternalWritable`) do not change what has a name to read with: a read is by address, and the controller decides whether it answers. For a value to write they count.
+
+### Writes from generated code
+
+**Experimental, and tested with simulators only.** No controller has taken part, so nothing here is ready for production. [ADR 0004](docs/adr/0004-writes-from-generated-code.md) has the reasons for each rule and what they cannot prevent.
+
+**This is no safety function.** The library checks that the layout fits. Your program decides whether a write may be made. Whether it is safe is for the PLC program and its interlocks.
+
+```go
+code, err := gen.Generate(p, manifest, gen.Options{
+	Package:  "plc",
+	Writable: []string{"Drive.Setpoint", "Drive.Axis[2].Target"},
+})
+```
+
+```go
+w := typed.NewWriter(c, func(ctx context.Context, op typed.Operation) error {
+	return allowed(op) // your rules, for op.Name and op.Value; nil permits this one write
+})
+outcome, err := plc.DriveSetpointWritable.Write(ctx, w, 25.5)
+```
+
+```go
+func NewWriter(c *client.Client, authorize func(context.Context, Operation) error) *Writer
+// Operation{Name, Block, At, Type, Value}
+func (w typed.Writable[T]) Write(ctx context.Context, wr *Writer, v T) (Outcome, error)
+func (w typed.Writable[T]) ReadOnly() ReadOnly[T]
+func (w *Writer) Unresolved() []string
+func (w *Writer) Resolve(name string)
+func (b typed.Block) CheckMarker(ctx context.Context, c *client.Client) error // reads only
+```
+
+**What can be listed:** one value of type Bool, an integer, a bit string, Real, LReal, Time or LTime, in a data block with a number and a `verified` layout. An element of an array and a member of a structure count too. There is no pattern. A value that cannot be written is a `gen.ErrNotWritable` with the reason, and there is no code. Reasons are, among others:
+
+- a restriction on the value, or on anything it lies in: a structure, an array, a type, the data block, which also must not be one of a safety program. `ExternalWritable := 'False'` on a structure holds for every value in it;
+- something in the data block, or in a type in it, that `project` did not understand (`Project.Issues`);
+- a whole data block, a structure, an array, a string, a date, a PLC tag.
+
+**The marker.** A data block with values to write ends with this member, always:
+
+```text
+LayoutMarker : Array[0..4] of DWord;
+```
+
+`gen.Marker` returns its five start values, and `gen.ErrNotWritable` has them when those in the project are not right. A person enters them in TIA Portal, and again after each change of the data block. They stand for the layout. Nothing in this module writes them.
+
+**Each write** does this, in this order, and stops with `not-sent` at the first thing that fails:
+
+| Step | Fails with |
+|---|---|
+| Encode the value: no NaN, no infinity, nothing that does not fit exactly | `typed.ErrValue` |
+| Ask the function of the `Writer`; without one nothing can be written | `typed.ErrNotAuthorized` |
+| Ask the controller for the length of the data block. Another length refuses; the right one permits nothing. Only the answer "no such service" (`0x8104`) goes on | `typed.ErrBlock`, `typed.ErrUnverified` |
+| Read the marker and compare it | `typed.ErrMarker`, `typed.ErrUnverified` |
+| Send one request with this value alone; a Bool as one bit | |
+
+| `Outcome` | Means |
+|---|---|
+| `acknowledged` | The controller reported success; the error is nil. It does not say that the value is still there, that the PLC program uses it, or that the process is in a safe state |
+| `refused` | The controller rejected it |
+| `unknown` | It was sent, and nothing says whether it was carried out. The error matches `client.ErrOutcomeUnknown` |
+| `not-sent` | No write was sent |
+
+- **Nothing is sent again after `unknown`.** The `Writer` refuses the value with `typed.ErrUnresolved` until you call `Resolve` with its name. Do that when you have found out what happened, and never in a loop that repeats writes. The memory is that of one `Writer`: use one for each controller, and keep it.
+- **Between the last check and the write there is time.** S7comm has no request that does both. A project that is loaded in that moment is not seen.
+- **A marker that nobody renewed is not seen either**, when the length stays the same: see [LIMITATIONS.md](LIMITATIONS.md#generated-code).
 
 ## Related docs
 

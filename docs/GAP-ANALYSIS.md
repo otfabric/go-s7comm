@@ -126,7 +126,7 @@ Each gap has the milestone that closes it and where its result will be verified.
 | P1 (closed by pull requests 2.1 and 2.3) | Offsets in the XML of TIA Portal Openness are not used, see P5; instance data blocks are left out | fixtures in `testdata/project`; [ADR 0001](adr/0001-project-model.md) |
 | P2 (closed by pull request 2.2) | System types (`IEC_TIMER` and others) have no size here, so a block with one gets no offsets | Siemens documents the length of 21; one real export agrees for the timer, 16 bytes; a measured case that can be kept is missing |
 | P5 | No Openness export with offsets that may be redistributed | somebody who can make one |
-| P3 (closed for reads by pull request 2.5a) | No generated Go code, no typed names. Open: names that can be written (2.5b) | golden files; compile and vet; the peers' servers with the bytes of s7-ground-truth |
+| P3 (closed by pull requests 2.5a, reads, and 2.5b, writes) | Open: writes with a real controller | golden files; compile and vet; the peers' servers with the bytes of s7-ground-truth; for what is open a bench with controllers |
 | P4 (closed by pull request 2.1 for the list of what was left out) | No comparison of two projects | golden files |
 
 ### S7commPlus (M2+)

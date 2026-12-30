@@ -1,0 +1,573 @@
+// SPDX-License-Identifier: MIT
+
+package typed_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"math"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/otfabric/go-s7comm/client"
+	"github.com/otfabric/go-s7comm/internal/marker"
+	"github.com/otfabric/go-s7comm/server"
+	"github.com/otfabric/go-s7comm/typed"
+	"github.com/otfabric/go-s7comm/wire"
+)
+
+// valveDB is a data block with a value of each kind, written down by hand.
+type valveDB struct {
+	Set    float32       `s7:"0.0" s7type:"Real" s7name:"Set"`
+	Open   bool          `s7:"4.0" s7type:"Bool" s7name:"Open"`
+	Close  bool          `s7:"4.1" s7type:"Bool" s7name:"Close"`
+	Limits limits        `s7:"6.0" s7type:"Struct" s7name:"Limits"`
+	Axis   [2]limits     `s7:"10.0" s7type:"Array[1..2] of Struct" s7step:"4.0" s7name:"Axis"`
+	Grid   [2][2]int8    `s7:"18.0" s7type:"Array[0..1,5..6] of SInt" s7step:"2.0 1.0" s7name:"Grid"`
+	Long   float64       `s7:"22.0" s7type:"LReal" s7name:"Long"`
+	Wait   time.Duration `s7:"30.0" s7type:"Time" s7name:"Wait"`
+	Name   string        `s7:"34.0" s7type:"String[4]" s7name:"Name"`
+	Slot   uint16        `s7:"40.0" s7type:"HW_IO" s7name:"Slot"`
+	Marker [5]uint32     `s7:"42.0" s7type:"Array[0..4] of DWord" s7step:"4.0" s7name:"LayoutMarker"`
+}
+
+type limits struct {
+	Low  int16 `s7:"0.0" s7type:"Int" s7name:"Low"`
+	High int16 `s7:"2.0" s7type:"Int" s7name:"High"`
+}
+
+const valveDigest = "bb337525069a1a44fbf3744afb876188c36b963b0489dedfb270d3b8ccf99917"
+
+func valveBlock() typed.Block {
+	return typed.Block{Name: "Valve", Number: 20, Size: 62, Layout: "verified", Digest: valveDigest}
+}
+
+var (
+	valve = typed.Whole[valveDB](valveBlock())
+	set   = typed.WritableMember[float32](valve, "0.0", "Set")
+	open  = typed.WritableMember[bool](valve, "4.0", "Open")
+	shut  = typed.WritableMember[bool](valve, "4.1", "Close")
+	high  = typed.WritableMember[int16](valve, "8.0", "Limits", "High")
+	low2  = typed.WritableMember[int16](valve, "14.0", "Axis", 2, "Low")
+	grid  = typed.WritableMember[int8](valve, "20.0", "Grid", 1, 5)
+	long  = typed.WritableMember[float64](valve, "22.0", "Long")
+	wait  = typed.WritableMember[time.Duration](valve, "30.0", "Wait")
+)
+
+func markerBytes(digest string) []byte {
+	var b []byte
+	for _, w := range marker.Of(digest) {
+		b = binary.BigEndian.AppendUint32(b, w)
+	}
+	return b
+}
+
+// wireTap counts the jobs that a client sends, by function, and can act on a write.
+type wireTap struct {
+	net.Conn
+	tap *tap
+}
+
+type tap struct {
+	writes, all atomic.Int32
+	lose        atomic.Bool // cut the connection after the write was sent
+}
+
+// A frame has TPKT (4), COTP DT (3), the S7 header (10) and the function.
+func (w wireTap) Write(b []byte) (int, error) {
+	job := len(b) > 17 && b[0] == 3 && b[7] == 0x32 && b[8] == byte(wire.ROSCTRJob) && b[17] == wire.FuncWriteVar
+	if len(b) > 17 && b[0] == 3 && b[7] == 0x32 {
+		w.tap.all.Add(1)
+	}
+	if !job {
+		return w.Conn.Write(b)
+	}
+	w.tap.writes.Add(1)
+	n, err := w.Conn.Write(b)
+	if w.tap.lose.Load() {
+		time.Sleep(50 * time.Millisecond) // the server carries it out
+		_ = w.Close()
+	}
+	return n, err
+}
+
+type plantSim struct {
+	srv   *server.Server
+	c     *client.Client
+	tap   *tap
+	image []byte
+}
+
+// tell makes the controller answer the length of a data block.
+func (p *plantSim) tell(t *testing.T, asked, number, size int) {
+	t.Helper()
+	info, err := wire.EncodeBlockInfoRecord(wire.BlockInfoData{Language: 5, SubBlockType: 0x0A, Number: number, MC7Size: size})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.srv.SetBlocks([]server.Block{{Type: wire.BlockTypeDB, Number: asked, Info: info}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (p *plantSim) put(t *testing.T, at int, b []byte) {
+	t.Helper()
+	if err := p.srv.Write(server.AreaDB, 20, at, b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (p *plantSim) bytes(t *testing.T) []byte {
+	t.Helper()
+	b, err := p.srv.Read(server.AreaDB, 20, 0, 62)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// sim starts a controller with the data block, its marker and its length. Every byte
+// before the marker is 0xA5, so that one that changes is seen.
+func sim(t *testing.T, readOnly bool, options ...client.Option) *plantSim {
+	t.Helper()
+	p := silent(t, readOnly, options...)
+	p.tell(t, 20, 20, 62)
+	return p
+}
+
+// silent is sim with a controller that has no service for the length of a block.
+func silent(t *testing.T, readOnly bool, options ...client.Option) *plantSim {
+	t.Helper()
+	srv, err := server.New(server.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := append(bytes.Repeat([]byte{0xA5}, 42), markerBytes(valveDigest)...)
+	if err := srv.RegisterDB(20, image, server.AreaOptions{ReadOnly: readOnly}); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), ln) }()
+	p := &plantSim{srv: srv, tap: &tap{}, image: image}
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return wireTap{conn, p.tap}, nil
+	}
+	p.c = client.New("127.0.0.1", append([]client.Option{client.WithPort(ln.Addr().(*net.TCPAddr).Port), client.WithRackSlot(0, 1), client.WithTimeout(time.Minute), client.WithDialer(dial)}, options...)...)
+	t.Cleanup(func() {
+		_ = p.c.Close()
+		_ = srv.Close()
+		if err := <-done; !errors.Is(err, server.ErrServerClosed) {
+			t.Errorf("serve: %v", err)
+		}
+	})
+	if err := p.c.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func always(context.Context, typed.Operation) error { return nil }
+
+// refused writes v and checks that no write was sent and nothing changed.
+func refused[T any](t *testing.T, name string, p *plantSim, wr *typed.Writer, w typed.Writable[T], v T, want ...error) {
+	t.Helper()
+	before, sent := p.bytes(t), p.tap.writes.Load()
+	outcome, err := w.Write(t.Context(), wr, v)
+	if outcome != typed.OutcomeNotSent || err == nil {
+		t.Errorf("%s: %s, %v", name, outcome, err)
+	}
+	for _, is := range want {
+		if !errors.Is(err, is) {
+			t.Errorf("%s: %v, want %v", name, err, is)
+		}
+	}
+	if n := p.tap.writes.Load() - sent; n != 0 || !bytes.Equal(before, p.bytes(t)) {
+		t.Errorf("%s: %d writes sent", name, n)
+	}
+}
+
+// written writes v and checks that one write was sent, and that no bit but those of
+// the value changed.
+func written[T comparable](t *testing.T, p *plantSim, wr *typed.Writer, w typed.Writable[T], v T, at int, value []byte, mask byte) {
+	t.Helper()
+	want, sent := p.bytes(t), p.tap.writes.Load()
+	for i, b := range value {
+		want[at+i] = want[at+i]&^mask | b&mask
+	}
+	outcome, err := w.Write(t.Context(), wr, v)
+	if outcome != typed.OutcomeAcknowledged || err != nil {
+		t.Fatalf("%s: %s, %v", w.Name(), outcome, err)
+	}
+	if got := p.bytes(t); !bytes.Equal(got, want) {
+		t.Errorf("%s:\n%x, want\n%x", w.Name(), got, want)
+	}
+	if n := p.tap.writes.Load() - sent; n != 1 {
+		t.Errorf("%s: %d writes sent", w.Name(), n)
+	}
+	if got, err := w.ReadOnly().Read(t.Context(), p.c); err != nil || got != v {
+		t.Errorf("%s: read %v, %v", w.Name(), got, err)
+	}
+}
+
+func TestWrite(t *testing.T) {
+	p := sim(t, false)
+	var asked []typed.Operation
+	wr := typed.NewWriter(p.c, func(_ context.Context, op typed.Operation) error {
+		asked = append(asked, op)
+		return nil
+	})
+	written(t, p, wr, set, 25.5, 0, []byte{0x41, 0xCC, 0, 0}, 0xFF)
+	written(t, p, wr, open, false, 4, []byte{0}, 0x01)
+	written(t, p, wr, shut, true, 4, []byte{0x02}, 0x02)
+	written(t, p, wr, shut, false, 4, []byte{0}, 0x02)
+	written(t, p, wr, high, -2, 8, []byte{0xFF, 0xFE}, 0xFF)
+	written(t, p, wr, low2, 300, 14, []byte{0x01, 0x2C}, 0xFF)
+	written(t, p, wr, grid, -1, 20, []byte{0xFF}, 0xFF)
+	written(t, p, wr, long, 1.5, 22, []byte{0x3F, 0xF8, 0, 0, 0, 0, 0, 0}, 0xFF)
+	written(t, p, wr, wait, -time.Millisecond, 30, []byte{0xFF, 0xFF, 0xFF, 0xFF}, 0xFF)
+	if len(asked) != 9 {
+		t.Fatalf("asked %d times for 9 writes", len(asked))
+	}
+	if op := asked[5]; op.Name != "Valve.Axis[2].Low" || op.At != "14.0" || op.Type != "Int" || op.Value != int16(300) || op.Block != valveBlock() {
+		t.Errorf("%+v", op)
+	}
+	if asked[6].Name != "Valve.Grid[1][5]" || asked[1].At != "4.0" || asked[1].Type != "Bool" || asked[8].Type != "Time" {
+		t.Errorf("%+v", asked)
+	}
+}
+
+// The evidence for a write. Only the right marker permits one, and only when nothing
+// contradicts it.
+func TestWriteEvidence(t *testing.T) {
+	stale := markerBytes(strings.Repeat("0", 64))
+	version := markerBytes(valveDigest)
+	version[3]++
+	for _, test := range []struct {
+		name   string
+		change func(*testing.T, *plantSim)
+		want   error // nil: the write is sent
+	}{
+		{"the right marker and length", func(*testing.T, *plantSim) {}, nil},
+		{"another length", func(t *testing.T, p *plantSim) { p.tell(t, 20, 20, 64) }, typed.ErrBlock},
+		{"a shorter one", func(t *testing.T, p *plantSim) { p.tell(t, 20, 20, 61) }, typed.ErrBlock},
+		{"the length of another block", func(t *testing.T, p *plantSim) { p.tell(t, 20, 21, 62) }, typed.ErrUnverified},
+		{"no such block among others", func(t *testing.T, p *plantSim) { p.tell(t, 21, 21, 62) }, typed.ErrUnverified},
+		{"the right length and no marker", func(t *testing.T, p *plantSim) { p.put(t, 42, make([]byte, 20)) }, typed.ErrMarker},
+		{"the right length and other values", func(t *testing.T, p *plantSim) { p.put(t, 42, bytes.Repeat([]byte{0xA5}, 20)) }, typed.ErrMarker},
+		{"the right length and a stale marker", func(t *testing.T, p *plantSim) { p.put(t, 42, stale) }, typed.ErrMarker},
+		{"a marker of another version", func(t *testing.T, p *plantSim) { p.put(t, 42, version) }, typed.ErrMarker},
+		{"one bit of the marker changed", func(t *testing.T, p *plantSim) { p.put(t, 61, []byte{version[19] ^ 1}) }, typed.ErrMarker},
+		{"a stale marker and another length", func(t *testing.T, p *plantSim) { p.put(t, 42, stale); p.tell(t, 20, 20, 64) }, typed.ErrBlock},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			p := sim(t, false)
+			wr := typed.NewWriter(p.c, always)
+			test.change(t, p)
+			if test.want == nil {
+				written(t, p, wr, set, 1, 0, []byte{0x3F, 0x80, 0, 0}, 0xFF)
+				return
+			}
+			refused(t, test.name, p, wr, set, 1, test.want)
+		})
+	}
+}
+
+// A controller that has no service for the length contradicts nothing. It is the marker
+// that permits the write, and here too nothing else does.
+func TestWriteWithoutLength(t *testing.T) {
+	p := silent(t, false)
+	wr := typed.NewWriter(p.c, always)
+	if err := valveBlock().Check(t.Context(), p.c); !errors.Is(err, typed.ErrUnverified) {
+		t.Fatalf("the controller told a length: %v", err)
+	}
+	written(t, p, wr, set, 1, 0, []byte{0x3F, 0x80, 0, 0}, 0xFF)
+	p.put(t, 42, make([]byte, 20))
+	refused(t, "no marker", p, wr, set, 2, typed.ErrMarker)
+	b := valveBlock()
+	b.Number = 99
+	gone := typed.WritableMember[float32](typed.Whole[valveDB](b), "0.0", "Set")
+	refused(t, "a marker that cannot be read", p, wr, gone, 1, typed.ErrUnverified)
+}
+
+// The checks are made for each write: a project that is loaded in between is seen.
+func TestWriteChecksEachTime(t *testing.T) {
+	p := sim(t, false)
+	wr := typed.NewWriter(p.c, always)
+	written(t, p, wr, set, 1, 0, []byte{0x3F, 0x80, 0, 0}, 0xFF)
+	p.put(t, 42, markerBytes(strings.Repeat("1", 64)))
+	refused(t, "after a load", p, wr, set, 2, typed.ErrMarker)
+	p.put(t, 42, markerBytes(valveDigest))
+	written(t, p, wr, set, 2, 0, []byte{0x40, 0, 0, 0}, 0xFF)
+}
+
+func TestWriteValue(t *testing.T) {
+	p := sim(t, false)
+	never := typed.NewWriter(p.c, func(context.Context, typed.Operation) error {
+		t.Error("asked to authorize what is no value")
+		return nil
+	})
+	sent := p.tap.all.Load()
+	refused(t, "NaN", p, never, set, float32(math.NaN()), typed.ErrValue)
+	refused(t, "infinity", p, never, set, float32(math.Inf(1)), typed.ErrValue)
+	refused(t, "infinity of 8 bytes", p, never, long, math.Inf(-1), typed.ErrValue)
+	refused(t, "a part of a millisecond", p, never, wait, time.Microsecond, typed.ErrValue)
+	refused(t, "too long a time", p, never, wait, 25*24*time.Hour, typed.ErrValue)
+	if n := p.tap.all.Load() - sent; n != 0 {
+		t.Errorf("%d requests for values that are none", n)
+	}
+}
+
+func TestAuthorize(t *testing.T) {
+	p := sim(t, false)
+	sent := p.tap.all.Load()
+	no := errors.New("not in this mode")
+	refused(t, "refused", p, typed.NewWriter(p.c, func(context.Context, typed.Operation) error { return no }), set, 1, typed.ErrNotAuthorized, no)
+	refused(t, "no function", p, typed.NewWriter(p.c, nil), set, 1, typed.ErrNotAuthorized)
+	refused(t, "the zero Writer", p, &typed.Writer{}, set, 1, typed.ErrNotAuthorized)
+	refused(t, "no Writer", p, nil, set, 1, typed.ErrNotAuthorized)
+	if n := p.tap.all.Load() - sent; n != 0 {
+		t.Errorf("%d requests without an authorization", n)
+	}
+	// It may use the client and the Writer.
+	var wr *typed.Writer
+	wr = typed.NewWriter(p.c, func(ctx context.Context, op typed.Operation) error {
+		if op.Name != set.Name() {
+			return nil
+		}
+		if _, err := shut.Write(ctx, wr, true); err != nil {
+			return err
+		}
+		return op.Block.CheckMarker(ctx, p.c)
+	})
+	if outcome, err := set.Write(t.Context(), wr, 1); outcome != typed.OutcomeAcknowledged || err != nil {
+		t.Errorf("%s, %v", outcome, err)
+	}
+}
+
+// A client that may only read refuses a write before anything is asked or sent.
+func TestReadOnlyClient(t *testing.T) {
+	p := sim(t, false, client.WithAllowedJobs(wire.FuncReadVar))
+	sent := p.tap.all.Load()
+	refused(t, "a client that may only read", p, typed.NewWriter(p.c, func(context.Context, typed.Operation) error {
+		t.Error("asked")
+		return nil
+	}), set, 1)
+	if n := p.tap.all.Load() - sent; n != 0 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+func TestWriteRefusedByController(t *testing.T) {
+	p := sim(t, true)
+	wr := typed.NewWriter(p.c, always)
+	for range 2 { // it is no unknown outcome: the next one is sent
+		outcome, err := set.Write(t.Context(), wr, 1)
+		refusal, ok := errors.AsType[*wire.S7Error](err)
+		if outcome != typed.OutcomeRefused || !ok || refusal.Code != wire.RetCodeAccessFault {
+			t.Errorf("%s, %v", outcome, err)
+		}
+	}
+	if n := p.tap.writes.Load(); n != 2 || !bytes.Equal(p.bytes(t), p.image) || len(wr.Unresolved()) != 0 {
+		t.Errorf("%d writes, %v", n, wr.Unresolved())
+	}
+}
+
+// The answer to a write is lost. It was carried out, and nobody can know. No other
+// one is sent until somebody says that it is resolved.
+func TestWriteUnknown(t *testing.T) {
+	p := sim(t, false)
+	wr := typed.NewWriter(p.c, always)
+	p.tap.lose.Store(true)
+	outcome, err := set.Write(t.Context(), wr, 1)
+	if outcome != typed.OutcomeUnknown || !errors.Is(err, client.ErrOutcomeUnknown) || p.tap.writes.Load() != 1 {
+		t.Fatalf("%s, %v, %d writes", outcome, err, p.tap.writes.Load())
+	}
+	if got := p.bytes(t); !bytes.Equal(got[:4], []byte{0x3F, 0x80, 0, 0}) {
+		t.Errorf("the server did not carry it out: %x", got[:4])
+	}
+	p.tap.lose.Store(false)
+	if err := p.c.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, "the same value again", p, wr, set, 1, typed.ErrUnresolved)
+	refused(t, "another value", p, wr, set, 2, typed.ErrUnresolved)
+	if got := wr.Unresolved(); !slices.Equal(got, []string{"Valve.Set"}) {
+		t.Errorf("%v", got)
+	}
+	written(t, p, wr, high, 5, 8, []byte{0, 5}, 0xFF) // another place
+	wr.Resolve("Valve.High")                          // not this one
+	refused(t, "after Resolve of another one", p, wr, set, 1, typed.ErrUnresolved)
+	wr.Resolve(set.Name())
+	written(t, p, wr, set, 2, 0, []byte{0x40, 0, 0, 0}, 0xFF)
+}
+
+// Two writes at once: the second waits, and sees that the first has no outcome.
+func TestWriteUnknownAtOnce(t *testing.T) {
+	p := sim(t, false)
+	p.tap.lose.Store(true)
+	var both sync.WaitGroup
+	both.Add(2)
+	wr := typed.NewWriter(p.c, func(context.Context, typed.Operation) error {
+		both.Done()
+		both.Wait() // both are past the first look at what is unresolved
+		return nil
+	})
+	outcomes := make(chan typed.Outcome, 2)
+	for range 2 {
+		go func() {
+			o, err := set.Write(context.Background(), wr, 1)
+			if (o == typed.OutcomeNotSent) != errors.Is(err, typed.ErrUnresolved) {
+				t.Errorf("%s, %v", o, err)
+			}
+			outcomes <- o
+		}()
+	}
+	got := []typed.Outcome{<-outcomes, <-outcomes}
+	slices.Sort(got)
+	if n := p.tap.writes.Load(); n != 1 || !slices.Equal(got, []typed.Outcome{typed.OutcomeNotSent, typed.OutcomeUnknown}) {
+		t.Errorf("%d writes, %v", n, got)
+	}
+}
+
+// A value that needs two requests is not written: the second can be refused after the
+// first was carried out.
+func TestWriteSmallPDU(t *testing.T) {
+	p := silent(t, false, client.WithMaxPDU(35))
+	if n := p.c.PDUSize(); n != 35 {
+		t.Fatalf("a PDU of %d bytes", n)
+	}
+	wr := typed.NewWriter(p.c, always)
+	refused(t, "8 bytes", p, wr, long, 1.5, typed.ErrMapping)
+	written(t, p, wr, set, 1, 0, []byte{0x3F, 0x80, 0, 0}, 0xFF)
+	p = silent(t, false, client.WithMaxPDU(36))
+	written(t, p, typed.NewWriter(p.c, always), long, 1.5, 22, []byte{0x3F, 0xF8, 0, 0, 0, 0, 0, 0}, 0xFF)
+}
+
+func TestWriteGivenUp(t *testing.T) {
+	p := sim(t, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	wr := typed.NewWriter(p.c, func(context.Context, typed.Operation) error { cancel(); return nil })
+	if outcome, err := set.Write(ctx, wr, 1); outcome != typed.OutcomeNotSent || !errors.Is(err, context.Canceled) || p.tap.writes.Load() != 0 {
+		t.Errorf("%s, %v", outcome, err)
+	}
+	// While another write has the turn.
+	hold := make(chan struct{})
+	slow := typed.NewWriter(p.c, always)
+	release := typed.HoldTurn(slow)
+	go func() { time.Sleep(20 * time.Millisecond); close(hold) }()
+	ctx, cancel = context.WithCancel(t.Context())
+	go func() { <-hold; cancel() }()
+	if outcome, err := set.Write(ctx, slow, 1); outcome != typed.OutcomeNotSent || !errors.Is(err, context.Canceled) || p.tap.writes.Load() != 0 {
+		t.Errorf("%s, %v", outcome, err)
+	}
+	release()
+	_ = p.c.Close()
+	if outcome, err := set.Write(t.Context(), slow, 1); outcome != typed.OutcomeNotSent || !errors.Is(err, client.ErrNotConnected) {
+		t.Errorf("a closed client: %s, %v", outcome, err)
+	}
+}
+
+func TestCheckMarker(t *testing.T) {
+	p := sim(t, false)
+	if err := valveBlock().CheckMarker(t.Context(), p.c); err != nil {
+		t.Error(err)
+	}
+	for name, change := range map[string]func(*typed.Block){
+		"no digest": func(b *typed.Block) { b.Digest = "" }, "too short": func(b *typed.Block) { b.Size = 20 },
+		"too long": func(b *typed.Block) { b.Size = 65536 }, "no number": func(b *typed.Block) { b.Number = 0 },
+	} {
+		b := valveBlock()
+		change(&b)
+		if err := b.CheckMarker(t.Context(), nil); !errors.Is(err, typed.ErrMapping) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if n := p.tap.writes.Load(); n != 0 {
+		t.Errorf("%d writes", n)
+	}
+}
+
+// What cannot be a writable value is refused before anything is asked or sent.
+func TestWritableMapping(t *testing.T) {
+	block := func(change func(*typed.Block)) typed.ReadOnly[valveDB] {
+		b := valveBlock()
+		change(&b)
+		return typed.Whole[valveDB](b)
+	}
+	type unmarked struct {
+		Set  float32 `s7:"0.0" s7type:"Real" s7name:"Set"`
+		Next int16   `s7:"4.0" s7type:"Int" s7name:"Next"`
+	}
+	type named struct {
+		Set    float32    `s7:"0.0" s7type:"Real" s7name:"Set"`
+		Marker [5]float32 `s7:"4.0" s7type:"Array[0..4] of Real" s7step:"4.0" s7name:"LayoutMarker"`
+	}
+	type first struct {
+		Marker [5]uint32 `s7:"0.0" s7type:"Array[0..4] of DWord" s7step:"4.0" s7name:"LayoutMarker"`
+		Set    float32   `s7:"20.0" s7type:"Real" s7name:"Set"`
+	}
+	small := func(size int) typed.Block {
+		return typed.Block{Name: "B", Number: 1, Size: size, Layout: "verified", Digest: valveDigest}
+	}
+	attempt := func(w typed.Writable[float32]) error {
+		o, err := w.Write(context.Background(), typed.NewWriter(nil, always), 1)
+		if o != typed.OutcomeNotSent {
+			t.Error(o)
+		}
+		return err
+	}
+	whole := func(b typed.ReadOnly[valveDB]) error {
+		return attempt(typed.WritableMember[float32](b, "0.0", "Set"))
+	}
+	for name, err := range map[string]error{
+		"computed":             whole(block(func(b *typed.Block) { b.Layout = "computed" })),
+		"no layout":            whole(block(func(b *typed.Block) { b.Layout = "" })),
+		"a longer block":       whole(block(func(b *typed.Block) { b.Size = 64 })),
+		"a wrong block":        whole(block(func(b *typed.Block) { b.Number = 0 })),
+		"the zero block":       whole(typed.ReadOnly[valveDB]{}),
+		"the zero value":       attempt(typed.Writable[float32]{}),
+		"no marker":            attempt(typed.WritableMember[float32](typed.Whole[unmarked](small(6)), "0.0", "Set")),
+		"a marker of Real":     attempt(typed.WritableMember[float32](typed.Whole[named](small(24)), "0.0", "Set")),
+		"a marker before it":   attempt(typed.WritableMember[float32](typed.Whole[first](small(24)), "20.0", "Set")),
+		"another place":        attempt(typed.WritableMember[float32](valve, "4.0", "Set")),
+		"no place":             attempt(typed.WritableMember[float32](valve, "", "Set")),
+		"the whole block":      attempt(typed.WritableMember[float32](valve, "0.0")),
+		"a structure":          attempt(typed.WritableMember[float32](valve, "6.0", "Limits")),
+		"an array":             attempt(typed.WritableMember[float32](valve, "10.0", "Axis")),
+		"a row":                attempt(typed.WritableMember[float32](valve, "18.0", "Grid", 0)),
+		"no member":            attempt(typed.WritableMember[float32](valve, "0.0", "set")),
+		"below the array":      attempt(typed.WritableMember[float32](valve, "10.0", "Axis", 0, "Low")),
+		"past the array":       attempt(typed.WritableMember[float32](valve, "18.0", "Axis", 3, "Low")),
+		"an index of none":     attempt(typed.WritableMember[float32](valve, "0.0", "Set", 0)),
+		"a member of a value":  attempt(typed.WritableMember[float32](valve, "0.0", "Set", "x")),
+		"another path":         attempt(typed.WritableMember[float32](valve, "0.0", 1.5)),
+		"a string":             attempt(typed.WritableMember[float32](valve, "34.0", "Name")),
+		"hardware":             attempt(typed.WritableMember[float32](valve, "40.0", "Slot")),
+		"another type":         attempt(typed.WritableMember[float32](valve, "8.0", "Limits", "High")),
+		"the marker":           attempt(typed.WritableMember[float32](valve, "42.0", "LayoutMarker")),
+		"a member of a member": attempt(typed.WritableMember[float32](typed.Member[limits](valve, "Limits"), "0.0", "Low")),
+	} {
+		if !errors.Is(err, typed.ErrMapping) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	o, err := typed.WritableMember[uint32](valve, "46.0", "LayoutMarker", 1).Write(context.Background(), typed.NewWriter(nil, always), 1)
+	if o != typed.OutcomeNotSent || !errors.Is(err, typed.ErrMapping) || !strings.Contains(err.Error(), "the marker itself") {
+		t.Errorf("a word of the marker: %s, %v", o, err)
+	}
+}

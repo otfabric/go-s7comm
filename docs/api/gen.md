@@ -18,7 +18,9 @@ A program then says
 
 It works offline, and the same sources and options give the same code, byte for byte. Every offset in the code is the one that project.Layout has; none is worked out here. What has no known place gets no name that could be read, and Code.Omitted and a comment at the end of the file say what that is and why.
 
-Every name can be read and not written. The code says how the offsets of a data block are known, and carries the digest of its mapping. It cannot say what a controller runs.
+Every name can be read and not written. Options.Writable lists the values that get a second name, to write with. Each needs offsets that are verified, no restriction in the project on it or on anything it lies in, and a marker of the layout at the end of its data block, whose start values come from Marker. What does not have all of this is an error. That a value is there says nothing about whether a write is permitted or safe: see package typed.
+
+The code says how the offsets of a data block are known, and carries the digest of its mapping. It cannot say what a controller runs.
 
 This package is experimental: its API and the code that it writes may change in a minor release.
 
@@ -29,6 +31,12 @@ const DefaultSize = 8 << 20
 ```
 
 DefaultSize is what Options.Size is when it is 0.
+
+```go
+const MarkerName = marker.Name
+```
+
+MarkerName is the name of the member that a data block with writable values ends with. Its type is Array\[0..4] of DWord.
 
 ## Variables
 
@@ -43,6 +51,24 @@ var (
 ```
 
 The kinds of errors of Generate, for errors.Is. It also returns those of project.Layout.
+
+```go
+var ErrNotWritable = errors.New("gen: not writable")
+```
+
+ErrNotWritable: a value in Options.Writable cannot be written, or a data block has no place for a marker. The text says why.
+
+## Functions
+
+### func Marker
+
+```go
+func Marker(p *project.Project, m *project.Manifest, block string) ([marker.Words]uint32, error)
+```
+
+Marker returns the start values for the member LayoutMarker of a data block. A person enters them in TIA Portal, and again after each change of the data block: they stand for its layout, with the member itself, and not for its start values.
+
+The error matches ErrNotWritable when the layout is not a verified one with a number, or when the data block does not end with such a member.
 
 ## Types
 
@@ -100,6 +126,11 @@ type Options struct {
 	// A name with a point, a bracket or a quotation mark in it is in quotation marks:
 	// Motor."a.b". An entry for which there is nothing is an error.
 	Rename map[string]string
+	// Writable are the values that the code can also write, each with its full name,
+	// such as Motor.Speed, Motor.Limits.High or Motor.Axis[1].Position. Nothing is
+	// there by itself, and there is no pattern. One that cannot be written is an
+	// error with the reason, ErrNotWritable. See the package documentation.
+	Writable []string
 	// Size is the most bytes that the code can have; DefaultSize when it is 0.
 	Size int
 }
@@ -114,6 +145,8 @@ type Value struct {
 	Name  string // in the PLC: a block, a block and a member of it, or a tag
 	Go    string
 	State project.State // how its place is known: computed, verified or given
+	// Writable: this name writes the value. The one that reads it is another.
+	Writable bool
 }
 ```
 

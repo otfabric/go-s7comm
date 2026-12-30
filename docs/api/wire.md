@@ -1076,6 +1076,10 @@ type S7Error struct {
 	Class   byte
 	Code    byte
 	Message string
+	// ParamCode is the 16-bit error code in the parameters of an answer to a user
+	// data request, such as 0xD209 for a block that is not there; 0 when there is
+	// none. Such an answer often has an item return code as well, which is then Code.
+	ParamCode uint16
 }
 ```
 

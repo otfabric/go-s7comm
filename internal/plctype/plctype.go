@@ -8,6 +8,7 @@ package plctype
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -22,7 +23,8 @@ type Elementary struct {
 	Type reflect.Type
 	Size int // in bytes; 1 for a Bool
 
-	parse func([]byte) (reflect.Value, error) // nil for a Bool
+	parse  func([]byte) (reflect.Value, error) // nil for a Bool
+	encode func(any) ([]byte, error)           // nil for what package typed does not write
 }
 
 // Bool reports whether a value is one bit.
@@ -30,6 +32,14 @@ func (e Elementary) Bool() bool { return e.parse == nil }
 
 // Parse decodes the Size bytes of a value that is not a Bool.
 func (e Elementary) Parse(b []byte) (reflect.Value, error) { return e.parse(b) }
+
+// Writable reports whether a value of the type can be encoded: Bool, the integers,
+// the bit strings, Real, LReal, Time and LTime.
+func (e Elementary) Writable() bool { return e.encode != nil }
+
+// Encode returns the Size bytes of a value of e.Type; a Bool is one byte, 0 or 1. It
+// refuses what is no value of the type, and NaN and infinity.
+func (e Elementary) Encode(v any) ([]byte, error) { return e.encode(v) }
 
 func of[T any](size int, parse func([]byte) (T, error)) Elementary {
 	t := reflect.TypeFor[T]()
@@ -39,20 +49,42 @@ func of[T any](size int, parse func([]byte) (T, error)) Elementary {
 	}}
 }
 
+// both is of for a type that can be written.
+func both[T any](size int, parse func([]byte) (T, error), encode func(T) ([]byte, error)) Elementary {
+	e := of(size, parse)
+	e.encode = func(v any) ([]byte, error) { return encode(v.(T)) }
+	return e
+}
+
+// always makes an encoder of one that takes every value.
+func always[T any](encode func(T) []byte) func(T) ([]byte, error) {
+	return func(v T) ([]byte, error) { return encode(v), nil }
+}
+
+// finite makes an encoder that refuses NaN and infinity.
+func finite[T float32 | float64](encode func(T) []byte) func(T) ([]byte, error) {
+	return func(v T) ([]byte, error) {
+		if f := float64(v); math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, fmt.Errorf("%w: %v", codec.ErrOutOfRange, v)
+		}
+		return encode(v), nil
+	}
+}
+
 func named(name string, e Elementary) Elementary {
 	e.Go = name
 	return e
 }
 
 var elementary = map[string]Elementary{
-	"Bool": {Go: "bool", Type: reflect.TypeFor[bool](), Size: 1},
-	"Byte": of(1, codec.ParseByte), "USInt": of(1, codec.ParseUSInt), "SInt": of(1, codec.ParseSInt),
-	"Word": of(2, codec.ParseWord), "UInt": of(2, codec.ParseUInt), "Int": of(2, codec.ParseInt),
-	"DWord": of(4, codec.ParseDWord), "UDInt": of(4, codec.ParseUDInt), "DInt": of(4, codec.ParseDInt),
-	"LWord": of(8, codec.ParseLWord), "ULInt": of(8, codec.ParseULInt), "LInt": of(8, codec.ParseLInt),
-	"Real": of(4, codec.ParseReal), "LReal": of(8, codec.ParseLReal),
+	"Bool": {Go: "bool", Type: reflect.TypeFor[bool](), Size: 1, encode: func(v any) ([]byte, error) { return codec.EncodeBool(v.(bool)), nil }},
+	"Byte": both(1, codec.ParseByte, always(codec.EncodeByte)), "USInt": both(1, codec.ParseUSInt, always(codec.EncodeUSInt)), "SInt": both(1, codec.ParseSInt, always(codec.EncodeSInt)),
+	"Word": both(2, codec.ParseWord, always(codec.EncodeWord)), "UInt": both(2, codec.ParseUInt, always(codec.EncodeUInt)), "Int": both(2, codec.ParseInt, always(codec.EncodeInt)),
+	"DWord": both(4, codec.ParseDWord, always(codec.EncodeDWord)), "UDInt": both(4, codec.ParseUDInt, always(codec.EncodeUDInt)), "DInt": both(4, codec.ParseDInt, always(codec.EncodeDInt)),
+	"LWord": both(8, codec.ParseLWord, always(codec.EncodeLWord)), "ULInt": both(8, codec.ParseULInt, always(codec.EncodeULInt)), "LInt": both(8, codec.ParseLInt, always(codec.EncodeLInt)),
+	"Real": both(4, codec.ParseReal, finite(codec.EncodeReal)), "LReal": both(8, codec.ParseLReal, finite(codec.EncodeLReal)),
 	"Char": named("byte", of(1, codec.ParseChar)), "WChar": named("rune", of(2, codec.ParseWChar)),
-	"S5Time": of(2, codec.ParseS5Time), "Time": of(4, codec.ParseTime), "LTime": of(8, codec.ParseLTime),
+	"S5Time": of(2, codec.ParseS5Time), "Time": both(4, codec.ParseTime, codec.EncodeTime), "LTime": both(8, codec.ParseLTime, always(codec.EncodeLTime)),
 	"Time_Of_Day": of(4, codec.ParseTimeOfDay), "LTime_Of_Day": of(8, codec.ParseLTimeOfDay),
 	"Date": of(2, codec.ParseDate), "Date_And_Time": of(8, codec.ParseDateAndTime),
 	"LDT": of(8, codec.ParseLDT), "DTL": of(12, codec.ParseDTL),
@@ -86,6 +118,9 @@ func Lookup(t project.Type) (Elementary, bool) {
 		return of(2*n+4, func(b []byte) (string, error) { return codec.ParseWString(b, n) }), n > 0
 	default:
 		e, ok := elementary[base]
+		if base != t.Name {
+			e.encode = nil // the identifier of a piece of hardware is no value to set
+		}
 		return e, ok
 	}
 }

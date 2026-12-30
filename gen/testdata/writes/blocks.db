@@ -1,0 +1,29 @@
+DATA_BLOCK "Drive"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      Setpoint : Real;
+      Ramp : Real;
+      Enable : Bool;
+      Reset : Bool;
+      Status { ExternalWritable := 'False'} : Struct
+         Running : Bool;
+         Hours : DInt;
+         Last : Struct
+            Fault : Int;
+         END_STRUCT;
+      END_STRUCT;
+      Axis : Array[1..2] of "UT_Joint";
+      Grid : Array[0..1, -1..1] of Int;
+      Hold : Time := T#5s;
+      Name : String[6];
+      LayoutMarker { ExternalWritable := 'False'} : Array[0..4] of DWord;
+   END_STRUCT;
+BEGIN
+   LayoutMarker[0] := 16#53374D01;
+   LayoutMarker[1] := 16#310C25D9;
+   LayoutMarker[2] := 16#ED898D74;
+   LayoutMarker[3] := 16#F49876CF;
+   LayoutMarker[4] := 16#39E3FD13;
+END_DATA_BLOCK

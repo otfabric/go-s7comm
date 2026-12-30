@@ -1,0 +1,35 @@
+{
+  "format": "s7-manifest/1",
+  "source": "worked out by hand for the tests",
+  "family": "S7-1500",
+  "blocks": {
+    "Drive": {
+      "number": 20,
+      "size": 102,
+      "offsets": {
+        "Setpoint": "0.0",
+        "Ramp": "4.0",
+        "Enable": "8.0",
+        "Reset": "8.1",
+        "Status": "10.0",
+        "Status.Running": "10.0",
+        "Status.Hours": "12.0",
+        "Status.Last": "16.0",
+        "Status.Last.Fault": "16.0",
+        "Axis": "18.0",
+        "Axis[2]": "38.0",
+        "Axis[1].Target": "18.0",
+        "Axis[1].Actual": "26.0",
+        "Axis[1].\"Max. speed\"": "34.0",
+        "Axis[1].Tool": "36.0",
+        "Axis[1].Tool.Number": "36.0",
+        "Axis[1].Tool.Locked": "37.0",
+        "Grid": "58.0",
+        "Grid[1,1]": "68.0",
+        "Hold": "70.0",
+        "Name": "74.0",
+        "LayoutMarker": "82.0"
+      }
+    }
+  }
+}

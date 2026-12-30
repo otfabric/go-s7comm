@@ -25,6 +25,7 @@ type plan struct {
 	count, step, low int
 	fields           []field
 	value            plctype.Elementary
+	text             string // of the type of value
 }
 
 type field struct {
@@ -103,7 +104,7 @@ func (ps planner) element(rt reflect.Type, t project.Type) (*plan, error) {
 	if rt != e.Type {
 		return nil, fmt.Errorf("%s for a %s", rt, plctype.Text(t))
 	}
-	p := &plan{typ: rt, value: e, bits: e.Size * 8}
+	p := &plan{typ: rt, value: e, bits: e.Size * 8, text: plctype.Text(t)}
 	if e.Bool() {
 		p.bits = 1
 	}
