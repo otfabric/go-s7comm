@@ -255,12 +255,14 @@ func (c Config) withDefaults() (Config, error) {
 
 // Server answers S7 communication on ISO-on-TCP (RFC 1006) from memory it
 // holds: Setup Communication, Read Var and Write Var on the registered areas.
-// Other jobs and user data (SZL, blocks, control) get header error 0x8104
-// (service not implemented). It accepts any rack, slot and TSAP unless
+// With values from SetIdentity, SetCPUState, SetSZL and SetBlocks it answers
+// SZL reads and block counts, lists and info. Other jobs and user data get
+// error 0x8104 (service not implemented). It accepts any rack, slot and TSAP unless
 // Config.Admit decides otherwise.
 type Server struct {
 	cfg Config
 	mem *memory
+	eng engineering
 
 	mu        sync.Mutex
 	listeners map[net.Listener]struct{}

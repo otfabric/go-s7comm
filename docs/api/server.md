@@ -8,7 +8,7 @@ import "github.com/otfabric/go-s7comm/server"
 
 Package server is an S7 communication server for tests: it holds data blocks, inputs, outputs, markers, timers and counters in memory and answers classic S7 clients on ISO-on-TCP (RFC 1006, COTP TP0 through go-cotp).
 
-It answers Setup Communication, Read Var and Write Var (S7ANY items, and DBREAD items as S7-400 CPUs take them, read only) with the item return codes, header errors and data transport sizes Siemens defines (STEP 7, Use of FETCH/WRITE; Wireshark's s7comm dissector names them the same way): 0x0A object does not exist, 0x05 invalid address, 0x06 data type not supported, 0x07 data type inconsistent, 0x03 accessing the object not allowed (read-only area, timers, counters); header error 0x8500 for an answer past the PDU and 0x8104 (service not implemented) for other jobs and user data. It accepts any rack, slot and TSAP unless Config.Admit refuses the connection. A PDU whose header cannot be read closes the connection. It is test infrastructure, not a PLC: there is no program, timers and counters do not run, and there is no password protection and no TLS. Config.Admit, Config.CheckRead and Config.OnWrite are the application's decision points (admission, each read item, each write item), and Config.OnConnection and Config.OnRequest report its decisions and refusals as typed facts; SECURITY.md documents them. For every Setup Communication, Read Var and Write Var job recorded from real S7-300, S7-400 and S7-1200 CPUs (testdata/captures) it gives the CPU's answer byte for byte.
+It answers Setup Communication, Read Var and Write Var (S7ANY items, and DBREAD items as S7-400 CPUs take them, read only) with the item return codes, header errors and data transport sizes Siemens defines (STEP 7, Use of FETCH/WRITE; Wireshark's s7comm dissector names them the same way): 0x0A object does not exist, 0x05 invalid address, 0x06 data type not supported, 0x07 data type inconsistent, 0x03 accessing the object not allowed (read-only area, timers, counters); header error 0x8500 for an answer past the PDU and 0x8104 (service not implemented) for other jobs and user data. Once the application has given the values (SetIdentity, SetCPUState, SetSZL, SetBlocks) it also answers reads of system status lists and block counts, lists and info. It accepts any rack, slot and TSAP unless Config.Admit refuses the connection. A PDU whose header cannot be read closes the connection. It is test infrastructure, not a PLC: there is no program, timers and counters do not run, and there is no password protection and no TLS. Config.Admit, Config.CheckRead and Config.OnWrite are the application's decision points (admission, each read item, each write item), and Config.OnConnection and Config.OnRequest report its decisions and refusals as typed facts; SECURITY.md documents them. For every Setup Communication, Read Var and Write Var job recorded from real S7-300, S7-400 and S7-1200 CPUs (testdata/captures) it gives the CPU's answer byte for byte.
 
 	srv, err := server.New(server.Config{})
 	if err != nil { ... }
@@ -152,6 +152,21 @@ type AreaOptions struct {
 ```
 
 AreaOptions are the properties of a registered area.
+
+### type Block
+
+```go
+type Block struct {
+	Type   byte // wire.BlockType*
+	Number int  // 0 to 65535
+	// Info is the block info record, wire.BlockInfoSize bytes, as
+	// wire.EncodeBlockInfoRecord builds it or a CPU answered it. The block list
+	// takes its flags and language from it.
+	Info []byte
+}
+```
+
+Block is one block of the program that the server lists. It has no content: upload is not served.
 
 ### type Config
 
@@ -409,7 +424,9 @@ const (
 	// answered with header error 0x8104.
 	OutcomeMalformed
 	// OutcomeTooLarge: a Read Var job whose answer would exceed the PDU
-	// size, answered with header error 0x8500.
+	// size, answered with header error 0x8500; and an engineering service on
+	// a connection that negotiated less than MinPDUSize, answered as one not
+	// served.
 	OutcomeTooLarge
 	// OutcomeItemRefused: the server refused an item itself, before any
 	// hook (an area it does not hold, an address past the end, a read-only
@@ -427,6 +444,10 @@ const (
 	// with Code wire.RetCodeHWFault. Reported only until Close returns:
 	// after that it is counted (Server.ObservationsAfterClose).
 	OutcomeItemLate
+	// OutcomeNoData: a request of an engineering service for a system status
+	// list or a block that the server does not hold (SetSZL, SetBlocks),
+	// answered with parameter error 0xD402, 0xD209 or 0xD20E.
+	OutcomeNoData
 )
 ```
 
@@ -501,6 +522,24 @@ type RequestEvent struct {
 
 RequestEvent is a fact about one PDU of a connection, or one item of its job, reported to Config.OnRequest.
 
+### type SZLList
+
+```go
+type SZLList struct {
+	// ID and Index are the ones the answer names. Nearly always they are those
+	// of the request; a CPU 315-2 PN/DP answers 0x0424 index 4 as index 0.
+	ID, Index uint16
+	// RecordSize is the length of one record (0 only without records), and Records all of them, one after
+	// the other: at most 65,535 bytes. Count is the number of records that the
+	// list header names when there are none: a list of its header only (0x0Fxx).
+	RecordSize int
+	Records    []byte
+	Count      int
+}
+```
+
+SZLList is one system status list, or extract of one, as the server answers it.
+
 ### type Server
 
 ```go
@@ -562,7 +601,7 @@ type Server struct {
 }
 ```
 
-Server answers S7 communication on ISO-on-TCP (RFC 1006) from memory it holds: Setup Communication, Read Var and Write Var on the registered areas. Other jobs and user data (SZL, blocks, control) get header error 0x8104 (service not implemented). It accepts any rack, slot and TSAP unless Config.Admit decides otherwise.
+Server answers S7 communication on ISO-on-TCP (RFC 1006) from memory it holds: Setup Communication, Read Var and Write Var on the registered areas. With values from SetIdentity, SetCPUState, SetSZL and SetBlocks it answers SZL reads and block counts, lists and info. Other jobs and user data get error 0x8104 (service not implemented). It accepts any rack, slot and TSAP unless Config.Admit decides otherwise.
 
 #### func New
 
@@ -661,6 +700,38 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error
 ```
 
 Serve accepts connections on ln until ctx ends or Close, and closes ln. It returns ErrServerClosed after Close and ctx.Err() when ctx ends; connections being served are closed in both cases.
+
+#### func (Server) SetBlocks
+
+```go
+func (s *Server) SetBlocks(blocks []Block) error
+```
+
+SetBlocks sets the blocks that the server counts, lists and describes, and replaces the ones it had, also while it serves. From the first call on the server serves those three functions, with no blocks too. A list has the blocks in the order given: recorded CPUs do not sort theirs. A block twice, of an unknown type, with a number out of range or an Info of another length is an error, and nothing changes.
+
+#### func (Server) SetCPUState
+
+```go
+func (s *Server) SetCPUState(state model.CPUState, at time.Time) error
+```
+
+SetCPUState sets the list 0x0424 (index 0): the state that the application wants the server to show, since at. It changes nothing else: the server goes on serving in STOP. The event ID in the list is 0.
+
+#### func (Server) SetIdentity
+
+```go
+func (s *Server) SetIdentity(info model.DeviceInfo) error
+```
+
+SetIdentity sets the lists 0x0011 and 0x001C (index 0) from the fields of info that client.Identify reads: order number and firmware version ("V3.2.7"); the names of the system and the module, the plant ID, the copyright, the serial numbers of the module and its memory card, and the module type. The fields of the lists that have no place in info are zero. For another content use SetSZL.
+
+#### func (Server) SetSZL
+
+```go
+func (s *Server) SetSZL(id, index uint16, l SZLList) error
+```
+
+SetSZL sets the answer to a read of the system status list id with that index, or replaces it, also while the server serves. From the first call on the server serves SZL reads, and answers any list it does not hold as a CPU does, with parameter error 0xD402. The values are the application's: the server checks the sizes only. A client reading a list in several packets gets the rest of the one it began.
 
 #### func (Server) Write
 

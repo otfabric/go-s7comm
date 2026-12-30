@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"testing"
+	"time"
 )
 
 // unhex decodes a hex string with spaces, as Wireshark prints bytes.
@@ -121,7 +122,8 @@ func TestParseBlockAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantInfo := BlockInfoData{Flags: 1, Language: 5, SubBlockType: 0x0a, Number: 1, LoadMemory: 102, Security: 3, SSBLength: 20, MC7Size: 10,
-		Author: "SIMATIC", Family: "IEC_TC", Name: "CTU", Version: "1.0", Checksum: 0x798c}
+		Author: "SIMATIC", Family: "IEC_TC", Name: "CTU", Version: "1.0", Checksum: 0x798c,
+		CodeTime: time.Date(2015, 12, 15, 22, 59, 37, 264e6, time.UTC), InterfaceTime: time.Date(1996, 8, 9, 8, 21, 46, 960e6, time.UTC)}
 	if bi != wantInfo {
 		t.Fatalf("block info = %+v\nwant %+v", bi, wantInfo)
 	}

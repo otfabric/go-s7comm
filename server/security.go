@@ -151,7 +151,9 @@ const (
 	// answered with header error 0x8104.
 	OutcomeMalformed
 	// OutcomeTooLarge: a Read Var job whose answer would exceed the PDU
-	// size, answered with header error 0x8500.
+	// size, answered with header error 0x8500; and an engineering service on
+	// a connection that negotiated less than MinPDUSize, answered as one not
+	// served.
 	OutcomeTooLarge
 	// OutcomeItemRefused: the server refused an item itself, before any
 	// hook (an area it does not hold, an address past the end, a read-only
@@ -169,6 +171,10 @@ const (
 	// with Code wire.RetCodeHWFault. Reported only until Close returns:
 	// after that it is counted (Server.ObservationsAfterClose).
 	OutcomeItemLate
+	// OutcomeNoData: a request of an engineering service for a system status
+	// list or a block that the server does not hold (SetSZL, SetBlocks),
+	// answered with parameter error 0xD402, 0xD209 or 0xD20E.
+	OutcomeNoData
 )
 
 // String returns the name of the outcome.
@@ -192,6 +198,8 @@ func (o Outcome) String() string {
 		return "item-failed"
 	case OutcomeItemLate:
 		return "item-late"
+	case OutcomeNoData:
+		return "no-data"
 	}
 	return fmt.Sprintf("Outcome(%d)", uint8(o))
 }

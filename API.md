@@ -875,6 +875,10 @@ func (s *Server) RegisterDB(number int, data []byte, opts AreaOptions) error  //
 func (s *Server) RegisterArea(area Area, data []byte, opts AreaOptions) error // AreaInputs, AreaOutputs, AreaMerkers, AreaTimers, AreaCounters
 func (s *Server) Read(area Area, db, start, size int) ([]byte, error)         // host side, a copy
 func (s *Server) Write(area Area, db, start int, data []byte) error           // host side; ReadOnly does not apply
+func (s *Server) SetIdentity(info model.DeviceInfo) error                     // SZL 0x0011 and 0x001C from the fields Identify reads (since v0.28.0, as the next three)
+func (s *Server) SetCPUState(state model.CPUState, at time.Time) error        // SZL 0x0424; the server goes on serving
+func (s *Server) SetSZL(id, index uint16, l SZLList) error                    // any system status list, e.g. the diagnostic buffer 0x00A0
+func (s *Server) SetBlocks(blocks []Block) error                              // block counts, lists and info; replaces all
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error            // ErrServerClosed after Close, ctx.Err() when ctx ends
 func (s *Server) HandshakeRefusals() uint64                                   // connections closed on accept at the bound of the handshakes, since New
 func (s *Server) AcceptPauses() uint64                                        // times Serve stopped accepting with the queue of refusals full (since v0.26.0)
@@ -913,7 +917,7 @@ type ConnectionEvent struct {
     Count int       // 1; for connections closed on accept at the bound of the handshakes, those since the previous such event
 }
 type RequestEvent struct {
-    Outcome                    Outcome  // OutcomeSetup, OutcomeNotServed, OutcomeMalformed, OutcomeTooLarge, OutcomeItemRefused, OutcomeItemAllowed, OutcomeItemDenied, OutcomeItemFailed, OutcomeItemLate
+    Outcome                    Outcome  // OutcomeSetup, OutcomeNotServed, OutcomeMalformed, OutcomeTooLarge, OutcomeItemRefused, OutcomeItemAllowed, OutcomeItemDenied, OutcomeItemFailed, OutcomeItemLate, OutcomeNoData
     Conn                       uint64   // Peer.Conn
     Remote                     net.Addr
     Seq                        uint64   // PDUs received on the connection, from 1
@@ -936,6 +940,17 @@ type Item struct {
     Bit    int      // 0..7 for a bit item, -1 otherwise
 }
 type AreaOptions struct{ ReadOnly bool }
+type SZLList struct {
+    ID, Index  uint16 // as the answer names them
+    RecordSize int
+    Records    []byte // at most 65,535 bytes
+    Count      int    // only for a list of its header alone (0x0Fxx)
+}
+type Block struct {
+    Type   byte   // wire.BlockType*
+    Number int
+    Info   []byte // wire.EncodeBlockInfoRecord, or 78 bytes a CPU answered
+}
 type Area byte // AreaInputs, AreaOutputs, AreaMerkers, AreaDB, AreaTimers, AreaCounters (2 bytes per element; element n at byte 2n)
 // Constants: MinPDUSize, MaxPDUSize, DefaultPDUSize, DefaultMaxConns, DefaultHandshake, DefaultCloseTimeout, MaxAreaSize
 // Errors: ErrServerClosed, ErrUnknownArea, ErrAreaExists, ErrOutOfRange; facts and Admit: ErrAddressUnknown, ErrNotAdmitted, ErrConnectionLimit, ErrMalformedPDU, ErrCallbackExited, ErrDecisionFailed (see ERRORS.md)
@@ -952,12 +967,13 @@ Protocol behaviour follows the codes Siemens defines, as Wireshark's s7comm diss
 | Write Var | One return code per item. With `OnWrite` set, each item that passes the checks above is offered to it in order and applied only when it answers `0xFF` before `Close`; a panic or an allow after `Close` is answered `0x01` and nothing is applied |
 | Item return codes | `0x0A` object does not exist (area or DB not held); `0x05` invalid address (item neither S7ANY nor DBREAD, zero count, more than one bit, a byte item not starting on a byte, a span past the end, a TIMER or COUNTER transport size outside its area or another transport size on timers or counters); `0x06` data type not supported (transport size not taken, e.g. DATE_AND_TIME); `0x07` data type inconsistent (write data length unequal to the addressed size); `0x03` accessing the object not allowed (write to a read-only area, a timer or a counter; Siemens 03H "Object access is not allowed", [ERRORS.md](ERRORS.md#refused-access-item-codes-and-header-errors)). Snap7-based servers send `0x0A` here instead |
 | Other jobs (block transfer, PLC control, …), a PDU that is not a job, a malformed job | Ack-Data with header error `0x8104` ("service not implemented on the module or a frame error"), the function code as parameter |
-| User data (SZL, clock, block info, …) | User data response, same function group, subfunction and sequence number, parameter error `0x8104`, return code `0x0A` |
+| SZL read (after `SetSZL`, `SetIdentity` or `SetCPUState`); block count, list and info (after `SetBlocks`) | The values the application gave, in packets that the client asks for one by one: at PDU 240, 214 bytes of an SZL and 208 of a block list, as recorded. A list not held: parameter error `0xD402`; info of a block not held: `0xD209`, both as recorded; a block type with no blocks: `0xD20E`, as Snap7's server answers (not recorded). A connection can have four answers of several packets begun; a fifth gives up the oldest |
+| Other user data (clock, messages, cyclic data, …), and the services above without values | User data response, same function group, subfunction and sequence number, parameter error `0x8104`, return code `0x0A` |
 | PDU whose header cannot be read (protocol ID, lengths) | Connection closed |
 
 Any rack, slot and TSAP is accepted unless `Admit` refuses the connection; a COTP class other than 0 is refused with disconnect reason 130 before `Admit` is asked. The decision points, their goroutines, contexts and grants, and the facts are in [SECURITY.md](SECURITY.md#decision-points-and-facts) and [OBSERVABILITY.md](OBSERVABILITY.md#security-relevant-facts).
 
-Server-side codec in `wire`: `ParseSetupCommRequest`, `EncodeSetupCommResponse`, `ParseReadVarRequest`, `ParseReadVarDBRead` (`DBReadArea`), `ParseWriteVarRequest` (`VarSpec`, `WriteVarData`), `EncodeReadVarResponse` (`ReadVarResult`, `ReadVarResultSize`), `EncodeWriteVarResponse`, `EncodeAckData`, `ErrMalformedRequest`, `AckDataHeaderSize` and the data transport sizes `DataTransportSizeByte`, `DataTransportSizeInt`, `DataTransportSizeDInt`, `DataTransportSizeReal`, `DataTransportSizeOctet`.
+Server-side codec in `wire`: `ParseSetupCommRequest`, `EncodeSetupCommResponse`, `ParseReadVarRequest`, `ParseReadVarDBRead` (`DBReadArea`), `ParseWriteVarRequest` (`VarSpec`, `WriteVarData`), `EncodeReadVarResponse` (`ReadVarResult`, `ReadVarResultSize`), `EncodeWriteVarResponse`, `EncodeAckData`, `ParseUserdataRequest`, `ParseSZLRequest`, `ParseBlockListRequest`, `ParseBlockInfoRequest`, `EncodeUserdataResponse`, `EncodeBlockInfoRecord`, `ErrMalformedRequest`, `AckDataHeaderSize` and the data transport sizes `DataTransportSizeByte`, `DataTransportSizeInt`, `DataTransportSizeDInt`, `DataTransportSizeReal`, `DataTransportSizeOctet`.
 
 ## Related docs
 

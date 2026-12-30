@@ -194,6 +194,12 @@ const AckDataHeaderSize = S7HeaderSize + 2
 AckDataHeaderSize is the S7 header of an Ack-Data PDU: the 10-byte header plus error class and error code.
 
 ```go
+const BlockInfoSize = 78
+```
+
+BlockInfoSize is the length of the block info record a CPU answers.
+
+```go
 const DataTransportSizeBit = 0x03
 ```
 
@@ -348,6 +354,14 @@ func EncodeBlockCountRequest(pduRef uint16) []byte
 
 EncodeBlockCountRequest asks for the number of blocks of each type (user data, block functions, subfunction 0x01).
 
+### func EncodeBlockInfoRecord
+
+```go
+func EncodeBlockInfoRecord(d BlockInfoData) ([]byte, error)
+```
+
+EncodeBlockInfoRecord is the payload of a block info answer, which ParseBlockInfoResponse decodes. What BlockInfoData does not hold is as recorded CPUs answer it for blocks of that kind (SubBlockType): 22 00 or, for system blocks, 42 30 before the header, and header version 1, or 3 for an SDB. A value that does not fit its field returns ErrOutOfRange.
+
 ### func EncodeBlockInfoRequest
 
 ```go
@@ -500,6 +514,14 @@ func EncodeUserdataRequest(pduRef uint16, group, subfunc byte, data []byte) ([]b
 
 EncodeUserdataRequest encodes the first request of a user data exchange: group is the function group (UserdataGroup\*), subfunc its subfunction, data the data section. A data section longer than a 16-bit length field holds returns ErrOutOfRange.
 
+### func EncodeUserdataResponse
+
+```go
+func EncodeUserdataResponse(pduRef uint16, p UserdataParam, payload []byte) ([]byte, error)
+```
+
+EncodeUserdataResponse encodes one packet of a user data answer. With p carrying an ErrorCode the data section is the refusal 0A 00 00 00, as recorded CPUs send it, and payload is not used.
+
 ### func EncodeWriteVarBitRequest
 
 ```go
@@ -604,6 +626,22 @@ func ParamErrorFromParam(param []byte) (code uint16, ok bool)
 
 ParamErrorFromParam reads the 16-bit parameter error code at the standard offset (bytes 2-3, big-endian). Many S7 Ack-Data parameter sections carry this code when the response indicates an error. Returns (code, true) if param has at least 4 bytes; otherwise (0, false).
 
+### func ParseBlockInfoRequest
+
+```go
+func ParseBlockInfoRequest(data []byte) (blockType byte, blockNum int, fileSystem byte, err error)
+```
+
+ParseBlockInfoRequest decodes the data section of a block info request. The last character names the file system: 'A' and 'B' are recorded.
+
+### func ParseBlockListRequest
+
+```go
+func ParseBlockListRequest(data []byte) (blockType byte, err error)
+```
+
+ParseBlockListRequest decodes the data section of a block list request.
+
 ### func ParseReadVarDBRead
 
 ```go
@@ -611,6 +649,14 @@ func ParseReadVarDBRead(param []byte) ([][]DBReadArea, error)
 ```
 
 ParseReadVarDBRead returns, per item of a Read Var job, the ranges of a DBREAD item and nil for any other item. Wireshark's s7comm dissector decodes this syntax; it is seen only at S7-400 CPUs (testdata/captures).
+
+### func ParseSZLRequest
+
+```go
+func ParseSZLRequest(data []byte) (id, index uint16, err error)
+```
+
+ParseSZLRequest decodes the data section of an SZL read request.
 
 ### func ParseUserdataData
 
@@ -772,6 +818,9 @@ type BlockInfoData struct {
 	Name         string
 	Version      string // header version, "major.minor"
 	Checksum     uint16
+	// When the code and the interface were last changed, in the CPU's clock,
+	// which has no zone: the values are in UTC. Zero when the CPU gives none.
+	CodeTime, InterfaceTime time.Time
 }
 ```
 
@@ -1201,6 +1250,7 @@ type UserdataParam struct {
 	Group       byte   // function group
 	Subfunction byte   //
 	Sequence    byte   // sequence number, echoed in a follow-up request
+	UnitRef     byte   // data unit reference: the same in every packet of an answer, 0 in an answer of one packet
 	More        bool   // last data unit 0x01: more data follows
 	ErrorCode   uint16 // 0 when no error
 }
@@ -1215,6 +1265,27 @@ func ParseUserdataParam(param []byte) (*UserdataParam, error)
 ```
 
 ParseUserdataParam decodes the parameter section of a user data response.
+
+### type UserdataRequest
+
+```go
+type UserdataRequest struct {
+	Group       byte
+	Subfunction byte
+	Sequence    byte
+	FollowUp    bool // asks for the next packet of the answer with that sequence number
+}
+```
+
+UserdataRequest is the parameter section of a user data request.
+
+#### func ParseUserdataRequest
+
+```go
+func ParseUserdataRequest(param []byte) (UserdataRequest, error)
+```
+
+ParseUserdataRequest decodes the parameter section of a user data request in the two forms that EncodeUserdataRequest and EncodeUserdataFollowUp build.
 
 ### type VarSpec
 
