@@ -887,6 +887,23 @@ func TestReplyThenEnd(t *testing.T) {
 	}
 }
 
+// The same without a connection: both are there before the wait begins. Go
+// picks one of them at random, so it takes some rounds to see both.
+func TestWaitPrefersReply(t *testing.T) {
+	s := &Session{done: make(chan struct{})}
+	close(s.done)
+	x := &exchange{reply: make(chan wire.Response, 1)}
+	for range 100 {
+		x.reply <- wire.Response{Sequence: 7}
+		if reply, ok := s.wait(x); !ok || reply.Sequence != 7 {
+			t.Fatalf("%+v, %t", reply, ok)
+		}
+	}
+	if reply, ok := s.wait(x); ok {
+		t.Errorf("a reply that was not sent: %+v", reply)
+	}
+}
+
 func TestStreamAdapter(t *testing.T) {
 	address := startCPU(t, 1024, func(p *cpu) {
 		p.send([]byte("abc"))

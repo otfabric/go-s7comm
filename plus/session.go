@@ -317,20 +317,29 @@ func (s *Session) request(f wire.Function, version byte, build func(uint16) []by
 			return nil, 0, s.Err()
 		}
 	}
-	var reply wire.Response
-	select {
-	case reply = <-x.reply:
-	case <-s.done:
-		// The CPU may have replied and then ended the connection. The reply
-		// was handed over before the end, so it is there now, or never.
-		select {
-		case reply = <-x.reply:
-		default:
-			return nil, 0, s.Err()
-		}
+	reply, ok := s.wait(x)
+	if !ok {
+		return nil, 0, s.Err()
 	}
 	value, err := accepted(f, reply)
 	return reply.Payload, value, err
+}
+
+// wait returns the reply to x, or false when the session ends without it.
+func (s *Session) wait(x *exchange) (wire.Response, bool) {
+	select {
+	case reply := <-x.reply:
+		return reply, true
+	case <-s.done:
+	}
+	// The CPU may have replied and then ended the connection. The reply was
+	// handed over before the end, so it is there now, or never.
+	select {
+	case reply := <-x.reply:
+		return reply, true
+	default:
+		return wire.Response{}, false
+	}
 }
 
 // accepted returns the return value of a reply to f, or the error when the
