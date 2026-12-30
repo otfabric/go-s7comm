@@ -26,7 +26,7 @@ We will acknowledge your report within 48 hours and aim to provide a fix or miti
 
 ### S7comm Has No Built-In Security
 
-Classic S7comm runs over ISO-on-TCP (port 102) with no authentication and no encryption: anyone who can reach a PLC can read and write its memory, and anyone on the path can read or alter the traffic. go-s7comm implements this classic protocol only; it has no TLS and does not send passwords.
+Classic S7comm runs over ISO-on-TCP (port 102) with no authentication and no encryption: anyone who can reach a PLC can read and write its memory, and anyone on the path can read or alter the traffic. go-s7comm implements this classic protocol only; it has no TLS and does not send passwords. S7commPlus over TLS is a module of its own, [plus](plus/README.md): it checks the certificate of the CPU unless `InsecureAcceptAnyCertificate` is set, and never falls back to a session without TLS.
 
 - **Keep S7 traffic on isolated, trusted networks**; never expose port 102 to the Internet. Use a VPN or secured gateway across untrusted networks
 - **Writes act on a running process**: `WriteArea`, `WriteDB`, `WriteBit` and `WriteDBBit` change PLC memory immediately. Validate addresses and values in your application, and test against a simulator rather than production equipment

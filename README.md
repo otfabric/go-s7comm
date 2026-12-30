@@ -92,6 +92,7 @@ go-s7comm/
 ├── wire/              S7 PDU encode/decode and TSAP helpers (no TPKT/COTP)
 ├── server/            In-memory S7 server for tests (setup, Read Var, Write Var)
 ├── project/           Offline reader for TIA Portal exports (data blocks, types, tags)
+├── plus/              Module of its own, experimental: S7commPlus sessions over TLS (no reads yet)
 ├── interop/           Build-tagged (`-tags=interop`) Snap7 black-box tests
 ├── internal/capture/  Reader for the recorded captures (tests only)
 ├── testdata/          Frame fixtures; captures/ recorded traffic of real CPUs; project/ engineering sources

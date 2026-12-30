@@ -3,7 +3,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet clean test-interop interop docs-check
+.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet clean test-interop interop plus plus-coverage plus-interop docs-check
 
 # Parent otfabric/go.work may pin older modules; isolate toolchain commands.
 export GOWORK := off
@@ -31,7 +31,7 @@ INTEROP_TAGS := interop
 # docsync release of docs-check (DOC-008).
 DOCSYNC_VERSION := v0.6.1
 
-check: fmt lint lint-ci vuln vet test coverage-pkg-check docs-check ## Run all checks
+check: fmt lint lint-ci vuln vet test coverage-pkg-check plus docs-check ## Run all checks
 
 test: ## Run unit tests with race detector
 	@echo "Running tests"
@@ -59,33 +59,51 @@ coverage-check: coverage ## Fail below COVER_MIN (the go-ci coverage-min)
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {sub("%","",$$3); print $$3}'); \
 	awk -v t="$$total" -v m="$(COVER_MIN)" 'BEGIN { if (t+0 < m+0) { printf "coverage %.1f%% < %s%%\n", t, m; exit 1 } else printf "coverage %.1f%% >= %s%%\n", t, m }'
 
-coverage-pkg-check: coverage ## Fail when a package is below COVER_PKG_MIN
-	@awk -v m="$(COVER_PKG_MIN)" 'NR > 1 { n[$$1] = $$2; if ($$3 > 0) h[$$1] = 1 } \
+# Reads a coverage profile and fails when a package in it is below COVER_PKG_MIN.
+PKG_COVERAGE = awk -v m="$(COVER_PKG_MIN)" 'NR > 1 { n[$$1] = $$2; if ($$3 > 0) h[$$1] = 1 } \
 	END { for (k in n) { p = k; sub(/\/[^\/]*$$/, "", p); s[p] += n[k]; if (k in h) c[p] += n[k] } \
-	for (p in s) { v = 100 * c[p] / s[p]; if (v < m) { printf "%s: %.1f%% < %s%%\n", p, v, m; bad = 1 } } exit bad }' coverage.out
+	for (p in s) { v = 100 * c[p] / s[p]; if (v < m) { printf "%s: %.1f%% < %s%%\n", p, v, m; bad = 1 } } exit bad }'
+
+coverage-pkg-check: coverage ## Fail when a package is below COVER_PKG_MIN
+	@$(PKG_COVERAGE) coverage.out
+
+# The nested module, which go commands in the root leave out.
+plus: plus-coverage ## Lint, vulnerabilities, vet, tests and coverage of the nested module plus
+	@echo "Checking module plus"
+	@cd plus && staticcheck -tags=$(INTEROP_TAGS) ./... && golangci-lint run ./... && govulncheck ./...
+	@cd plus && go vet -tags=$(INTEROP_TAGS) ./...
+
+plus-coverage: ## Tests of module plus with the race detector; fail below COVER_MIN or COVER_PKG_MIN
+	@echo "Running tests of module plus"
+	@cd plus && go test -count=1 -race -covermode=atomic -coverprofile=coverage.out ./...
+	@cd plus && $(PKG_COVERAGE) coverage.out
+	@cd plus && go tool cover -func=coverage.out | awk -v m="$(COVER_MIN)" '/^total:/ { sub("%", "", $$3); printf "plus: coverage %.1f%%\n", $$3; exit ($$3+0 < m+0) }'
 
 cover: coverage ## Open coverage report in browser
 	@echo "Opening coverage report"
 	@go tool cover -html=coverage.out
 
-fuzz-targets: ## List every Fuzz target as "package target", one per line
-	@for pkg in $$(go list ./...); do \
-		for t in $$(go test -list '^Fuzz' $$pkg | grep '^Fuzz'); do echo "$$pkg $$t"; done; \
-	done
+# Directories of the modules, for the targets below that run in each.
+MODULES := . plus
+
+fuzz-targets: ## List every Fuzz target as "package target module-directory", one per line
+	@for m in $(MODULES); do (cd $$m && for pkg in $$(go list ./...); do \
+		for t in $$(go test -list '^Fuzz' $$pkg | grep '^Fuzz'); do echo "$$pkg $$t $$m"; done; \
+	done); done
 
 fuzz: ## Run every Fuzz target for FUZZTIME (targets discovered, never listed)
-	@for pkg in $$(go list ./...); do \
+	@for m in $(MODULES); do (cd $$m && for pkg in $$(go list ./...); do \
 		for t in $$(go test -list '^Fuzz' $$pkg | grep '^Fuzz'); do \
 			echo "fuzz $$pkg $$t"; \
 			go test -run '^$$' -fuzz "^$$t$$" -fuzztime $(FUZZTIME) $$pkg || exit 1; \
 		done; \
-	done
+	done) || exit 1; done
 
 cross: ## Cross-compile without cgo for supported platforms
-	@for p in linux/amd64 linux/arm64 linux/arm darwin/arm64 windows/amd64; do \
-		echo "build $$p"; \
-		CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go build ./... || exit 1; \
-	done
+	@for p in linux/amd64 linux/arm64 linux/arm darwin/arm64 windows/amd64; do for m in $(MODULES); do \
+		echo "build $$p $$m"; \
+		(cd $$m && CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go build ./...) || exit 1; \
+	done; done
 
 lint: ## Run staticcheck (includes -tags=interop for ./interop)
 	@echo "Running staticcheck"
@@ -129,3 +147,8 @@ test-interop: ## Run SNAP7 interop suite (Docker; full fixture matrix × native+
 		go test -tags=interop -count=1 -race ./interop/...
 
 interop: test-interop ## Alias for test-interop
+
+# S7PLUS_INTEROP_REQUIRE_DOCKER=1: without Docker the suite fails instead of
+# skipping (TEST-007). It uses free ports and containers of its own.
+plus-interop: ## Run the interop suite of module plus against s7commplus-python (Docker)
+	@cd plus && S7PLUS_INTEROP_REQUIRE_DOCKER=1 go test -tags=$(INTEROP_TAGS) -count=1 -race -v ./interop

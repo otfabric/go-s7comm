@@ -33,7 +33,7 @@ jobs:
           go-version: stable
       - id: list
         run: |
-          matrix=$(make -s fuzz-targets | jq -Rnc '[inputs | split(" ") | {pkg: .[0], target: .[1]}]')
+          matrix=$(make -s fuzz-targets | jq -Rnc '[inputs | split(" ") | {pkg: .[0], target: .[1], module: .[2]}]')
           echo "$matrix" | jq .
           test "$(echo "$matrix" | jq length)" -gt 0
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -56,6 +56,7 @@ jobs:
         with:
           go-version: stable
       - run: go test -run '^$' -fuzz "^${TARGET}$" -fuzztime "${FUZZTIME}" "${PKG}"
+        working-directory: ${{ matrix.module }}
         env:
           PKG: ${{ matrix.pkg }}
           TARGET: ${{ matrix.target }}
@@ -83,6 +84,9 @@ jobs:
           go-version: stable
       - name: Tests on a 32-bit architecture
         run: GOARCH=386 go test -count=1 ./...
+      - name: The same for module plus
+        run: GOARCH=386 go test -count=1 ./...
+        working-directory: plus
 
   # Every benchmark runs once, so one that no longer builds or fails its own
   # checks is seen the next night. Timings are not compared here.

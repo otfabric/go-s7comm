@@ -106,6 +106,22 @@ DBREAD and the server's timers and counters have no interop peer: neither Snap7 
 
 No independent peer and no recorded traffic covers these; they are tested only against the fake server, if at all: timers and counters through the client, `Discover`, `ProbeRackSlots`, `CompareRead`, `ProbeReadableRanges`, multi-PDU read chunking. s7comm-interop lists them as deferred or client-side (`docs/go-s7comm-coverage.md`).
 
+## S7commPlus (module plus)
+
+The client of [module plus](plus/README.md) against the test server of [s7commplus-python](https://github.com/gijzelaerr/s7commplus-python) (MIT) v0.11.0. The suite builds its image from a base image pinned by digest and packages pinned by hash ([plus/interop/testdata/python](plus/interop/testdata/python/Dockerfile)). It is not part of s7comm-interop yet.
+
+| What | Result |
+|---|---|
+| Session opened and closed, the certificate checked with an authority, with a pinned digest, and not at all; the name of the device; TLS 1.3 | pass |
+| Eight sessions at once | pass |
+| Unknown authority, another name, another digest | refused, `plus.ErrCertificate` |
+| A server without TLS. It says yes to the start of TLS and ends the connection at the first record | refused, `plus.ErrDisconnected` |
+| The server killed while a session is open | the session ends, `plus.ErrDisconnected` |
+
+Run on 2026-12-30 on linux/arm64 with `make plus-interop`; `interop.yml` repeats it on linux/amd64 and linux/arm64 for every pull request.
+
+**What it does not show.** The server is an emulator for the tests of its own client. It does not look at what the request that creates the session has in it, and accepts any form of the request that deletes it. It shares its origin with the other public implementations. No CPU took part, and there is no recorded TLS session of one.
+
 ## Our own server (not a peer)
 
 s7comm-interop publishes go-s7comm's own `server` package behind the same contract as `ghcr.io/otfabric/s7comm-interop-otfabric` (adapter `otfabric`, `independentEngine: false`), built from the latest go-s7comm release. The manual **Self-interop** workflow runs this repository's client against its `:latest` and logs the digest. A pass there shows that the client and a released server of this library agree on the wire; it is not independent verification and adds nothing to the results above. Some fixture steps differ on purpose, listed in `knownDifferences` in [interop/runner.go](interop/runner.go), by item for a multi-item step. The server answers a write to a read-only area with `0x03` (write-protected, the Siemens code, and what a recorded S7-1200 sends), where both peers send `0x0A`: step 1 of `read-only-reject` and items 1 and 2 of `multi-item-read-only`. The released server does not serve the block functions, so `block-list` is unsupported; since v0.28.0 it can, once the harness's adapter gives it the blocks. s7comm-interop classifies it as an intentional difference ([COMPATIBILITY.md](https://github.com/otfabric/s7comm-interop/blob/main/docs/COMPATIBILITY.md#write-to-a-read-only-area-0x03-and-0x0a)); the codes are compared in [ERRORS.md](ERRORS.md#refused-access-item-codes-and-header-errors).
@@ -116,6 +132,7 @@ Last run, 2026-12-30: Self-interop ([run 52828792045](https://github.com/otfabri
 
 ```sh
 make interop                                  # all fixtures, both peers
+make plus-interop                             # S7commPlus, module plus
 SNAP_INTEROP_FIXTURE=basic-db make interop    # one fixture
 ```
 

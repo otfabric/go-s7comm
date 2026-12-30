@@ -14,8 +14,10 @@
 | 32-bit architecture | `GOARCH=386 go test -count=1 ./...` | a host that runs linux/386 binaries (linux/amd64 does) | `extended.yml`, nightly (`Tests on a 32-bit architecture`), without the race detector, which 386 does not have |
 | Interoperability | `make interop` | Docker, ports 1102, 2102 and 2103 free; without Docker it fails (`SNAP_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
 | Recorded traffic of real CPUs | part of `make test` | none; the captures are in `testdata/captures` | `ci.yml` (go-ci) |
+| Module [plus](plus/README.md): linters, tests, coverage | `make plus` | none | `ci.yml` (go-ci with `module-dir: plus`, and `make plus-coverage`); fuzzing and 386 in `extended.yml` |
+| Interoperability of module plus | `make plus-interop` | Docker; without it it fails (`S7PLUS_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
 
-`make check` runs formatting, both linters, govulncheck, vet (including a compile of `interop/`), `test` and `coverage-pkg-check`. It does not start Docker.
+`make check` runs formatting, both linters, govulncheck, vet (including a compile of `interop/`), `test` and `coverage-pkg-check`, and the same for module plus (`plus`). It does not start Docker.
 
 CI runs on Linux only. See [docs/FEATURE-STATUS.md](docs/FEATURE-STATUS.md#platforms).
 

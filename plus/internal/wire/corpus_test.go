@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: MIT
+
+package wire
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+type corpusCase struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Input    string `json:"input_hex"`
+	Expected struct {
+		Status   string `json:"status"`
+		Result   string `json:"result"`
+		Consumed int    `json:"consumed"`
+	} `json:"expected"`
+}
+
+func loadCorpus(t testing.TB) map[string][]corpusCase {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/s7commplus-lean/decode.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []corpusCase
+	if err := json.Unmarshal(raw, &all); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string][]corpusCase{}
+	for _, c := range all {
+		kinds[c.Kind] = append(kinds[c.Kind], c)
+	}
+	return kinds
+}
+
+func unhex(t testing.TB, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(strings.ReplaceAll(s, " ", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// valueText is a value as the corpus writes it: the octets, with numbers of
+// variable length widened to the size of their type.
+func valueText(s scalar) string {
+	switch s.typ {
+	case typeUDInt, typeAID, typeDInt:
+		return hex.EncodeToString(binary.BigEndian.AppendUint32(nil, uint32(s.num)))
+	case typeULInt, typeLInt, typeTimespan:
+		return hex.EncodeToString(binary.BigEndian.AppendUint64(nil, s.num))
+	}
+	return hex.EncodeToString(s.raw)
+}
+
+// readAll reads the one message that data must be, without its system events.
+func readAll(data []byte) (Message, error) {
+	r := NewReader(bytes.NewReader(data), 1<<20)
+	for {
+		m, err := r.Next()
+		if err != nil {
+			return m, err
+		}
+		if m.Version == VersionEvent {
+			e, err := DecodeEvent(m.Data)
+			if err != nil {
+				return m, err
+			}
+			if e.Fatal {
+				return m, errors.New("fatal event")
+			}
+			continue
+		}
+		if _, err := r.Next(); !errors.Is(err, io.EOF) {
+			return m, fmt.Errorf("after the message: %v", err)
+		}
+		return m, nil
+	}
+}
+
+// sortIncoming says what a client that waits for the reply with number want
+// does with the first frame of a message. As in the corpus, the frame may end
+// early and needs no trailer.
+func sortIncoming(input []byte) (string, error) {
+	if len(input) < 6 || input[2] != protocolID {
+		return "", errors.New("no frame")
+	}
+	want, version := binary.BigEndian.Uint16(input), input[3]
+	n := int(binary.BigEndian.Uint16(input[4:]))
+	data := input[6:min(6+n, len(input))]
+	if version == VersionEvent {
+		e, err := DecodeEvent(data)
+		if err == nil && e.Fatal {
+			err = errors.New("fatal event")
+		}
+		return "skip", err
+	}
+	if version == versionProtected {
+		return "", ErrProtectedFrame
+	}
+	r, err := DecodeResponse(data)
+	switch {
+	case err != nil && len(data) < responseHeaderSize:
+		return "", errShortHeader
+	case err != nil:
+		return "", err
+	case r.Notification:
+		return "note:" + hex.EncodeToString(data), nil
+	case want-r.Sequence-1 < 0x7FFF: // 1 to 0x7FFF behind
+		return "stale", nil // a later number is a reply too, to be refused by whoever waits
+	}
+	return "reply", nil
+}
+
+func decodeCase(kind string, in []byte) (result string, consumed int, err error) {
+	c := cursor{b: in}
+	switch kind {
+	case "u32":
+		result = strconv.FormatUint(uint64(c.vu32()), 10)
+	case "u64":
+		result = strconv.FormatUint(c.vu64(), 10)
+	case "i32":
+		result = strconv.FormatInt(int64(c.vi32()), 10)
+	case "i64":
+		result = strconv.FormatInt(c.vi64(), 10)
+	case "pvalue":
+		result = valueText(c.scalar())
+	case "createobj":
+		var r SessionReply
+		if r, err = DecodeSessionReply(in); err == nil && r.Return.Failed() {
+			err = errors.New("refused")
+		}
+		return hex.EncodeToString(r.Version), 0, err
+	case "reassemble":
+		m, err := readAll(in)
+		return fmt.Sprintf("%d:%x", m.Version, m.Data), 0, err
+	case "incoming":
+		result, err = sortIncoming(in)
+		return result, 0, err
+	}
+	return result, c.off, c.err
+}
+
+// errShortHeader is what the corpus leaves to the step after it.
+var errShortHeader = errors.New("the header ends early")
+
+// stricter reports whether err is one of the two things that this package
+// refuses, by design, where the corpus goes on.
+func stricter(err error) bool {
+	return errors.Is(err, ErrProtectedFrame) || errors.Is(err, errShortHeader)
+}
+
+// wantVersion is the session version of a case as SetupSession sends it back.
+func wantVersion(t *testing.T, c corpusCase) string {
+	r, err := DecodeSessionReply(unhex(t, c.Input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, _, _ := strings.Cut(c.Expected.Result, "/")
+	text := fmt.Sprintf("823f0015%02x%x", len(r.Device), r.Device)
+	if r.Device == "" || strings.Count(version, text) != 1 {
+		t.Fatalf("%s: device %q is not in the session version", c.ID, r.Device)
+	}
+	return strings.Replace(version, text, "823f001500", 1)
+}
+
+func TestCorpus(t *testing.T) {
+	counts := map[string]int{"u32": 281, "u64": 289, "i32": 238, "i64": 241, "pvalue": 560, "createobj": 98, "reassemble": 263, "incoming": 316}
+	// What is refused here and accepted there, by design.
+	strict := map[string]int{"reassemble": 11, "incoming": 94}
+	corpus := loadCorpus(t)
+	for kind, n := range counts {
+		t.Run(kind, func(t *testing.T) {
+			if len(corpus[kind]) != n {
+				t.Fatalf("%d cases, want %d", len(corpus[kind]), n)
+			}
+			refused := 0
+			for _, c := range corpus[kind] {
+				got, consumed, err := decodeCase(kind, unhex(t, c.Input))
+				if c.Expected.Status == "accept" && stricter(err) {
+					refused++
+					continue
+				}
+				if (err == nil) != (c.Expected.Status == "accept") {
+					t.Errorf("%s %s: error %v, corpus says %s", c.ID, c.Input, err, c.Expected.Status)
+					continue
+				}
+				if err != nil {
+					continue
+				}
+				want := c.Expected.Result
+				if kind == "createobj" {
+					want = wantVersion(t, c)
+				}
+				if got != want || consumed != c.Expected.Consumed {
+					t.Errorf("%s %s: %s after %d octets, corpus has %s after %d", c.ID, c.Input, got, consumed, want, c.Expected.Consumed)
+				}
+			}
+			if refused != strict[kind] {
+				t.Errorf("%d cases are refused here only, want %d", refused, strict[kind])
+			}
+		})
+	}
+}

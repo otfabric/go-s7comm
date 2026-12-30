@@ -13,6 +13,15 @@ What go-s7comm does not do, or does only partly. API behaviour is in [API.md](AP
 
 - **Values** (`model/codec`): STRING and CHAR are bytes in the code page of the PLC project, which nothing on the wire names, so they are not converted. WCHAR and WSTRING hold U+0000 to U+D7FF, the range Siemens documents; other characters are refused in both directions. A S5TIME with a time base above 3 is refused. The date and time types have no time zone.
 
+## S7commPlus
+
+It is in a module of its own, [plus](plus/README.md), which is experimental and has only a part of it:
+
+- **Sessions only.** Module `plus` opens a session, keeps it and closes it. It does not browse, read, write or log in with a password.
+- **TLS only.** When a CPU does not start TLS, or uses a session key, the opening fails with an error that says what was observed, not what the CPU supports. The session-key kind will not be added ([ADR 0002](docs/adr/0002-s7commplus-profile.md)).
+- **No CPU, no recording.** It was not tested with a CPU, and no recorded TLS session of one is available. There is no specification of Siemens either. It rests on public implementations that go back largely to one origin, so their agreement is weak evidence ([what each part rests on](plus/README.md#what-this-rests-on)).
+- **Not settled:** the form of the request that deletes a session, on which the sources disagree; whether a CPU ends a session that is quiet for long, since no source has a keep-alive message; empty COTP data units, which end the session ([details](plus/README.md#not-settled)).
+
 ## Project files
 
 Package `project` reads files and knows nothing else:

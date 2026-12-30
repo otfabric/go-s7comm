@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MIT
+
+package wire
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+)
+
+const (
+	protocolID  = 0x72
+	headerSize  = 4 // protocol id, version, length
+	trailerSize = 4 // the same with length 0
+
+	// Version1 is the version of frames that start TLS and create the session.
+	Version1 = 1
+	// Version2 is the version of all later frames of a session over TLS.
+	Version2 = 2
+	// versionProtected marks frames with a message authentication code from a
+	// session key, which only the session-key kind of session has.
+	versionProtected = 3
+	// VersionEvent marks a system event.
+	VersionEvent = 0xFE
+
+	// readStep bounds what is allocated ahead of the octets that arrive.
+	readStep = 4096
+)
+
+// ErrProtectedFrame is returned for a frame of a session-key session.
+var ErrProtectedFrame = errors.New("frame protected with a session key")
+
+// Message is one S7commPlus message: the data of its fragments, or of one
+// system event when Version is VersionEvent.
+type Message struct {
+	Version byte
+	Data    []byte
+}
+
+// Reader reads messages from a stream.
+type Reader struct {
+	r     io.Reader
+	limit int
+
+	// The message whose fragments are arriving; version 0 when there is none.
+	version byte
+	data    []byte
+}
+
+// NewReader returns a Reader that refuses a message of more than limit octets.
+func NewReader(r io.Reader, limit int) *Reader { return &Reader{r: r, limit: limit} }
+
+// Next returns the next message, or the next system event: one may arrive
+// between two fragments of a message, and the message then follows it.
+//
+// It returns io.EOF when the stream ends between two messages, and
+// io.ErrUnexpectedEOF inside one. After an error the Reader must not be used.
+func (r *Reader) Next() (Message, error) {
+	for {
+		version, length, err := r.header()
+		if err != nil {
+			return Message{}, err
+		}
+		switch {
+		case version == versionProtected:
+			return Message{}, ErrProtectedFrame
+		case version == VersionEvent:
+			if length == 0 {
+				continue // the trailer of an event: some peers send it, some do not
+			}
+			data, err := r.fragment(nil, length)
+			return Message{Version: VersionEvent, Data: data}, err
+		case version != Version1 && version != Version2:
+			return Message{}, fmt.Errorf("%w: protocol version %d", ErrMalformed, version)
+		case r.version != 0 && r.version != version:
+			return Message{}, fmt.Errorf("%w: protocol version %d inside a message of version %d", ErrMalformed, version, r.version)
+		case length == 0:
+			if r.version == 0 {
+				return Message{}, fmt.Errorf("%w: end of a message that did not start", ErrMalformed)
+			}
+			m := Message{Version: r.version, Data: r.data}
+			r.version, r.data = 0, nil
+			return m, nil
+		}
+		if r.data, err = r.fragment(r.data, length); err != nil {
+			return Message{}, err
+		}
+		r.version = version
+	}
+}
+
+func (r *Reader) header() (version byte, length int, err error) {
+	var h [headerSize]byte
+	if _, err := io.ReadFull(r.r, h[:]); err != nil {
+		if errors.Is(err, io.EOF) && r.version != 0 {
+			err = io.ErrUnexpectedEOF
+		}
+		return 0, 0, err
+	}
+	if h[0] != protocolID {
+		return 0, 0, fmt.Errorf("%w: frame starts with 0x%02X, not 0x%02X", ErrMalformed, h[0], protocolID)
+	}
+	return h[1], int(binary.BigEndian.Uint16(h[2:])), nil
+}
+
+// fragment appends the next n octets of the stream to data.
+func (r *Reader) fragment(data []byte, n int) ([]byte, error) {
+	if n > r.limit-len(data) {
+		return nil, fmt.Errorf("%w: message of more than %d octets", ErrLimit, r.limit)
+	}
+	for n > 0 {
+		step := min(n, readStep)
+		start := len(data)
+		data = append(data, make([]byte, step)...)
+		if _, err := io.ReadFull(r.r, data[start:]); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		n -= step
+	}
+	return data, nil
+}
+
+// Frames splits data into frames with at most size octets of data each, the
+// last with the trailer behind it. Each element is to be sent as one unit.
+func Frames(version byte, data []byte, size int) [][]byte {
+	size = min(max(size, 1), 0xFFFF)
+	var out [][]byte
+	for {
+		n := min(size, len(data))
+		last := n == len(data)
+		f := make([]byte, 0, headerSize+n+trailerSize)
+		f = append(f, protocolID, version)
+		f = binary.BigEndian.AppendUint16(f, uint16(n))
+		f = append(f, data[:n]...)
+		if last {
+			return append(out, append(f, protocolID, version, 0, 0))
+		}
+		out = append(out, f)
+		data = data[n:]
+	}
+}

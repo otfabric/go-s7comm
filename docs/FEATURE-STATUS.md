@@ -76,3 +76,17 @@ The module is pure Go; go-cotp and go-tpkt are its only dependencies, apart from
 | TLS, password handling | — | — | n/a | n/a |
 
 Wire decoders in `wire/` have fuzz targets; see [TESTING.md](../TESTING.md#fuzzing).
+
+## Module plus (S7commPlus)
+
+[Module plus](../plus/README.md) is experimental and has its own version; none is released. **Test server**: the server of s7commplus-python v0.11.0 ([INTEROPERABILITY.md](../INTEROPERABILITY.md#s7commplus-module-plus)). It and the other public implementations go back largely to one origin. **CPU**: a test with a CPU or recorded traffic of a session over TLS; there is neither.
+
+| Feature | API | Status | Own tests | Test server | CPU |
+|---|---|---|---|---|---|
+| Session over TLS 1.3: COTP connect, start of TLS, creation and setup | `plus.Dial`, `plus.Open`, `plus.Session.Info` | ✅ | yes, with fuzz targets, and 2,286 decoder cases of s7commplus-lean | yes | no |
+| Check of the certificate, with an authority or pinned | `plus.Config.RootCAs`, `plus.Config.PinnedSHA256`, `plus.CertificateError` | ✅ | yes | yes | no |
+| An error when TLS does not start or a session key is used, and nothing else tried | `plus.ErrTLSNotOffered`, `plus.ErrSessionKey` | ✅ | yes | a server without TLS: it ends the connection, `plus.ErrDisconnected` | no |
+| End of a session, with its reason | `plus.Session.Close`, `Done`, `Err` | ◐ the sources disagree on the request that deletes it | yes | yes; it accepts any form | no |
+| Keep-alive | `plus.Config.KeepAlive` | ◐ of TCP only: no source has one in the protocol | no | no | no |
+| Browsing, reads, writes, login | — | — | n/a | n/a | n/a |
+| Session-key and plain sessions | — | — not planned | n/a | n/a | n/a |

@@ -1,0 +1,9 @@
+# The test server and what it needs, for linux/amd64 and linux/arm64 with Python 3.13.
+s7commplus==0.11.0 --hash=sha256:37bff0e85a532c368fa9c7ba7d8b520c771240f1835739ed5d82f2c24e204816
+cryptography==51.0.1 \
+    --hash=sha256:5aab91224c3816f77309554a2ffa0d00df12c335fee028e17d448678a2bd71c3 \
+    --hash=sha256:17805e0fa1d90997b0841d4091e7f96b333af9ad5807f6dfee3ea2e630f5ed54
+cffi==2.1.1 \
+    --hash=sha256:f16c709686a78c727bbbf059f92b0bf41c6fc60deec706d2dc19f529175a6125 \
+    --hash=sha256:a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2
+pycparser==3.12 --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
