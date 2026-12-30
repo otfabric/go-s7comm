@@ -56,7 +56,7 @@ TLS is the only kind of session here. When it cannot be opened, the program gets
 | `ErrConfig` | The configuration cannot be used. Nothing was sent |
 | `context.Canceled`, `context.DeadlineExceeded` | The context or `Config.OpenTimeout` ended the opening |
 
-Every error after `ErrConfig` comes in an `OpenError`, which has the stage.
+Every error of `Dial` and `Open` but `ErrConfig` comes in an `OpenError`, which has the stage.
 
 ## What this rests on
 
