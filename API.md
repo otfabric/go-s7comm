@@ -636,6 +636,42 @@ Notes:
 - Numeric values are big-endian.
 - DecodeBool returns false for invalid/negative indexes.
 - EncodeString uses S7 string layout and clamps total length to [2, 256].
+- These functions return no error: data that is too short decodes to the zero value, and a string that is too long is cut. New code should use the functions of `model/codec` below.
+
+#### All data types, with errors (`model/codec`)
+
+Each `Parse` function takes exactly the bytes of one value. Any other number of bytes gives an error that matches `codec.ErrLength`; bytes that are no value of the type give one that matches `codec.ErrOutOfRange`. An `Encode` function that returns an error refuses with `codec.ErrOutOfRange` what the type cannot hold exactly: it does not round or cut.
+
+| S7 type | Bytes | Go type | Functions | Range |
+|---|---|---|---|---|
+| BOOL | 1 bit | `bool` | `ParseBool(data, bit)`, `EncodeBool` | bit 0 to 7 of one byte |
+| BYTE, WORD, DWORD, LWORD | 1, 2, 4, 8 | `uint8` to `uint64` | `ParseByte`, `ParseWord`, `ParseDWord`, `ParseLWord`; `Encode…` | all |
+| USINT, UINT, UDINT, ULINT | 1, 2, 4, 8 | `uint8` to `uint64` | `ParseUSInt`, `ParseUInt`, `ParseUDInt`, `ParseULInt`; `Encode…` | all |
+| SINT, INT, DINT, LINT | 1, 2, 4, 8 | `int8` to `int64` | `ParseSInt`, `ParseInt`, `ParseDInt`, `ParseLInt`; `Encode…` | all |
+| REAL, LREAL | 4, 8 | `float32`, `float64` | `ParseReal`, `ParseLReal`; `Encode…` | all, with NaN and infinities |
+| CHAR | 1 | `byte` | `ParseChar`, `EncodeChar` | one byte in the project's code page |
+| WCHAR | 2 | `rune` | `ParseWChar`, `EncodeWChar` | U+0000 to U+D7FF |
+| STRING[n] | n+2 | `string` | `ParseString(data, n)`, `EncodeStringN(val, n)` | n up to 254; the bytes as they are, in the project's code page |
+| WSTRING[n] | 2n+4 | `string` (UTF-8) | `ParseWString(data, n)`, `EncodeWString(val, n)` | n up to 16382; characters as WCHAR |
+| S5TIME | 2 | `time.Duration` | `ParseS5Time`, `EncodeS5Time` | 0 to 2h46m30s; steps of 10 ms up to 9.99 s, 100 ms up to 99.9 s, 1 s up to 999 s, then 10 s |
+| TIME | 4 | `time.Duration` | `ParseTime`, `EncodeTime` | signed milliseconds |
+| LTIME | 8 | `time.Duration` | `ParseLTime`, `EncodeLTime` | signed nanoseconds |
+| DATE | 2 | `time.Time` | `ParseDate`, `EncodeDate` | 1990-01-01 to 2169-06-06 |
+| TIME_OF_DAY | 4 | `time.Duration` | `ParseTimeOfDay`, `EncodeTimeOfDay` | milliseconds since midnight, less than 24 h |
+| LTIME_OF_DAY | 8 | `time.Duration` | `ParseLTimeOfDay`, `EncodeLTimeOfDay` | nanoseconds since midnight, less than 24 h |
+| DATE_AND_TIME | 8 | `time.Time` | `ParseDateAndTime`, `EncodeDateAndTime` | 1990 to 2089, milliseconds |
+| DTL | 12 | `time.Time` | `ParseDTL`, `EncodeDTL` | 1970-01-01 to 2262-04-11-23:47:16.854775807 |
+| DATE_AND_LTIME (LDT) | 8 | `time.Time` | `ParseLDT`, `EncodeLDT` | as DTL |
+
+- **Strings**: n is the length the PLC program declares. A `Parse` function refuses a string whose first length is not n, so a wrong offset or declaration does not pass as text.
+- **Dates**: a PLC stores a wall clock without a time zone. `Parse` returns it in UTC; `Encode` writes the date and clock that the `time.Time` shows in its own location. Use `t.In(loc)` before, and `time.Date` with the fields after, for a PLC on local time.
+- **Weekday**: `Encode` writes the weekday of DATE_AND_TIME and DTL. `Parse` does not check it: it follows from the date, and a program may leave it unset.
+
+```go
+v, err := codec.ParseReal(db[4:8])             // errors.Is(err, codec.ErrLength) unless 4 bytes
+name, err := codec.ParseString(db[8:20], 10)   // STRING[10]
+raw, err := codec.EncodeTime(1500 * time.Millisecond)
+```
 
 ## wire
 
