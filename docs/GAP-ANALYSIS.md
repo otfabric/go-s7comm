@@ -106,9 +106,9 @@ Each gap has the milestone that closes it and where its result will be verified.
 | C3 (closed by pull request 1.2) | Typed items on the wire: the client sends bytes only, no WORD, INT, DWORD, DINT or REAL item, and no bit item in a multi-item job | `INTEROPERABILITY.md`, "Differences that the fixtures normalise" | peers (`word-lengths` shows that both servers answer them alike) |
 | C4 (closed by pull request 1.2 for the wire: arrays by count, structures as their bytes; the layout itself comes with M2) | Arrays and structures where a layout is given | none | M2's layout rules; peers through compiled fixtures |
 | C5 (closed by pull request 1.2) | A batch of typed items planned over PDUs, with an outcome for each item and none repeated | `ReadMulti` stops at 20 items; no planner | peers; the split read is also independent then. How many items a CPU takes is not known: no recording shows it |
-| C6 | A session that reconnects, and says what is known about the operation that was in flight | repeated `Connect` by hand | own tests; twin faults (M3) |
-| C7 | Polling of chosen variables with change detection, in the application layer, named polling | `s7commctl record` writes periodic reads to a file | own tests; twin |
-| C8 | One read-only profile of a controller: identity, state, protection, blocks, diagnostics, in one call and one document | `s7commctl profile`, `fingerprint`, `identify` each give a part | captures; peer for the parts that peers serve |
+| C6 (closed by pull request 1.5) | A session that reconnects, and says what is known about the operation that was in flight | repeated `Connect` by hand | own tests; twin faults (M3) |
+| C7 (closed by pull request 1.5) | Polling of chosen variables with change detection, in the application layer, named polling | `s7commctl record` writes periodic reads to a file | own tests; twin |
+| C8 (library: closed by pull request 1.5; `s7commctl profile` moves to it with the release) | One read-only profile of a controller: identity, state, protection, blocks, diagnostics, in one call and one document | `s7commctl profile`, `fingerprint`, `identify` each give a part | captures; peer for the parts that peers serve |
 
 ### Server (M1, M3)
 

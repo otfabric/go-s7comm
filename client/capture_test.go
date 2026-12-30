@@ -320,3 +320,46 @@ func TestCaptureReplayIM151Blocks(t *testing.T) {
 	}
 	r.noUnmatched(t)
 }
+
+// The profile of the CPU 315-2 PN/DP, from the two recordings that hold its
+// answers: Snap7's (identity, state, counts) and TIA Portal's (blocks,
+// protection, diagnostics).
+func TestCaptureReplayProfile(t *testing.T) {
+	r := newReplayer(t, "../testdata/captures/gymgit/snap7_s7-300_client-demo.pcapng")
+	for k, answers := range newReplayer(t, "../testdata/captures/gymgit/tia-v13_s7-300_go-online.pcapng").answers {
+		if len(r.answers[k]) == 0 {
+			r.answers[k] = answers
+		}
+	}
+	host, port := r.serve(t)
+	c := New(host, WithPort(port), WithRackSlot(0, 2), WithTimeout(3*time.Second))
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	p, err := c.ReadProfile(context.Background())
+	r.noUnmatched(t)
+	if err != nil || p.Errors != nil {
+		t.Fatalf("%v, %v", err, p.Errors)
+	}
+	if p.Identity.ModuleType != "CPU 315-2 PN/DP" || *p.State != model.CPUStateRun || *p.Protection != model.ProtectionNone || p.Connection.PDUSize != 240 {
+		t.Errorf("profile %+v", p)
+	}
+	perType := map[model.BlockType]int{model.BlockFC: 0}
+	for _, b := range p.Blocks {
+		perType[b.Type]++
+	}
+	if len(p.Blocks) != 104 || fmt.Sprint(perType) != fmt.Sprint(p.BlockCounts) || p.Diagnostics.TotalCount != 10 {
+		t.Errorf("%d blocks %v, counts %v, %d diagnostic entries", len(p.Blocks), perType, p.BlockCounts, p.Diagnostics.TotalCount)
+	}
+	// One list refused: the others are there, and the error names the type.
+	for k := range r.answers {
+		if strings.HasSuffix(k, hex.EncodeToString([]byte{0xFF, 0x09, 0x00, 0x02, 0x30, byte(model.BlockSFC)})) {
+			delete(r.answers, k)
+		}
+	}
+	p, err = c.ReadProfile(context.Background())
+	if err != nil || len(p.Errors) != 1 || len(p.Blocks) != 27 || !strings.Contains(p.Errors[ProfileBlocks].Error(), "list blocks SFC") {
+		t.Errorf("without the SFCs: %d blocks, %v, %v", len(p.Blocks), p.Errors, err)
+	}
+}

@@ -193,6 +193,72 @@ Behavior notes:
 - `WriteItems` says for each item whether it was written, refused, not sent, or whether that is unknown, and never repeats a write ([ERRORS.md](ERRORS.md#outcome-models)).
 - `ReadBit` / `WriteBit` use native S7 BIT transport (not byte read-modify-write) and return a **strict** `error` (not `ReadResult`). `BitOffset` must be `0..7` (no wrap); invalid addresses return `*ValidationError`. `ReadDBBit` / `WriteDBBit` are DB helpers (`DB1.DBX10.3` → db=1, byte=10, bit=3).
 
+### Session and polling
+
+Since v0.28.0. A `Client` never connects by itself. A `Session` connects it when there is something to do.
+
+```go
+func NewSession(c *Client, r Reconnect) (*Session, error)
+func (s *Session) Do(ctx context.Context, op func(*Client) error) error
+func (s *Session) Poll(ctx context.Context, items []model.Item, interval time.Duration, report func(PollReport)) error
+func (s *Session) Stats() SessionStats // Connections, FailedAttempts
+func (s *Session) Close() error        // closes the client's connection too
+
+type Reconnect struct {
+    MinWait time.Duration // 1 s when 0
+    MaxWait time.Duration // 30 s when 0
+}
+type PollReport struct {
+    Time    time.Time
+    Results []*ReadResult // one per item, as of ReadItems
+    Changed []int         // indexes of the items that changed; every item in the first report
+}
+```
+
+```go
+s, err := client.NewSession(client.New("192.0.2.10", client.WithRackSlot(0, 2)), client.Reconnect{})
+if err != nil {
+    return err
+}
+defer s.Close()
+err = s.Do(ctx, func(c *client.Client) error {
+    _, err := c.WriteItems(ctx, items)
+    return err
+})
+switch {
+case errors.Is(err, client.ErrNotSent): // nothing was written
+case errors.Is(err, client.ErrOutcomeUnknown): // read the values back
+}
+```
+
+- `Do` runs `op` once and repeats nothing. Without a connection it connects first, and goes on trying until `ctx` ends; then `op` did not run and the error matches `ErrNotSent`.
+- The waits double from `MinWait` to `MaxWait`, each shortened by a random part of at most half. They start again at `MinWait` after an operation that left its connection in place. An attempt that `ctx` cut off counts, so calls with short deadlines do not try more often.
+- Operations run one at a time, and no connection is replaced while one runs. `op` must not call `Do`.
+- A session has no goroutine. A connection that breaks between two calls is noticed by the next request, which then fails.
+- The new connection need not reach the same PLC. Where that matters, compare `Identify` when `Stats().Connections` has changed.
+- `Poll` runs on the goroutine of its caller and calls `report` only when an item changed: its data, or whether and how it could be read. While there is no connection every item is reported once as `transport-error`, and again when it can be read. It is polling, not a subscription: a value that changes and changes back between two polls is not seen.
+
+### Profile
+
+Since v0.28.0.
+
+```go
+func (c *Client) ReadProfile(ctx context.Context) (*Profile, error)
+
+type Profile struct {
+    Connection  model.ConnectionInfo
+    Identity    *model.DeviceInfo
+    State       *model.CPUState
+    Protection  *model.ProtectionLevel
+    BlockCounts map[model.BlockType]int
+    Blocks      []model.BlockInfo // type, number, language and flags
+    Diagnostics *model.DiagBuffer
+    Errors      map[ProfilePart]error // nil when every part was read
+}
+```
+
+One read-only call for what a controller tells about itself, over one connection: other calls of the client wait until it is read. A part that the PLC refuses is in `Errors`, and the others are read. A lost connection or the end of `ctx` is returned as the error, with what was read before.
+
 ### Range scan API
 
 Scan an area to discover readable byte ranges. The client must be connected for non-empty ranges.

@@ -80,8 +80,10 @@ The client reports no facts: it decides nothing a PLC starts, and a request its 
 Cancel and deadline behaviour (a call given up after its request was sent
 ends the session), the request timeout (`WithRequestTimeout`) and `Close`
 ending the call in flight are documented in
-[ERRORS.md](ERRORS.md#context-reconnect-and-concurrency) and the README. The
-client logs nothing when a session ends this way, when a request runs out of
+[ERRORS.md](ERRORS.md#context-reconnect-and-concurrency) and the README.
+`Session` logs nothing itself: each failed attempt to connect is a failed
+`Connect` in the client's log, and `Session.Stats` counts connections and failed
+attempts. The client logs nothing when a session ends this way, when a request runs out of
 time or when `Close` ends an operation: the call's own error says so. A
 `Connect` that fails is logged at Error as before, also one that `Close`
 ended (its error matches `ErrClosed`).

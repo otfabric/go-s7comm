@@ -42,6 +42,8 @@ The module is pure Go; go-cotp and go-tpkt are its only dependencies, apart from
 | Session setup (TCP, COTP TP0, S7 setup) | `Connect`, `Close`, `WithRackSlot`, `WithTSAP`, `WithMaxPDU`, `PDUSize` | ✅ | yes | yes (rack/slot options; PDU size asked 480 to 2000, granted 480: `pdu-negotiation`) |
 | Custom dialer (allowlist, proxy, in-memory transport) | `WithDialer`, `WithDiscoverDialer`, `RackSlotProbeRequest.Dialer`, `CompareReadRequest.Dialer` | ✓ `Connect`, `Discover`, `ProbeRackSlots`, `CompareRead` | yes; e2e faults the connect exchange and each scan helper through it | no |
 | Reconnect | repeated `Connect` (operations use the session in place while it runs), new client | ✅ | failed attempt; held dial and setup (`client/connect_turn_test.go`) | new client after `Close` (`reconnect-state`) |
+| Session that connects again when asked, with growing waits; repeats nothing | `NewSession`, `Session.Do`, `Reconnect` | ✅ | yes (`server`, on virtual time: a write whose answer is lost, waits, deadlines, `Close`, eight goroutines with a breaking network) | no |
+| Polling with change detection | `Session.Poll` | ✅ in the application; no subscription | yes (values, a bit, a refused item, a network that goes and comes back, a silent PLC) | no |
 | Byte read, DB | `ReadDB`, `ReadArea` | ✅ | yes | yes |
 | Byte read, markers, inputs, outputs | `ReadMerkers`, `ReadInputs`, `ReadOutputs`, `ReadArea` | ✅ | yes | yes |
 | Byte write, DB, markers | `WriteDB`, `WriteArea` | ✅ | yes | yes |
@@ -52,6 +54,7 @@ The module is pure Go; go-cotp and go-tpkt are its only dependencies, apart from
 | Typed items and batches (BIT to REAL, arrays), planned over PDUs, with an outcome per item | `ReadItems`, `WriteItems`, `model.Item` | ✅ at most 20 items per request; structures as bytes | yes (`server`; every split element by element; answers that do not match; unknown outcomes) | yes (`word-lengths`, the `multi-item` fixtures, `TestSnapInteropTypedItems`); recorded: every S7ANY read and write job rebuilt byte for byte, no CHAR, INT or DINT among them |
 | Timer and counter areas | `model.AreaTimer`, `model.AreaCounter` with `ReadArea`, `WriteArea`, `ReadMulti`, `WriteMulti` | ✅ by element, transport TIMER/COUNTER | yes (`server`: reads, refused writes) | no |
 | Values of 28 data types, integers to DTL and WSTRING, with errors | the `Parse` and `Encode` functions of `model/codec` ([API.md](../API.md#value-encodersdecoders)) | ✅ no code pages | yes, with `FuzzParse`; 186 values of s7-ground-truth ([testdata/project](../testdata/project/README.md)) | 16 values in fixtures of the harness; no peer's own typed access yet |
+| Profile of a controller in one read-only call | `ReadProfile` | ✅ | yes (the connection breaking at each request) | recorded: CPU 315-2 PN/DP, every part |
 | CPU identification | `Identify` | ✅ | yes | recorded: CPU 315-2 PN/DP, IM151-8 PN/DP CPU |
 | CPU state, protection level | `GetCPUState`, `GetProtectionLevel` | ✅ | yes | recorded: CPU 315-2 PN/DP, IM151-8 PN/DP CPU (state) |
 | Diagnostic buffer | `ReadDiagBuffer`, `ReadDiagBufferRaw` | ✅ | yes | recorded: CPU 315-2 PN/DP, IM151-8 PN/DP CPU |
