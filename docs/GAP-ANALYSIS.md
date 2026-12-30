@@ -101,8 +101,8 @@ Each gap has the milestone that closes it and where its result will be verified.
 
 | ID | Gap | Today | Verified by |
 |---|---|---|---|
-| C1 | Value types beyond eight. Missing: SInt, USInt, UInt, UDInt, LInt, ULInt, LWord, LReal, Char, WChar, WString, S5Time, Time, LTime, Date, Time_Of_Day, LTOD, Date_And_Time, DTL, LDT | `model/codec` | the documented formats; fixtures compiled by the harness; peers that have typed access (python-snap7's `util`) |
-| C2 | Decoders guess on bad input: too few bytes give 0, `false` or `""`, and `DecodeString` cuts a length that does not fit | `model/codec/codec.go` returns no error | own tests, fuzz. The old functions stay; new ones return an error |
+| C1 (closed by pull request 1.1) | Value types beyond eight. Missing: SInt, USInt, UInt, UDInt, LInt, ULInt, LWord, LReal, Char, WChar, WString, S5Time, Time, LTime, Date, Time_Of_Day, LTOD, Date_And_Time, DTL, LDT | `model/codec` | the documented formats; fixtures compiled by the harness; peers that have typed access (python-snap7's `util`) |
+| C2 (closed by pull request 1.1) | Decoders guess on bad input: too few bytes give 0, `false` or `""`, and `DecodeString` cuts a length that does not fit | `model/codec/codec.go` returns no error | own tests, fuzz. The old functions stay; new ones return an error |
 | C3 | Typed items on the wire: the client sends bytes only, no WORD, INT, DWORD, DINT or REAL item, and no bit item in a multi-item job | `INTEROPERABILITY.md`, "Differences that the fixtures normalise" | peers (`word-lengths` shows that both servers answer them alike) |
 | C4 | Arrays and structures where a layout is given | none | M2's layout rules; peers through compiled fixtures |
 | C5 | A batch of typed items planned over PDUs, with an outcome for each item and none repeated | `ReadMulti` stops at 20 items; no planner | peers; the split read is also independent then. How many items a CPU takes is not known: no recording shows it |

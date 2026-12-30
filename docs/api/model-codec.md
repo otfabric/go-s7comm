@@ -6,7 +6,37 @@
 import "github.com/otfabric/go-s7comm/model/codec"
 ```
 
-Package codec provides data conversion utilities for S7 types (big-endian words, reals, strings). Used by the model package and by wire/client when interpreting PLC data.
+Package codec converts between Go values and the bytes of the S7 data types, big-endian.
+
+The Parse functions take exactly the bytes of one value. They return an error that matches ErrLength for any other number of bytes, and ErrOutOfRange for bytes that are no value of the type. The Encode functions that return an error refuse a value that the type cannot hold exactly, and never round or cut.
+
+The eight Decode functions and [EncodeString](#func-encodestring) are older and return no error: data that is too short decodes to the zero value, and a string that is too long is cut.
+
+## Constants
+
+```go
+const (
+	// MaxStringLen is the largest length a STRING is declared with, in characters.
+	MaxStringLen = 254
+	// MaxWStringLen is the largest length a WSTRING is declared with, in characters.
+	MaxWStringLen = 16382
+	// maxWChar is the last character of WCHAR: $0000 to $D7FF.
+
+)
+```
+
+## Variables
+
+```go
+var (
+	// ErrLength is returned by the Parse functions for data that has not
+	// exactly the number of bytes of the type.
+	ErrLength = errors.New("wrong number of bytes for the data type")
+	// ErrOutOfRange is returned for bytes that are no value of the type, and
+	// for a value that the type cannot hold exactly.
+	ErrOutOfRange = errors.New("not a value of the data type")
+)
+```
 
 ## Functions
 
@@ -90,6 +120,14 @@ func EncodeByte(val byte) []byte
 
 EncodeByte encodes a byte
 
+### func EncodeChar
+
+```go
+func EncodeChar(val byte) []byte
+```
+
+EncodeChar encodes a CHAR: one byte in the code page of the PLC project.
+
 ### func EncodeDInt
 
 ```go
@@ -97,6 +135,14 @@ func EncodeDInt(val int32) []byte
 ```
 
 EncodeDInt encodes a signed 32-bit value (big-endian)
+
+### func EncodeDTL
+
+```go
+func EncodeDTL(val time.Time) ([]byte, error)
+```
+
+EncodeDTL encodes the date and clock of val as a DTL, with its weekday. It refuses a val outside 1970-01-01 to 2262-04-11-23:47:16.854775807.
 
 ### func EncodeDWord
 
@@ -106,6 +152,22 @@ func EncodeDWord(val uint32) []byte
 
 EncodeDWord encodes an unsigned 32-bit value (big-endian)
 
+### func EncodeDate
+
+```go
+func EncodeDate(val time.Time) ([]byte, error)
+```
+
+EncodeDate encodes the date of val as a DATE, 1990-01-01 to 2169-06-06. The clock of val is not part of the type and is left out.
+
+### func EncodeDateAndTime
+
+```go
+func EncodeDateAndTime(val time.Time) ([]byte, error)
+```
+
+EncodeDateAndTime encodes the date and clock of val as a DATE\_AND\_TIME, with its weekday. It refuses a year outside 1990 to 2089 and a val that is not a whole number of milliseconds; val.Truncate(time.Millisecond) makes it one.
+
 ### func EncodeInt
 
 ```go
@@ -113,6 +175,54 @@ func EncodeInt(val int16) []byte
 ```
 
 EncodeInt encodes a signed 16-bit value (big-endian)
+
+### func EncodeLDT
+
+```go
+func EncodeLDT(val time.Time) ([]byte, error)
+```
+
+EncodeLDT encodes the date and clock of val as a DATE\_AND\_LTIME (S7-1500). It refuses a val outside 1970-01-01 to 2262-04-11-23:47:16.854775807.
+
+### func EncodeLInt
+
+```go
+func EncodeLInt(val int64) []byte
+```
+
+EncodeLInt encodes a LINT (S7-1500).
+
+### func EncodeLReal
+
+```go
+func EncodeLReal(val float64) []byte
+```
+
+EncodeLReal encodes a LREAL (IEEE 754).
+
+### func EncodeLTime
+
+```go
+func EncodeLTime(val time.Duration) []byte
+```
+
+EncodeLTime encodes a LTIME (S7-1500).
+
+### func EncodeLTimeOfDay
+
+```go
+func EncodeLTimeOfDay(val time.Duration) ([]byte, error)
+```
+
+EncodeLTimeOfDay encodes the time since midnight as a LTIME\_OF\_DAY (S7-1500). It refuses a val outside the day.
+
+### func EncodeLWord
+
+```go
+func EncodeLWord(val uint64) []byte
+```
+
+EncodeLWord encodes a LWORD (S7-1500).
 
 ### func EncodeReal
 
@@ -122,6 +232,22 @@ func EncodeReal(val float32) []byte
 
 EncodeReal encodes a 32-bit float (big-endian IEEE 754)
 
+### func EncodeS5Time
+
+```go
+func EncodeS5Time(val time.Duration) ([]byte, error)
+```
+
+EncodeS5Time encodes a S5TIME, 0 to 2h46m30s, with the smallest time base that holds val. It refuses a val that would have to be rounded: up to 9.99 s the steps are 10 ms, up to 99.9 s 100 ms, up to 999 s 1 s, and then 10 s.
+
+### func EncodeSInt
+
+```go
+func EncodeSInt(val int8) []byte
+```
+
+EncodeSInt encodes a SINT.
+
 ### func EncodeString
 
 ```go
@@ -130,6 +256,78 @@ func EncodeString(val string, maxLen int) []byte
 
 EncodeString encodes a string as S7 format with a 2-byte header and up to 254 payload chars.
 
+### func EncodeStringN
+
+```go
+func EncodeStringN(val string, n int) ([]byte, error)
+```
+
+EncodeStringN encodes val as a STRING\[n], n+2 bytes, with zeros after the last character. It refuses a val of more than n bytes, where EncodeString cuts it. The bytes of val are written as they are: outside ASCII the caller converts them to the code page of the PLC project first.
+
+### func EncodeTime
+
+```go
+func EncodeTime(val time.Duration) ([]byte, error)
+```
+
+EncodeTime encodes a TIME. It refuses a val outside 32 bits of milliseconds, about 24.8 days, and one that is not a whole number of milliseconds.
+
+### func EncodeTimeOfDay
+
+```go
+func EncodeTimeOfDay(val time.Duration) ([]byte, error)
+```
+
+EncodeTimeOfDay encodes the time since midnight as a TIME\_OF\_DAY. It refuses a val outside the day and one that is not a whole number of milliseconds.
+
+### func EncodeUDInt
+
+```go
+func EncodeUDInt(val uint32) []byte
+```
+
+EncodeUDInt encodes a UDINT.
+
+### func EncodeUInt
+
+```go
+func EncodeUInt(val uint16) []byte
+```
+
+EncodeUInt encodes a UINT.
+
+### func EncodeULInt
+
+```go
+func EncodeULInt(val uint64) []byte
+```
+
+EncodeULInt encodes a ULINT (S7-1500).
+
+### func EncodeUSInt
+
+```go
+func EncodeUSInt(val uint8) []byte
+```
+
+EncodeUSInt encodes a USINT.
+
+### func EncodeWChar
+
+```go
+func EncodeWChar(val rune) ([]byte, error)
+```
+
+EncodeWChar encodes a WCHAR. A character after U+D7FF is refused.
+
+### func EncodeWString
+
+```go
+func EncodeWString(val string, n int) ([]byte, error)
+```
+
+EncodeWString encodes the UTF-8 string val as a WSTRING\[n], 2\*n+4 bytes, with zeros after the last character. It refuses a val of more than n characters, one with a character after U+D7FF, and one that is not UTF-8.
+
 ### func EncodeWord
 
 ```go
@@ -137,3 +335,227 @@ func EncodeWord(val uint16) []byte
 ```
 
 EncodeWord encodes an unsigned 16-bit value (big-endian)
+
+### func ParseBool
+
+```go
+func ParseBool(data []byte, bit int) (bool, error)
+```
+
+ParseBool returns one bit (0 to 7) of the byte that holds a BOOL.
+
+### func ParseByte
+
+```go
+func ParseByte(data []byte) (uint8, error)
+```
+
+ParseByte decodes a BYTE.
+
+### func ParseChar
+
+```go
+func ParseChar(data []byte) (byte, error)
+```
+
+ParseChar decodes a CHAR: one byte in the code page of the PLC project. Only ASCII is the same in every code page.
+
+### func ParseDInt
+
+```go
+func ParseDInt(data []byte) (int32, error)
+```
+
+ParseDInt decodes a DINT.
+
+### func ParseDTL
+
+```go
+func ParseDTL(data []byte) (time.Time, error)
+```
+
+ParseDTL decodes a DTL, 1970-01-01 to 2262-04-11-23:47:16.854775807, as a time in UTC. The weekday follows from the date and is not checked.
+
+### func ParseDWord
+
+```go
+func ParseDWord(data []byte) (uint32, error)
+```
+
+ParseDWord decodes a DWORD.
+
+### func ParseDate
+
+```go
+func ParseDate(data []byte) (time.Time, error)
+```
+
+ParseDate decodes a DATE, 1990-01-01 to 2169-06-06, to midnight UTC.
+
+### func ParseDateAndTime
+
+```go
+func ParseDateAndTime(data []byte) (time.Time, error)
+```
+
+ParseDateAndTime decodes a DATE\_AND\_TIME: BCD digits, 1990 to 2089, to the millisecond, as a time in UTC. The weekday in the last digit follows from the date and is not checked.
+
+### func ParseInt
+
+```go
+func ParseInt(data []byte) (int16, error)
+```
+
+ParseInt decodes an INT.
+
+### func ParseLDT
+
+```go
+func ParseLDT(data []byte) (time.Time, error)
+```
+
+ParseLDT decodes a DATE\_AND\_LTIME: nanoseconds since 1970-01-01, as a time in UTC (S7-1500). A negative number is refused.
+
+### func ParseLInt
+
+```go
+func ParseLInt(data []byte) (int64, error)
+```
+
+ParseLInt decodes a LINT (S7-1500).
+
+### func ParseLReal
+
+```go
+func ParseLReal(data []byte) (float64, error)
+```
+
+ParseLReal decodes a LREAL (IEEE 754). Every bit pattern is a value, NaN and the infinities included.
+
+### func ParseLTime
+
+```go
+func ParseLTime(data []byte) (time.Duration, error)
+```
+
+ParseLTime decodes a LTIME: signed nanoseconds (S7-1500).
+
+### func ParseLTimeOfDay
+
+```go
+func ParseLTimeOfDay(data []byte) (time.Duration, error)
+```
+
+ParseLTimeOfDay decodes a LTIME\_OF\_DAY: the time since midnight, in nanoseconds, less than 24 hours (S7-1500).
+
+### func ParseLWord
+
+```go
+func ParseLWord(data []byte) (uint64, error)
+```
+
+ParseLWord decodes a LWORD (S7-1500).
+
+### func ParseReal
+
+```go
+func ParseReal(data []byte) (float32, error)
+```
+
+ParseReal decodes a REAL (IEEE 754). Every bit pattern is a value, NaN and the infinities included.
+
+### func ParseS5Time
+
+```go
+func ParseS5Time(data []byte) (time.Duration, error)
+```
+
+ParseS5Time decodes a S5TIME: a time base of 10 ms, 100 ms, 1 s or 10 s in the first digit and three BCD digits.
+
+### func ParseSInt
+
+```go
+func ParseSInt(data []byte) (int8, error)
+```
+
+ParseSInt decodes a SINT.
+
+### func ParseString
+
+```go
+func ParseString(data []byte, n int) (string, error)
+```
+
+ParseString decodes a STRING\[n] from its n+2 bytes. The maximum length in the first byte has to be n, and the current length in the second at most n. The result holds the bytes of the characters as they are, in the code page of the PLC project; only ASCII is the same in every code page.
+
+### func ParseTime
+
+```go
+func ParseTime(data []byte) (time.Duration, error)
+```
+
+ParseTime decodes a TIME: signed milliseconds.
+
+### func ParseTimeOfDay
+
+```go
+func ParseTimeOfDay(data []byte) (time.Duration, error)
+```
+
+ParseTimeOfDay decodes a TIME\_OF\_DAY: the time since midnight, in milliseconds, less than 24 hours.
+
+### func ParseUDInt
+
+```go
+func ParseUDInt(data []byte) (uint32, error)
+```
+
+ParseUDInt decodes a UDINT.
+
+### func ParseUInt
+
+```go
+func ParseUInt(data []byte) (uint16, error)
+```
+
+ParseUInt decodes a UINT.
+
+### func ParseULInt
+
+```go
+func ParseULInt(data []byte) (uint64, error)
+```
+
+ParseULInt decodes a ULINT (S7-1500).
+
+### func ParseUSInt
+
+```go
+func ParseUSInt(data []byte) (uint8, error)
+```
+
+ParseUSInt decodes a USINT.
+
+### func ParseWChar
+
+```go
+func ParseWChar(data []byte) (rune, error)
+```
+
+ParseWChar decodes a WCHAR, U+0000 to U+D7FF.
+
+### func ParseWString
+
+```go
+func ParseWString(data []byte, n int) (string, error)
+```
+
+ParseWString decodes a WSTRING\[n] from its 2\*n+4 bytes to UTF-8. The maximum length in the first word has to be n, and the current length in the second at most n. Each character is a WCHAR, U+0000 to U+D7FF.
+
+### func ParseWord
+
+```go
+func ParseWord(data []byte) (uint16, error)
+```
+
+ParseWord decodes a WORD.

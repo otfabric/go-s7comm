@@ -1,5 +1,28 @@
 # go-s7comm Releases
 
+## v0.28.0
+
+**Status:** draft
+**Previous release:** v0.27.0
+
+Minor release: values of 28 S7 data types, with errors (milestone M1.1 of [docs/ROADMAP.md](docs/ROADMAP.md)). What goes on the wire is unchanged, and every function of v0.27.0 behaves as before.
+
+### Added
+
+- **Package `model/codec`: 20 data types more.** SINT, USINT, UINT, UDINT, LINT, ULINT, LWORD, LREAL, CHAR, WCHAR, WSTRING, S5TIME, TIME, LTIME, DATE, TIME_OF_DAY, LTIME_OF_DAY, DATE_AND_TIME, DTL and DATE_AND_LTIME, each with a `Parse` and an `Encode` function. The table is in [API.md](API.md#value-encodersdecoders).
+- **`Parse` functions for the eight old types too.** They take exactly the bytes of one value and return an error that matches `codec.ErrLength` or `codec.ErrOutOfRange`, where the `Decode` functions return the zero value or cut a string.
+- **`EncodeStringN`** writes a STRING with its declared length and refuses a text that is too long, where `EncodeString` cuts it.
+
+### Tests
+
+- 186 values of 28 types from [s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth), in both directions. Its author reports that S7-300, S7-1200 and S7-1500 controllers returned them; this project has not repeated that. 16 values in fixtures that the interop harness compiled. Every S5TIME bit pattern. `FuzzParse` over all types.
+
+### Documentation
+
+- [docs/ROADMAP.md](docs/ROADMAP.md), [docs/GAP-ANALYSIS.md](docs/GAP-ANALYSIS.md) and ADRs 0001 to 0003. FEATURE-STATUS.md names the current versions.
+
+---
+
 ## v0.27.0
 
 **Date:** 2026-12-14

@@ -11,6 +11,8 @@ What go-s7comm does not do, or does only partly. API behaviour is in [API.md](AP
 - **Block download and PLC start/stop**: `wire` names these function codes, but `client` has no operation for them. Blocks can be listed, inspected and uploaded.
 - **`Discover`** is IPv4 only and rejects ranges larger than `/12`.
 
+- **Values** (`model/codec`): STRING and CHAR are bytes in the code page of the PLC project, which nothing on the wire names, so they are not converted. WCHAR and WSTRING hold U+0000 to U+D7FF, the range Siemens documents; other characters are refused in both directions. A S5TIME with a time base above 3 is refused. The date and time types have no time zone.
+
 ## Decision points: what has none
 
 The decision points are in [SECURITY.md](SECURITY.md#decision-points-and-facts). These classes of operation have none, and why:

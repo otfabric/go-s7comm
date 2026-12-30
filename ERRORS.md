@@ -200,6 +200,15 @@ Recorded evidence ([testdata/captures](testdata/captures/README.md)): a CPU 315-
 
 COTP/TPKT transport errors come from [go-cotp](https://github.com/otfabric/go-cotp) / [go-tpkt](https://github.com/otfabric/go-tpkt), not this module.
 
+### Value errors (`model/codec`)
+
+| Sentinel | Meaning |
+|---|---|
+| `codec.ErrLength` | The data has not exactly the number of bytes of the type. Nothing was decoded |
+| `codec.ErrOutOfRange` | The bytes are no value of the type (month 13, a string longer than declared), or the value to encode does not fit exactly |
+
+The older `Decode` functions return no error ([API.md](API.md#value-encodersdecoders)).
+
 ## Server errors
 
 Package `server` (the in-memory test server) returns plain errors that wrap these sentinels; match them with `errors.Is`.

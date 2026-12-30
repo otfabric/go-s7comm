@@ -2,3 +2,4 @@
 811c4a3ea0608806c3fdeefea74f6c30db711197ff06ae2db4396d5933a31f91  s7-ground-truth/50_structs.db
 ead88a63de5f892d96a259e0ec1c15a4e015dc84a7ca21cfe568db835caf9b80  s7-ground-truth/LICENSE
 d59ef90f6976a3e1d22946c4de8b256fa36ba9ff9ec256a01c24a0b3b6db6790  s7-ground-truth/expected_values.subset.json
+d75ea8aba6683f86d7f0101f68103605830b08e265e83fff876ce734ce0c6e3a  s7-ground-truth/values.tsv

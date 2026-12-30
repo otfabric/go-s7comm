@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: MIT
 
-// Package codec provides data conversion utilities for S7 types (big-endian words, reals, strings).
-// Used by the model package and by wire/client when interpreting PLC data.
+// Package codec converts between Go values and the bytes of the S7 data types, big-endian.
+//
+// The Parse functions take exactly the bytes of one value. They return an error
+// that matches [ErrLength] for any other number of bytes, and [ErrOutOfRange]
+// for bytes that are no value of the type. The Encode functions that return an
+// error refuse a value that the type cannot hold exactly, and never round or cut.
+//
+// The eight Decode functions and [EncodeString] are older and return no error:
+// data that is too short decodes to the zero value, and a string that is too
+// long is cut.
 package codec
 
 import (
