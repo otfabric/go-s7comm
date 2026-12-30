@@ -62,7 +62,7 @@ State of 2026-12-30, after the maintainer's evaluation of that day. Nothing of i
 | M0 | Baseline, references, ADRs 0001 to 0003 | The repository of the harness is renamed to s7comm-interop, and the change is merged there. Its release v0.10.0 has the images under the new names, and this repository pins them. Open: the pins in go-otfp, the image of our own server under the new name, and the engineering inventory |
 | M1 | 1.1, 1.2, 1.3, 1.5 | **1.4, clients that were not written here against our server. It comes first of all classic work.** The clients of Snap7 and python-snap7 pass with the published images of harness v0.10.0, on amd64 and arm64. Then a client of a third lineage, which v0.28.0 does not wait for |
 | M2 | 2.1, 2.2, 2.3 | 2.4, 2.5, and start values as bytes, which M3 needs |
-| M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture | Slice 1. It runs beside the classic work and waits for none of it |
+| M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture. Slice 1, the session over TLS, in module [plus](../plus/README.md), without a test on a CPU | Slice 2, browsing. It runs beside the classic work and waits for none of it |
 | M3 to M6 | | not started |
 
 After 1.4, one project goes the whole way to generated Go (2.4 and 2.5) before the readers learn another construct of Siemens' exports.
@@ -118,6 +118,11 @@ A first check was made for this plan: a calculator written after Siemens' pages 
 ## M2+: S7commPlus
 
 [ADR 0002](adr/0002-s7commplus-profile.md) has the profile and its six slices. It starts when the maintainer has answered its questions, and its first five slices need nothing from M1 or M2.
+
+| Slice | State |
+|---|---|
+| 1, session | In module [plus](../plus/README.md), tested with the server of s7commplus-python and the corpus of s7commplus-lean, and with no CPU. Open: what [its README](../plus/README.md#not-settled) lists, and the suite in the harness |
+| 2 to 6 | not started |
 
 ## M3: the twin
 

@@ -194,7 +194,7 @@ None of the candidates was built for linux/arm64 for this analysis.
 
 ## 5. S7commPlus
 
-Nothing of it exists in the three repositories. [ADR 0002](adr/0002-s7commplus-profile.md) has what was found and what is proposed. In short:
+At the baseline nothing of it existed in the three repositories; slice 1 is in module [plus](../plus/README.md) since. [ADR 0002](adr/0002-s7commplus-profile.md) has what was found and what is proposed. In short:
 
 | Question | Answer |
 |---|---|
@@ -208,7 +208,7 @@ Nothing of it exists in the three repositories. [ADR 0002](adr/0002-s7commplus-p
 
 | ID | Gap | Milestone |
 |---|---|---|
-| X1 | Session over TLS | M2+, slice 1 |
+| X1 | Session over TLS | M2+, slice 1: in module [plus](../plus/README.md), not tested with a CPU |
 | X2 | Browsing of names and types | slice 2 |
 | X3 | Typed reads by name | slice 3 |
 | X4 | Login with a password | slice 4 |
@@ -216,6 +216,9 @@ Nothing of it exists in the three repositories. [ADR 0002](adr/0002-s7commplus-p
 | X6 | Generated code for optimized data blocks | slice 6, needs M2 |
 | X7 | A second suite in the harness | with slice 1 |
 | X8 | An S7commPlus face of the twin | M3 |
+| X9 | How a session is deleted: S7CommPlusDriver and the family of s7commplus-python send different requests | needs a recording or a test with a CPU |
+| X10 | Whether a quiet session lasts, and what keeps it: no source has a keep-alive message | the same; or a read at an interval after slice 3 |
+| X11 | Whether a CPU sends COTP data units without data: go-cotp refuses them, and the session ends | the same |
 
 ### Further sources of recorded traffic and decoders
 

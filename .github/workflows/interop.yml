@@ -56,3 +56,24 @@ jobs:
           name: interop-logs-${{ matrix.arch }}
           path: artifacts/
           if-no-files-found: ignore
+
+  # Module plus against the test server of s7commplus-python, in an image that
+  # is built here from pinned parts (plus/interop/testdata/python).
+  plus-interop:
+    name: S7commPlus (s7commplus-python)${{ matrix.arch == 'arm64' && ' (arm64)' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - run: make plus-interop

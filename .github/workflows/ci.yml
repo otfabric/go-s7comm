@@ -25,6 +25,20 @@ jobs:
       go-versions: '["1.26", "1.27"]'
     secrets: inherit
 
+  # The nested module, S7commPlus.
+  plus:
+    name: plus
+    uses: otfabric/.github/.github/workflows/go-ci.yml@v3.8.0
+    with:
+      module-dir: plus
+      run-policy: false
+      run-govulncheck: true
+      coverage-min: "90"
+      fuzz-time: 10s
+      codecov-name: go-s7comm-plus
+      go-versions: '["1.26", "1.27"]'
+    secrets: inherit
+
   # go-ci gates the total; this gates each package (COVER_PKG_MIN).
   coverage-floor:
     name: Per-package coverage
@@ -35,3 +49,4 @@ jobs:
         with:
           go-version: "1.26.x"
       - run: make coverage-pkg-check
+      - run: make plus-coverage
