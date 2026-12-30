@@ -80,6 +80,11 @@ Steps 8 to 10 can wait for a release that each of those repositories makes anywa
 3. Whether the rules of the organisation that list repositories by name (the rule set "Require Go CI", the SAST list) are changed by hand before or after step 3.
 4. Whether the contract names of point 5 stay for good, or change with the contract version of the S7commPlus suite.
 
+## Since then
+
+- 2026-12-30: steps 1 to 4 are done. The maintainer renamed the repository; the old address redirects, and the images that go-s7comm and go-otfp pin are pulled without a login.
+- Point 2 changed: the maintainer approved v0.10.0 with the client role (contract 1.2) and Snap7 from its official repository in it. Fixtures, adapter names and the server's variables are still those of v0.9.2. Step 7 therefore compares with expected differences: Snap7 has another version.
+
 ## Consequences
 
 - Old pins keep working: an image is addressed by a package name and a digest, and both stay.
