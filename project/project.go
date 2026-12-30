@@ -13,6 +13,8 @@
 // [Project.Layout] computes the offsets of a block with standard access, and a
 // [Manifest] gives a number, and offsets to compare with. Nothing in the files
 // tells whether a controller runs this project.
+//
+// This package is experimental: its API may change in a minor release.
 package project
 
 import (

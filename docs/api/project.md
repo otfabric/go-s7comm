@@ -12,6 +12,8 @@ It works offline: it takes bytes, opens no file and no connection, and runs noth
 
 Two formats are read. The source files .db and .udt, which "Generate source from blocks" writes, have no block numbers and no offsets. The XML files of TIA Portal Openness also have the block numbers, and the tag tables with their addresses. [Project.Layout](#func-project-layout) computes the offsets of a block with standard access, and a [Manifest](#type-manifest) gives a number, and offsets to compare with. Nothing in the files tells whether a controller runs this project.
 
+This package is experimental: its API may change in a minor release.
+
 ## Constants
 
 ```go

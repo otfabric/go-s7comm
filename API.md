@@ -1045,6 +1045,8 @@ Server-side codec in `wire`: `ParseSetupCommRequest`, `EncodeSetupCommResponse`,
 
 ## project
 
+**Experimental:** names and types of this package may change in a minor release until generated code uses it ([docs/ROADMAP.md](docs/ROADMAP.md#the-release-v0280)).
+
 `project` reads what TIA Portal exports, in two formats, which can be mixed in one call. It opens no file and no connection: the caller gives the bytes.
 
 | Format | Made with | Has |
