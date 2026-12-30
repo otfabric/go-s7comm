@@ -40,12 +40,6 @@ var knownDifferences = map[string]Outcome{
 	"otfabric/block-list/0": OutcomeUnsupported,
 }
 
-// oneMultiRead names the server/fixture pairs that get one multi-item read, not
-// two: with a read-only area native Snap7 serves reads through its callback, and
-// there it clears a whole PDU for every item, past the end of its answer. The
-// process ends with SIGSEGV on the second such read (INTEROPERABILITY.md).
-var oneMultiRead = map[string]bool{"native/multi-item-read-only": true}
-
 func runFixtureAgainst(t *testing.T, server, host string, port, rack, slot int, fx *CompiledFixture) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -76,7 +70,7 @@ func runFixtureAgainst(t *testing.T, server, host string, port, rack, slot int, 
 		ok := t.Run(name, func(t *testing.T) {
 			stepCtx, stepCancel := context.WithTimeout(ctx, opTimeout)
 			defer stepCancel()
-			if err := executeExpectation(stepCtx, &c, host, port, rack, slot, exp, oneMultiRead[server+"/"+fx.ID]); err != nil {
+			if err := executeExpectation(stepCtx, &c, host, port, rack, slot, exp); err != nil {
 				t.Fatalf("%s/%s expectation[%d] %s %s#%d@%d: %v",
 					t.Name(), fx.ID, i, exp.Operation, exp.AreaType, exp.AreaNum, exp.Offset, err)
 			}
@@ -96,7 +90,7 @@ func newClient(host string, port, rack, slot int) *client.Client {
 	)
 }
 
-func executeExpectation(ctx context.Context, c **client.Client, host string, port, rack, slot int, exp Expectation, once bool) error {
+func executeExpectation(ctx context.Context, c **client.Client, host string, port, rack, slot int, exp Expectation) error {
 	switch exp.Operation {
 	case "reconnect":
 		_ = (*c).Close()
@@ -114,7 +108,7 @@ func executeExpectation(ctx context.Context, c **client.Client, host string, por
 		return executeConcurrentRead(ctx, host, port, rack, slot, exp)
 
 	case "multi-read":
-		return executeMultiRead(ctx, *c, exp, once)
+		return executeMultiRead(ctx, *c, exp)
 
 	case "multi-write":
 		return executeMultiWrite(ctx, *c, exp)
@@ -413,8 +407,8 @@ func modelItem(exp Expectation, n int) (model.Item, error) {
 // executeMultiRead reads the items of a multi-read, bits and word lengths
 // included, with one ReadItems call. The step fails at the first item that
 // differs. The same bytes are then read with ReadMulti, which has no bits and
-// no word lengths, and have to agree; not when once is set.
-func executeMultiRead(ctx context.Context, c *client.Client, exp Expectation, once bool) error {
+// no word lengths, and have to agree.
+func executeMultiRead(ctx context.Context, c *client.Client, exp Expectation) error {
 	items := make([]model.Item, len(exp.Items))
 	var addrs []model.Address
 	var idx []int
@@ -447,9 +441,6 @@ func executeMultiRead(ctx context.Context, c *client.Client, exp Expectation, on
 		if err := check("ReadItems", i, r); err != nil {
 			return err
 		}
-	}
-	if once {
-		return nil
 	}
 	if res, err = c.ReadMulti(ctx, addrs); err != nil {
 		return fmt.Errorf("ReadMulti: %w (outcome %s)", err, classifyTransportOrProtocol(err))

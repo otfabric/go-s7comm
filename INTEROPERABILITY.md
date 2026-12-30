@@ -46,11 +46,26 @@ Upstream versions are from snap7-interop `versions.yaml` at v0.9.0.
 
 Recorded: a local `make interop` against the v0.9.0 images (linux/arm64) on 2026-12-30: all 22 fixtures and the typed items passed on both peers.
 
+## The server, with clients of the references
+
+`interop/clients_test.go` runs the clients of the same two images against package `server` of this commit. The server gets its memory from the fixture and its engineering values from the test, and the test compares what the client decoded.
+
+| What | Snap7's client | python-snap7's client |
+|---|---|---|
+| 22 fixtures | 22 pass | 18 pass; `multi-item-read`, `multi-item-write`, `multi-item-read-only` and `word-lengths` have steps it cannot do, which are skipped and not counted |
+| Identity, CPU state, protection level | pass | pass |
+| Block counts; lists of 2 blocks, and of 300 in several packets; block info | pass | pass, without the two dates, which it does not decode in full |
+| SZL list of 4,000 bytes in several packets | pass | pass |
+| Refusals: a list, a block and a block type that the server does not have | refused | refused |
+
+- A write to a read-only area gets `0x03` from this server. Snap7's client has no name for that code and reports "function refused by CPU"; python-snap7 names it.
+- This found that Snap7's client read zeros for a DINT, without an error ([RELEASE.md](RELEASE.md), v0.28.0).
+- python-snap7 follows Snap7's API and documentation, so the two clients are not fully independent of each other. Both are independent of this module.
+
 ## Differences that the fixtures normalise
 
 - DINT data is written as INTEGER (`0x05`, length in bits). Both peers refuse it as DINTEGER (`0x06`) with the length in bytes, and native Snap7 answers a DINT read with `0x05`. No recorded client writes a DINT.
 - Native Snap7 finds the item after a REAL or CHAR item of a Write Var job in the wrong place, because it takes a length in bytes for one in bits, and refuses it with `0x07` ([LIMITATIONS.md](LIMITATIONS.md)). Snap7's client sends the same bytes as this module. `TestSnapInteropTypedItems` ends its calls to native Snap7 after such an item; python-snap7 takes them all in one call. Snap7's own client gets the same refusal from Snap7's own server, built from its repository on 2026-12-30; a report of it is open there ([davenardella/snap7#4](https://github.com/davenardella/snap7/issues/4)).
-- Native Snap7 at the pinned revision ends with SIGSEGV on multi-item reads of a fixture with a read-only area: in its callback mode it clears a whole PDU for each item, past the end of its answer. The first such read of a connection was answered in every run, the second never. `multi-item-read-only` therefore reads once from native Snap7, with `ReadItems`, and not a second time with `ReadMulti`. Snap7's current source clears the item only, and a server built from it answers every such read ([docs/GAP-ANALYSIS.md](docs/GAP-ANALYSIS.md#4-references-for-classic-s7comm)).
 - `pdu-negotiation` asks for 480 bytes or more. Below 480, native Snap7 grants 480 whatever is asked and python-snap7 grants the smaller size (snap7-interop `docs/COMPATIBILITY.md`), so the fixtures do not cover it.
 
 - A rejected write to read-only memory is reported by both adapters as item code `0x0A`, normalised to `address-out-of-range`. Stock Snap7 has no code for refused access (`0x03`), so this suite does not exercise it against the peers; the Self-interop workflow does, against go-s7comm's own server.
