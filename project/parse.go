@@ -561,6 +561,21 @@ var elementary = map[string]string{
 	"date_and_time": "Date_And_Time", "dt": "Date_And_Time", "date_and_ltime": "LDT", "ldt": "LDT",
 }
 
+// hardware has the types of hardware identifiers, organisation blocks and
+// connections whose values are those of an elementary type, and that type, from
+// "Hardware data types (derived data types)" of the TIA Portal Information System
+// V20. EVENT_ANY and those of it are not here: Siemens derives them from AOM_IDENT,
+// which is not documented.
+var hardware = map[string]string{
+	"HW_ANY": "UInt", "HW_DEVICE": "UInt", "HW_DPMASTER": "UInt", "HW_DPSLAVE": "UInt", "HW_IO": "UInt", "HW_IOSYSTEM": "UInt",
+	"HW_SUBMODULE": "UInt", "HW_MODULE": "UInt", "HW_INTERFACE": "UInt", "HW_IEPORT": "UInt", "HW_HSC": "UInt", "HW_PWM": "UInt",
+	"HW_PTO": "UInt", "PORT": "UInt", "RTM": "UInt", "PIP": "UInt",
+	"OB_ANY": "Int", "OB_DELAY": "Int", "OB_TOD": "Int", "OB_CYCLIC": "Int", "OB_ATT": "Int", "OB_PCYCLE": "Int",
+	"OB_HWINT": "Int", "OB_DIAG": "Int", "OB_TIMEERROR": "Int", "OB_STARTUP": "Int",
+	"CONN_ANY": "Word", "CONN_PRG": "Word", "CONN_OUC": "Word", "CONN_R_ID": "DWord",
+	"DB_ANY": "UInt", "DB_WWW": "UInt", "DB_DYN": "UInt",
+}
+
 // The longest strings, and the length of one without a length.
 const (
 	maxString     = 254
@@ -599,6 +614,8 @@ func (r *reader) typ(depth int) (t Type, note string, err error) {
 	t.Kind = KindSystem
 	if e, ok := elementary[fold(t.Name)]; ok {
 		t.Kind, t.Name = KindElementary, e
+	} else if h := strings.ToUpper(t.Name); hardware[h] != "" {
+		t.Kind, t.Name = KindElementary, h
 	}
 	if t.Kind == KindElementary && (t.Name == "String" || t.Name == "WString") {
 		t.Length = defaultString
@@ -683,58 +700,73 @@ type step struct {
 
 // start reads an assignment after BEGIN.
 func (r *reader) start() (s StartValue, err error) {
+	if s.Path, s.steps, s.Pos, err = r.path(); err != nil {
+		return s, err
+	}
+	if err := r.expect(":="); err != nil {
+		return s, err
+	}
+	if s.Text, err = r.value(";"); err != nil {
+		return s, err
+	}
+	return s, r.expect(";")
+}
+
+// path reads what leads to a variable, and returns it as it is written elsewhere.
+func (r *reader) path() (string, []step, Position, error) {
 	var path strings.Builder
+	var steps []step
+	var pos Position
 	for {
 		if err := r.part(); err != nil {
-			return s, err
+			return "", nil, pos, err
 		}
 		if r.accept("[") {
-			var st step
-			for n := 0; ; n++ {
-				text, err := r.value(",", "]")
-				if err != nil {
-					return s, err
-				}
-				i, err := strconv.ParseInt(text, 10, 32)
-				if err != nil || n == maxDims {
-					return s, r.fail(ErrSyntax, "index %q", cut(text))
-				}
-				st.index = append(st.index, int(i))
-				if r.take().is("]") {
-					break
-				}
+			index, err := r.index()
+			if err != nil {
+				return "", nil, pos, err
 			}
-			s.steps = append(s.steps, st)
-			writeIndex(&path, st.index)
+			steps = append(steps, step{index: index})
+			writeIndex(&path, index)
 		} else {
 			name, err := r.name()
 			if err != nil {
-				return s, err
+				return "", nil, pos, err
 			}
-			s.steps = append(s.steps, step{name: name})
+			steps = append(steps, step{name: name})
 			writeName(&path, name)
 		}
-		if len(s.steps) == 1 {
-			s.Pos = r.pos
+		if len(steps) == 1 {
+			pos = r.pos
 		}
-		if len(s.steps) > 3*MaxDepth || path.Len() > MaxText {
-			return s, r.fail(ErrLimit, "a path of %d parts", len(s.steps))
+		if len(steps) > 3*MaxDepth || path.Len() > MaxText {
+			return "", nil, pos, r.fail(ErrLimit, "a path of %d parts", len(steps))
 		}
 		switch {
 		case r.accept("."):
 			if r.peek().is("[") {
-				return s, r.fail(ErrSyntax, "an index after a point")
+				return "", nil, pos, r.fail(ErrSyntax, "an index after a point")
 			}
-		case r.peek().is("["):
-		default:
-			s.Path = path.String()
-			if err := r.expect(":="); err != nil {
-				return s, err
-			}
-			if s.Text, err = r.value(";"); err != nil {
-				return s, err
-			}
-			return s, r.expect(";")
+		case !r.peek().is("["):
+			return path.String(), steps, pos, nil
+		}
+	}
+}
+
+// index reads the numbers after a bracket.
+func (r *reader) index() (index []int, err error) {
+	for {
+		text, err := r.value(",", "]")
+		if err != nil {
+			return nil, err
+		}
+		i, err := strconv.ParseInt(text, 10, 32)
+		if err != nil || len(index) == maxDims {
+			return nil, r.fail(ErrSyntax, "index %q", cut(text))
+		}
+		index = append(index, int(i))
+		if r.take().is("]") {
+			return index, nil
 		}
 	}
 }

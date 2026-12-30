@@ -8,9 +8,10 @@
 // it did not understand ([Project.Issues]) instead of leaving it out in silence.
 //
 // The formats read so far are the source files .db and .udt, which "Generate
-// source from blocks" writes. They have no block numbers and no offsets, so a
-// model from them alone says what a data block holds, not where. Nothing in the
-// files tells whether a controller runs this project.
+// source from blocks" writes. They have no block numbers and no offsets.
+// [Project.Layout] computes the offsets of a block with standard access, and a
+// [Manifest] gives the number, and offsets to compare with. Nothing in the files
+// tells whether a controller runs this project.
 package project
 
 import (
@@ -27,6 +28,8 @@ var (
 	ErrLimit = errors.New("limit exceeded")
 	// ErrConflict: two sources define one name differently.
 	ErrConflict = errors.New("conflicting definitions")
+	// ErrManifest: a manifest is not well formed, or does not fit the project.
+	ErrManifest = errors.New("manifest")
 )
 
 // The limits of Read, over all sources together where that applies.
@@ -44,7 +47,7 @@ const (
 type Error struct {
 	Pos  Position
 	Text string
-	Err  error // ErrSyntax, ErrLimit or ErrConflict
+	Err  error // ErrSyntax, ErrLimit, ErrConflict or ErrManifest
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("%s: %v: %s", e.Pos, e.Err, e.Text) }
@@ -168,6 +171,15 @@ type Type struct {
 	Members    []Member    `json:"members,omitempty"`
 }
 
+// Base returns the name of the type whose values a type has: UInt for HW_IO, and
+// the type itself for the others with a value of their own.
+func (t Type) Base() string {
+	if base, ok := hardware[t.Name]; ok {
+		return base
+	}
+	return t.Name
+}
+
 // Dimension has the limits of one index of an array. When a limit is not a
 // number but a constant, Text has both as written, and Low and High are 0.
 type Dimension struct {
@@ -195,6 +207,14 @@ const (
 	ReasonConstant    Reason = "constant"     // a limit or length is a constant, whose value the sources do not have
 	ReasonAttribute   Reason = "attribute"    // an attribute or a value of one that is not known here
 	ReasonStart       Reason = "start"        // a start value without a single variable that it is for
+
+	// In the notes of a layout:
+	ReasonOptimized Reason = "optimized" // the block has optimized access
+	ReasonAccess    Reason = "access"    // the source does not say which access the block has
+	ReasonFamily    Reason = "family"    // the CPU family of the manifest does not have the type
+	ReasonNoSize    Reason = "no-size"   // a structure without members
+	ReasonTooLarge  Reason = "too-large" // more than a block with standard access can hold
+	ReasonNotGiven  Reason = "not-given" // the manifest does not give an offset that is needed
 )
 
 // Issue is something in a source that the model does not explain.

@@ -244,68 +244,113 @@ type Variable struct {
 // very large. The sequence makes them one at a time, and the caller can stop.
 func (p *Project) Variables(b *DataBlock) iter.Seq[Variable] {
 	return func(yield func(Variable) bool) {
-		w := walker{p: p, b: b, yield: yield}
-		if b.Of != nil {
-			w.typ("", b.Of, nil, StartFromDeclaration, false)
-			return
-		}
-		w.members("", b.Members, StartFromDeclaration, false)
+		w := walker{p: p, b: b, yield: func(v Variable, _ Offset) bool { return yield(v) }}
+		w.block()
 	}
 }
 
 type walker struct {
 	p     *Project
 	b     *DataBlock
-	yield func(Variable) bool
+	pl    *placer // nil when the places are not known
+	yield func(Variable, Offset) bool
+	empty map[*Member]bool
 }
 
-// members walks a list of members. from is what a start value in it counts as, and
-// unclear is set below something that has one for all of it. It returns false when
-// the caller has stopped.
-func (w *walker) members(within string, ms []Member, from StartFrom, unclear bool) bool {
+func (w *walker) block() {
+	w.empty = map[*Member]bool{}
+	if w.b.Of != nil {
+		w.typ("", w.b.Of, nil, place{from: StartFromDeclaration})
+		return
+	}
+	w.members("", w.b.Members, place{from: StartFromDeclaration})
+}
+
+// place is what a value has from those around it.
+type place struct {
+	at      Offset
+	from    StartFrom // what a start value in a declaration counts as
+	unclear bool      // something around it has a start value for all of it
+	element bool      // it is the element of an array, for which the start value in the declaration is not
+}
+
+// members walks a list of members. It returns false when the caller has stopped.
+func (w *walker) members(within string, ms []Member, in place) bool {
 	for i := range ms {
 		var path strings.Builder
 		path.WriteString(within)
 		writeName(&path, ms[i].Name)
-		if !w.typ(path.String(), &ms[i].Type, &ms[i], from, unclear) {
+		if !w.typ(path.String(), &ms[i].Type, &ms[i], place{at: in.at + w.pl.offset(ms, i), from: in.from, unclear: in.unclear}) {
 			return false
 		}
 	}
 	return true
 }
 
-func (w *walker) typ(path string, t *Type, m *Member, from StartFrom, unclear bool) bool {
-	if len(t.Dimensions) > 0 {
-		unclear = unclear || w.whole(path, m)
-		one := *t
-		one.Dimensions = nil
-		at := make([]int, len(t.Dimensions))
-		for i, d := range t.Dimensions {
-			if d.Text != "" {
-				return w.yield(Variable{Path: path, Type: *t, From: StartFromUnclear, Member: m})
-			}
-			at[i] = d.Low
+func (w *walker) typ(path string, t *Type, m *Member, in place) bool {
+	if len(t.Dimensions) == 0 {
+		return w.one(path, t, m, in)
+	}
+	in.unclear, in.element = in.unclear || w.whole(path, m), true
+	one := *t
+	one.Dimensions = nil
+	if w.nothing(&one) {
+		return true
+	}
+	index := make([]int, len(t.Dimensions))
+	for i, d := range t.Dimensions {
+		if d.Text != "" {
+			return w.yield(Variable{Path: path, Type: *t, From: StartFromUnclear, Member: m}, in.at)
 		}
-		for {
-			var element strings.Builder
-			element.WriteString(path)
-			writeIndex(&element, at)
-			if !w.one(element.String(), &one, m, from, unclear, true) {
-				return false
+		index[i] = d.Low
+	}
+	steps, start := w.pl.strides(t), in.at
+	for {
+		var element strings.Builder
+		element.WriteString(path)
+		writeIndex(&element, index)
+		in.at = start
+		for i, n := range index {
+			in.at += steps[i] * Offset(n-t.Dimensions[i].Low)
+		}
+		if !w.one(element.String(), &one, m, in) {
+			return false
+		}
+		i := len(index) - 1 // the last index runs first
+		for ; i >= 0; i-- {
+			if index[i]++; index[i] <= t.Dimensions[i].High {
+				break
 			}
-			i := len(at) - 1 // the last index runs first
-			for ; i >= 0; i-- {
-				if at[i]++; at[i] <= t.Dimensions[i].High {
-					break
-				}
-				at[i] = t.Dimensions[i].Low
-			}
-			if i < 0 {
-				return true
-			}
+			index[i] = t.Dimensions[i].Low
+		}
+		if i < 0 {
+			return true
 		}
 	}
-	return w.one(path, t, m, from, unclear, false)
+}
+
+// nothing reports whether a type has no values: it is made of structures without
+// members. An array of a hundred million of them would keep a caller waiting for
+// a value that never comes.
+func (w *walker) nothing(t *Type) bool {
+	if t.Kind != KindStruct && t.Kind != KindUser {
+		return false
+	}
+	ms := w.p.membersOf(t)
+	if len(ms) == 0 {
+		return true
+	}
+	empty, ok := w.empty[&ms[0]]
+	if !ok {
+		empty = true
+		for i := range ms {
+			if empty = w.nothing(&ms[i].Type); !empty {
+				break
+			}
+		}
+		w.empty[&ms[0]] = empty
+	}
+	return empty
 }
 
 // whole reports whether an array or a structure has a start value for all of it.
@@ -314,28 +359,27 @@ func (w *walker) whole(path string, m *Member) bool {
 	return ok || m != nil && m.Start != ""
 }
 
-// one walks what is no array. element is set for the element of one, for which the
-// start value in the declaration is not.
-func (w *walker) one(path string, t *Type, m *Member, from StartFrom, unclear, element bool) bool {
+// one walks what is no array.
+func (w *walker) one(path string, t *Type, m *Member, in place) bool {
+	declared := m
+	if in.element {
+		declared = nil
+	}
 	switch t.Kind {
 	case KindStruct, KindUser:
-		if element {
-			unclear = unclear || w.whole(path, nil)
-		} else {
-			unclear = unclear || w.whole(path, m)
-		}
+		in.unclear = in.unclear || w.whole(path, declared)
 		if t.Kind == KindUser {
-			from = StartFromType
+			in.from = StartFromType
 		}
-		return w.members(path, w.p.membersOf(t), from, unclear)
+		return w.members(path, w.p.membersOf(t), in)
 	}
 	v := Variable{Path: path, Type: *t, From: StartFromNone, Member: m}
 	if i, ok := w.b.starts[fold(path)]; ok {
 		v.Start, v.From = w.b.Starts[i].Text, StartFromBlock
-	} else if unclear {
+	} else if in.unclear {
 		v.From = StartFromUnclear
-	} else if !element && m != nil && m.Start != "" {
-		v.Start, v.From = m.Start, from
+	} else if declared != nil && declared.Start != "" {
+		v.Start, v.From = declared.Start, in.from
 	}
-	return w.yield(v)
+	return w.yield(v, in.at)
 }

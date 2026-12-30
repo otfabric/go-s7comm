@@ -41,11 +41,15 @@ func read(t testing.TB, inputs ...project.Input) *project.Project {
 type truthLeaf struct {
 	Path, Datatype, Literal string
 	From                    string `json:"start_value_from"`
+	Byte                    int    `json:"byte_offset"`
+	Bit                     int    `json:"bit"`
+	Size                    int    `json:"size"`
 }
 
 type truthBlock struct {
 	Name, Kind, Source string
 	Optimized          bool
+	Size               int
 	TypeName           string `json:"type_name"`
 	Leaves             []truthLeaf
 }
