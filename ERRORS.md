@@ -214,15 +214,16 @@ The older `Decode` functions return no error ([API.md](API.md#value-encodersdeco
 
 ### Project errors (`project`)
 
-`project.Read` returns a `*project.Error` with the source and the line, and no project with it.
+`project.Read`, `ReadManifest` and `Project.Layout` return a `*project.Error` with the file and the line, and no result with it. `Layout` with the name of a block that is not in the project returns a plain error.
 
 | Sentinel | Meaning |
 |---|---|
 | `project.ErrSyntax` | The text is not what TIA Portal writes, is not UTF-8, or has a type that contains itself |
 | `project.ErrLimit` | A source is larger than the package takes ([SECURITY.md](SECURITY.md#project-files)) |
-| `project.ErrConflict` | Two sources have one name, or define one block or type differently |
+| `project.ErrConflict` | Two sources have one name, or define one block or type differently; or a manifest gives an offset or a size that is not the computed one |
+| `project.ErrManifest` | A manifest is not well formed, or names a block or member that the project does not have |
 
-What is well formed and not understood is no error. It is in `Project.Issues`.
+What is well formed and not understood is no error. It is in `Project.Issues`, and what keeps a block from having offsets is in `Layout.Notes`.
 
 ## Server errors
 

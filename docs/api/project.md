@@ -10,7 +10,7 @@ Package project reads the data blocks and user-defined types of a Siemens PLC pr
 
 It works offline: it takes bytes, opens no file and no connection, and runs nothing of the program. It says what the files say and where, and it lists what it did not understand ([Project.Issues](#func-project-issues)) instead of leaving it out in silence.
 
-The formats read so far are the source files .db and .udt, which "Generate source from blocks" writes. They have no block numbers and no offsets, so a model from them alone says what a data block holds, not where. Nothing in the files tells whether a controller runs this project.
+The formats read so far are the source files .db and .udt, which "Generate source from blocks" writes. They have no block numbers and no offsets. [Project.Layout](#func-project-layout) computes the offsets of a block with standard access, and a [Manifest](#type-manifest) gives the number, and offsets to compare with. Nothing in the files tells whether a controller runs this project.
 
 ## Constants
 
@@ -28,6 +28,18 @@ const (
 
 The limits of Read, over all sources together where that applies.
 
+```go
+const ManifestFormat = "s7-manifest/1"
+```
+
+ManifestFormat is the value of "format" in a manifest.
+
+```go
+const MaxBlockBytes = 1 << 16
+```
+
+MaxBlockBytes is the length of the longest data block that gets a layout. It is a limit of this package: Siemens says only that the largest block depends on the CPU, and documents no absolute address behind byte 65535.
+
 ## Variables
 
 ```go
@@ -38,6 +50,8 @@ var (
 	ErrLimit = errors.New("limit exceeded")
 	// ErrConflict: two sources define one name differently.
 	ErrConflict = errors.New("conflicting definitions")
+	// ErrManifest: a manifest is not well formed, or does not fit the project.
+	ErrManifest = errors.New("manifest")
 )
 ```
 
@@ -113,7 +127,7 @@ Dimension has the limits of one index of an array. When a limit is not a number 
 type Error struct {
 	Pos  Position
 	Text string
-	Err  error // ErrSyntax, ErrLimit or ErrConflict
+	Err  error // ErrSyntax, ErrLimit, ErrConflict or ErrManifest
 }
 ```
 
@@ -132,6 +146,36 @@ func (e *Error) Unwrap() error
 ```
 
 Unwrap returns the kind of the error.
+
+### type Family
+
+```go
+type Family string
+```
+
+Family is a family of CPUs.
+
+```go
+const (
+	FamilyS7300  Family = "S7-300"
+	FamilyS7400  Family = "S7-400"
+	FamilyS71200 Family = "S7-1200"
+	FamilyS71500 Family = "S7-1500"
+)
+```
+
+### type GivenOffset
+
+```go
+type GivenOffset struct {
+	Path   string   `json:"path"` // as in StartValue
+	Offset Offset   `json:"offset"`
+	Pos    Position `json:"pos"`
+
+}
+```
+
+GivenOffset is the offset of a member from the start of the block.
 
 ### type Header
 
@@ -199,6 +243,88 @@ const (
 )
 ```
 
+### type Layout
+
+```go
+type Layout struct {
+	Block  string `json:"block"`
+	Number int    `json:"number,omitempty"` // of the manifest; 0 when it is not known
+	State  State  `json:"state"`
+	Size   int    `json:"size,omitempty"` // of the block in bytes
+	// Digest stands for the mapping: the name, number and size of the block, and
+	// name, type and offset of every value. It is the same as long as those are.
+	// It does not say what a controller runs.
+	Digest string `json:"digest,omitempty"`
+	// Notes say why the state is not a better one.
+	Notes []Issue `json:"notes,omitempty"`
+
+}
+```
+
+Layout says where the values of a data block lie, and how that is known.
+
+#### func (Layout) Required
+
+```go
+func (l *Layout) Required() iter.Seq2[string, Offset]
+```
+
+Required returns the offsets that a manifest has to give before the layout can be verified, with their computed values: those of every member, and of the members of the first element of an array. An array of structures or of more than one dimension also needs the start of its last element, because where the elements in between lie follows from both. It is empty for a block that is only declared.
+
+#### func (Layout) Variables
+
+```go
+func (l *Layout) Variables() iter.Seq[Placed]
+```
+
+Variables returns the values of the block with their places, in the order of the declaration. A block that is only declared has none here: Project.Variables has its names and types.
+
+### type Manifest
+
+```go
+type Manifest struct {
+	Name   string          `json:"name"`   // of the file
+	Source string          `json:"source"` // where the numbers come from, in words
+	Family Family          `json:"family"`
+	Blocks []ManifestBlock `json:"blocks"`
+}
+```
+
+Manifest says what source files do not: the CPU family, the numbers of data blocks and, as TIA Portal shows them, sizes and offsets. A person writes it.
+
+#### func ReadManifest
+
+```go
+func ReadManifest(in Input) (*Manifest, error)
+```
+
+ReadManifest reads a manifest, a JSON file:
+
+	{
+	  "format": "s7-manifest/1",
+	  "source": "offset column of the block editor, TIA Portal V18",
+	  "family": "S7-1500",
+	  "blocks": {
+	    "Motor": {"number": 12, "size": 8, "offsets": {"Speed": "0.0", "Axis[1].Ready": "4.1"}}
+	  }
+	}
+
+Everything but format, source, family and blocks can be left out. An offset is a byte, a point and a bit, counted from the start of the block. A key that is not known, and one that is there twice, are errors. An error matches ErrManifest or ErrLimit.
+
+### type ManifestBlock
+
+```go
+type ManifestBlock struct {
+	Name    string        `json:"name"`
+	Number  int           `json:"number,omitempty"` // 0 when it is not given
+	Size    int           `json:"size,omitempty"`   // in bytes; 0 when it is not given
+	Offsets []GivenOffset `json:"offsets,omitempty"`
+	Pos     Position      `json:"pos"`
+}
+```
+
+ManifestBlock is a data block in a manifest.
+
 ### type Member
 
 ```go
@@ -222,6 +348,58 @@ func (m *Member) Attribute(name string) (value string, ok bool)
 ```
 
 Attribute returns the value of an attribute, such as ExternalWritable.
+
+### type Offset
+
+```go
+type Offset int
+```
+
+Offset is a place in a data block, in bits from its start.
+
+#### func ParseOffset
+
+```go
+func ParseOffset(s string) (Offset, error)
+```
+
+ParseOffset reads an offset as TIA Portal shows it, such as 4.1.
+
+#### func (Offset) Bit
+
+```go
+func (o Offset) Bit() int
+```
+
+Bit returns the number of the bit in the byte, 0 to 7.
+
+#### func (Offset) Byte
+
+```go
+func (o Offset) Byte() int
+```
+
+Byte returns the number of the byte.
+
+#### func (Offset) String
+
+```go
+func (o Offset) String() string
+```
+
+String returns the offset as TIA Portal shows it: the byte, a point and the bit.
+
+### type Placed
+
+```go
+type Placed struct {
+	Variable
+	Offset Offset
+	Size   int // in bytes; 1 for a Bool, which is one bit of the byte
+}
+```
+
+Placed is a value with its place.
 
 ### type Position
 
@@ -274,6 +452,26 @@ func (p *Project) Block(name string) *DataBlock
 
 Block returns the data block of that name, or nil. Upper and lower case are the same.
 
+#### func (Project) Canonical
+
+```go
+func (p *Project) Canonical() ([]byte, error)
+```
+
+Canonical returns the project as JSON for comparing: the same sources give the same bytes, in whatever order they were read. Keys are sorted, and so are sources, types and blocks by name; members and start values keep the order of the source. Lines are left out, so that a line added at the top of a source is no change of everything below it.
+
+It has the names of the sources as they were given to Read: give names without the directories of a machine.
+
+#### func (Project) Layout
+
+```go
+func (p *Project) Layout(block string, m *Manifest) (*Layout, error)
+```
+
+Layout computes where the values of a data block lie, and compares that with what the manifest gives for the block. The manifest can be nil.
+
+A block without a layout is no error: its state is StateDeclared, and its notes have the reasons. An error matches ErrManifest when the manifest does not fit the project, and ErrConflict when an offset or the size that it gives is not the computed one: then one of the two is wrong, and neither can be used.
+
 #### func (Project) Type
 
 ```go
@@ -308,6 +506,14 @@ const (
 	ReasonConstant    Reason = "constant"     // a limit or length is a constant, whose value the sources do not have
 	ReasonAttribute   Reason = "attribute"    // an attribute or a value of one that is not known here
 	ReasonStart       Reason = "start"        // a start value without a single variable that it is for
+
+	// In the notes of a layout:
+	ReasonOptimized Reason = "optimized" // the block has optimized access
+	ReasonAccess    Reason = "access"    // the source does not say which access the block has
+	ReasonFamily    Reason = "family"    // the CPU family of the manifest does not have the type
+	ReasonNoSize    Reason = "no-size"   // a structure without members
+	ReasonTooLarge  Reason = "too-large" // more than a block with standard access can hold
+	ReasonNotGiven  Reason = "not-given" // the manifest does not give an offset that is needed
 )
 ```
 
@@ -355,6 +561,27 @@ type StartValue struct {
 
 StartValue is an assignment after BEGIN.
 
+### type State
+
+```go
+type State string
+```
+
+State says how it is known where the values of a data block lie.
+
+```go
+const (
+	// StateDeclared: names and types, and no offsets. Layout.Notes says why.
+	StateDeclared State = "declared"
+	// StateComputed: the offsets follow from the declaration by the rules that
+	// Siemens documents for standard access. Nothing has confirmed them.
+	StateComputed State = "computed"
+	// StateVerified: a manifest gives the offsets as TIA Portal shows them, and
+	// they are the computed ones.
+	StateVerified State = "verified"
+)
+```
+
 ### type Type
 
 ```go
@@ -368,6 +595,14 @@ type Type struct {
 ```
 
 Type is the type of a member. With Dimensions it is an array, and the other fields describe one element.
+
+#### func (Type) Base
+
+```go
+func (t Type) Base() string
+```
+
+Base returns the name of the type whose values a type has: UInt for HW\_IO, and the type itself for the others with a value of their own.
 
 ### type UserType
 

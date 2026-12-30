@@ -18,12 +18,15 @@ What go-s7comm does not do, or does only partly. API behaviour is in [API.md](AP
 Package `project` reads files and knows nothing else:
 
 - **Only source files** (`.db`, `.udt`, `.scl`) in UTF-8. The XML of TIA Portal Openness, the tag table exports and SIMATIC SD (`.s7dcl`) are not read yet or not planned ([ADR 0001](docs/adr/0001-project-model.md)). STL sources of STEP 7 V5 are refused.
-- **No block numbers and no offsets.** The files have none. Computing offsets comes with a later slice of the [roadmap](docs/ROADMAP.md).
+- **No block numbers and no offsets in the files.** A manifest gives the numbers. Offsets are computed for standard access by Siemens' documented rules, and are not facts about a controller until something confirms them (`Layout.State`).
+- **Rules without a measured case:** an array of several dimensions whose rows have an odd number of single bytes, and the length of a block that is declared of a type with an odd length. Both follow the documented text.
+- **Types without a known size** make the whole block `declared`: `EVENT_ANY` and its kind, OPC UA types, and system types such as `IEC_TIMER`.
+- **Blocks of more than 64 KiB** get no layout.
 - **Start values are text.** They are not decoded or checked against their type.
 - **Function blocks are left out**, so an instance data block has no members. The same holds for blocks of a type of the controller, such as `IEC_TIMER`.
 - **Constants** as array limits or string lengths have no value: such an array is not taken apart.
 - **A project is not a proof.** Nothing says that a controller runs what the files declare.
-- **Evidence.** The names, types and start values of 50 data blocks agree with [s7-ground-truth](testdata/project/README.md), whose sources its generator wrote; three exports of real projects are in the tests. No export was made for this project, and none by a named version of TIA Portal.
+- **Evidence.** The names, types and start values of 50 data blocks, and the 624 offsets of 29 of them with standard access, agree with [s7-ground-truth](testdata/project/README.md), whose sources its generator wrote; three exports of real projects are in the tests. No export was made for this project, and none by a named version of TIA Portal.
 
 ## Decision points: what has none
 

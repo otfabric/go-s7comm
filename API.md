@@ -1052,6 +1052,12 @@ func Read(inputs ...Input) (*Project, error) // Input{Name, Data}
 func (p *Project) Block(name string) *DataBlock
 func (p *Project) Type(name string) *UserType
 func (p *Project) Variables(b *DataBlock) iter.Seq[Variable]
+func (p *Project) Canonical() ([]byte, error) // JSON for comparing
+
+func ReadManifest(in Input) (*Manifest, error)
+func (p *Project) Layout(block string, m *Manifest) (*Layout, error)
+func (l *Layout) Variables() iter.Seq[Placed]          // with offset and size
+func (l *Layout) Required() iter.Seq2[string, Offset]  // what a manifest must give
 ```
 
 ```go
@@ -1075,8 +1081,45 @@ for _, i := range p.Issues {
 - **Access.** `DataBlock.Access` is `standard`, `optimized`, or `unspecified` when the source has no `S7_Optimized_Access`.
 - **`Variables`** takes arrays, structures and types apart, one value at a time, with its start value as text and where that comes from: the block, the declaration, the type, or nowhere. A start value for a whole array or structure is not taken apart: `StartFromUnclear`.
 - **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths, unknown attributes, start values without a variable, and the functions, function blocks and organisation blocks that were left out. Look at it before you rely on a project.
-- **What it cannot say.** These files have no block numbers and no offsets, so nothing here can be read from a controller yet; start values are text and not decoded. See [LIMITATIONS.md](LIMITATIONS.md#project-files).
-- **Limits:** `MaxBytes`, `MaxParts`, `MaxDepth`, `MaxElements`, `MaxName`, `MaxText` ([SECURITY.md](SECURITY.md#project-files)).
+- **`Canonical`** gives the same bytes for the same sources in any order, with sorted keys and without line numbers, so that a change of a project is a diff that can be read.
+- **What it cannot say.** Start values are text and not decoded. See [LIMITATIONS.md](LIMITATIONS.md#project-files).
+- **Limits:** `MaxBytes`, `MaxParts`, `MaxDepth`, `MaxElements`, `MaxName`, `MaxText`, `MaxBlockBytes` ([SECURITY.md](SECURITY.md#project-files)).
+
+### Where a value lies
+
+Source files have no offsets. `Layout` computes them for a data block with standard access, and always says how the result is known:
+
+| `Layout.State` | Means |
+|---|---|
+| `declared` | Names and types only. `Notes` has every reason: optimized access, access not stated, a type without a known size, a constant as a limit, a type that the CPU family lacks, more than 64 KiB |
+| `computed` | The offsets follow from the declaration by the rules that Siemens documents. Nothing has confirmed them |
+| `verified` | A manifest gives every offset that `Required` names, as TIA Portal shows them, and all are the computed ones |
+
+```go
+m, err := project.ReadManifest(project.Input{Name: "plant.json", Data: data})
+l, err := p.Layout("Motor", m) // m can be nil
+for v := range l.Variables() {
+	fmt.Println(v.Offset, v.Size, v.Path, v.Type.Name) // 4.0 4 Axis[1].Speed Real
+}
+```
+
+A manifest is a file that a person writes. It says what the sources do not:
+
+```json
+{
+  "format": "s7-manifest/1",
+  "source": "offset column of the block editor, TIA Portal V18",
+  "family": "S7-1500",
+  "blocks": {
+    "Motor": {"number": 12, "size": 22, "offsets": {"Speed": "0.0", "Axis": "4.0"}}
+  }
+}
+```
+
+- `format`, `source` and `family` (`S7-300`, `S7-400`, `S7-1200`, `S7-1500`) are needed; in a block everything can be left out. Offsets count from the start of the block. A key that is not known, a key that is there twice, and a block or member that the project does not have are an `ErrManifest`.
+- **One difference refuses the block.** When an offset or the size in the manifest is not the computed one, `Layout` returns an `ErrConflict` with both numbers and no layout.
+- **A block that does not state its access** (sources for an S7-300 or S7-400) gets a layout when the manifest names one of those families, or gives an offset: TIA Portal shows offsets for standard access only.
+- **`Digest`** stands for the mapping: name, number and size of the block, and name, type and offset of every value. Comments, start values and the state do not change it. It does not say what a controller runs.
 
 ## Related docs
 

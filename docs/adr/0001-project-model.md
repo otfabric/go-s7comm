@@ -97,6 +97,14 @@ This evidence is in [testdata/project](../../testdata/project/README.md): all so
 17. **What the controller can contradict is checked, and nothing more is claimed.** Before the first use of a block the generated client may ask for the block's length (`GetBlockInfo`). A length that differs is a refusal. A length that is equal proves nothing, and the documents say "fits" and never "is the same project".
 18. **The simulator is the one place where identity is real.** A twin (M3) knows the digest of the model it was started from and can give it to a client that asks, under a contract of this project. That is a feature of the twin, and not of S7comm.
 
+### Notes from the implementation (2026-12-30)
+
+- **What `verified` needs.** "Every member" is taken as: each member, the members of the first element of an array, and, for an array of structures or of several dimensions, the start of its last element. The last one is there because the rows of an array are where the documents are thinnest.
+- **Offsets say that the access is standard.** A source for an S7-300 or S7-400 does not state the access. An offset in the manifest does, because TIA Portal shows offsets for standard access only; so does the family.
+- **Hardware types have a size after all.** Siemens documents the base type of `HW_IO`, `OB_ANY`, `DB_ANY`, `CONN_R_ID` and their kind, and the measured sizes agree. `EVENT_ANY` rests on `AOM_IDENT`, which is not documented, and stays without a size, like the OPC UA types.
+- **No data block is `given`.** With all offsets given and the rules in agreement it is `verified`, and with a difference it is an error. The state is for tags.
+- **The canonical form has no line numbers.** With them, one line added at the top of a source would change everything below it. The model has them.
+
 ## Consequences
 
 - A user with data blocks in standard access gets reads with types from source files alone. Writes come with an Openness export that has offsets, or after copying the offsets once from TIA Portal into a manifest. That step is the price of not guessing.

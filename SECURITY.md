@@ -89,8 +89,12 @@ Package `project` parses text that may come from anybody. It opens no file, conn
 | Structures and types in each other | 32 |
 | Elements of one array | 134,217,728; at most 6 dimensions |
 | A name; a value | 1,024 bytes; 64 KiB |
+| A manifest | 64 MiB, 500,000 entries |
+| A data block with a layout | 64 KiB |
 
-The number of values that `Variables` gives is not limited, because types of arrays of types multiply. It makes them one at a time: stop when you have enough. Comments and start values can hold what an engineer wrote there, passwords included; the package logs nothing.
+A wrong offset is a write to the wrong bytes. `Layout` therefore says how it knows each one, refuses a block when a manifest and the rules differ, and gives no offsets for a block with one member that it cannot place.
+
+The number of values that `Project.Variables` gives is not limited, because types of arrays of types multiply. It makes them one at a time: stop when you have enough. Comments and start values can hold what an engineer wrote there, passwords included; the package logs nothing.
 
 ### Limits on what a peer can send
 
