@@ -273,6 +273,7 @@ const (
 
 // ErrNotSent is matched by the error of an item that WriteItems did not send,
 // because the call ended before its request.
+// The error of a Session.Do that did not run its operation matches it too.
 var ErrNotSent = errors.New("not sent")
 
 // WriteResult is the outcome of one item of WriteItems.

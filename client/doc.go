@@ -15,7 +15,8 @@
 // other operations require the client to be connected; otherwise they return
 // ErrNotConnected. A second Connect() replaces the session only after the new
 // handshake succeeds; operations issued while it runs use the previously
-// established session. Use Close() to disconnect.
+// established session. Use Close() to disconnect. A Client never connects by
+// itself; a Session does when it is asked to run an operation.
 //
 // # Read outcomes and “success”
 //

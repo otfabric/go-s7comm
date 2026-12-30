@@ -134,7 +134,7 @@ func (r *ReadResult) Err() error    // nil | ErrNilReadResult | *ReadOutcomeErro
 | `ErrConnectInProgress` | sentinel | `Connect` waited for another `Connect` of the client (possibly one whose `Dialer` has not returned) for the bound of `WithTimeout` (5 s when 0) and gave up; nothing was dialled and the session in place is unchanged |
 | `ErrCloseInProgress` | sentinel | `Connect` waited for the `Close` of an earlier connection the `Dialer` returned (`AbandonedCloses`) for the bound of `WithTimeout` (5 s when 0) and gave up, or found it running when it would install its session; nothing was installed. Since v0.25.0. Since v0.26.0 also returned, at once and without dialling, while two connections the `Dialer` returned are abandoned with a method still running (`AbandonedConns`) |
 | `ErrOutcomeUnknown` | sentinel | Matched, besides the context or transport error that ended it, by the error of a write job given up after its request was sent (for `WriteMulti`: by the error of each item of the request in flight). The PLC may have applied the write, or not. A write refused before it was sent, or whose answer arrived, does not match it, except in `WriteItems`, where the items of a request whose answer does not match it carry it too. Since v0.26.0 |
-| `ErrNotSent` | sentinel | The item of `WriteItems` was not sent, because the call ended before its request |
+| `ErrNotSent` | sentinel | The item of `WriteItems` was not sent, because the call ended before its request. Also: the operation of a `Session.Do` did not run, because no connection could be made; the error then matches the context's error and that of the last attempt too |
 | `ErrInDialer` | sentinel | `Connect` was called from the `Dialer` of the client's `Connect` in progress, with the Dialer's context; best-effort (with another context: `ErrConnectInProgress`) |
 | `ErrRequestExceedsPDU` | sentinel | Request size > negotiated PDU |
 | `ErrProtocolFailure` | sentinel | Advanced/diagnostic; often wrapped on handshake/`sendReceive`/bit decode failures |
@@ -357,7 +357,10 @@ For CLIs (e.g. s7commctl) that must map library outcomes to exit codes:
   returns its context's error, `ErrClosed`, or `ErrConnectInProgress` after
   the bound of `WithTimeout` (5 s when it is 0), whichever comes first.
 - The client does not auto-reconnect; after `Close`, a call that ended the
-  session or a transport failure, call `Connect` again.
+  session or a transport failure, call `Connect` again, or use a `Session`
+  ([API.md](API.md#session-and-polling)). `Session.Do` connects when there is no
+  connection, runs its operation once and never repeats it. Its error is that of
+  the operation, or matches `ErrNotSent` when the operation did not run.
 - Concurrent use is safe, but protocol ops are serialized per client (`reqLock`);
   long ops (e.g. `UploadBlock`) block other requests on that client, which wait
   for their turn until their context ends.

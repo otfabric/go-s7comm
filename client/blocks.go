@@ -37,6 +37,11 @@ func (c *Client) ListBlocks(ctx context.Context, bt model.BlockType) ([]model.Bl
 	}
 	defer c.endCall()
 
+	return c.listBlocks(ctx, bt)
+}
+
+// listBlocks is ListBlocks for a caller that has the client's turn.
+func (c *Client) listBlocks(ctx context.Context, bt model.BlockType) ([]model.BlockInfo, error) {
 	ref := c.nextPDURef()
 	_, payload, err := c.userdata(ctx, wire.EncodeBlockListRequest(ref, byte(bt)), ref, wire.UserdataGroupBlock, wire.UserdataBlockList)
 	if err != nil {
@@ -69,6 +74,11 @@ func (c *Client) BlockCounts(ctx context.Context) (map[model.BlockType]int, erro
 	}
 	defer c.endCall()
 
+	return c.blockCounts(ctx)
+}
+
+// blockCounts is BlockCounts for a caller that has the client's turn.
+func (c *Client) blockCounts(ctx context.Context) (map[model.BlockType]int, error) {
 	ref := c.nextPDURef()
 	_, payload, err := c.userdata(ctx, wire.EncodeBlockCountRequest(ref), ref, wire.UserdataGroupBlock, wire.UserdataBlockCount)
 	if err != nil {

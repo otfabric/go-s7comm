@@ -68,6 +68,11 @@ after the new handshake succeeds, so a failed reconnect does not drop a healthy
 session. The dial, the handshake and the setup run without the client's turn:
 operations issued meanwhile use the previously established session. Logging is silent by default; see [OBSERVABILITY.md](OBSERVABILITY.md).
 
+A `client.Session` connects a client again when it is asked to do something, never
+repeats an operation, and can poll chosen items and report only what changed:
+[API.md](API.md#session-and-polling). `ReadProfile` reads what a controller tells
+about itself in one call.
+
 ## Install
 
 ```sh

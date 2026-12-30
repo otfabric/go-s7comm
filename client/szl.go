@@ -231,6 +231,11 @@ func (c *Client) Identify(ctx context.Context) (*model.DeviceInfo, error) {
 	}
 	defer c.endCall()
 
+	return c.identify(ctx)
+}
+
+// identify is Identify for a caller that has the client's turn.
+func (c *Client) identify(ctx context.Context) (*model.DeviceInfo, error) {
 	info := &model.DeviceInfo{}
 	var errs []error
 	if raw, err := c.readModuleIDSZL(ctx); err != nil {
@@ -261,6 +266,11 @@ func (c *Client) GetCPUState(ctx context.Context) (model.CPUState, error) {
 	}
 	defer c.endCall()
 
+	return c.cpuState(ctx)
+}
+
+// cpuState is GetCPUState for a caller that has the client's turn.
+func (c *Client) cpuState(ctx context.Context) (model.CPUState, error) {
 	resp, err := c.readSZL(ctx, wire.SZLCPUState, 0)
 	if err != nil {
 		return model.CPUStateUnknown, err
@@ -297,6 +307,11 @@ func (c *Client) GetProtectionLevel(ctx context.Context) (model.ProtectionLevel,
 	}
 	defer c.endCall()
 
+	return c.protectionLevel(ctx)
+}
+
+// protectionLevel is GetProtectionLevel for a caller that has the client's turn.
+func (c *Client) protectionLevel(ctx context.Context) (model.ProtectionLevel, error) {
 	resp, err := c.readSZL(ctx, wire.SZLProtectionInfo, szlProtectionIndex)
 	if err != nil {
 		return model.ProtectionNone, err
@@ -327,6 +342,11 @@ func (c *Client) ReadDiagBufferRaw(ctx context.Context) ([]byte, error) {
 	}
 	defer c.endCall()
 
+	return c.diagBufferRaw(ctx)
+}
+
+// diagBufferRaw is ReadDiagBufferRaw for a caller that has the client's turn.
+func (c *Client) diagBufferRaw(ctx context.Context) ([]byte, error) {
 	resp, err := c.readSZL(ctx, wire.SZLDiagBuffer, 0)
 	if err != nil {
 		return nil, err
@@ -341,7 +361,17 @@ const diagRecordSize = 20
 // event ID, its event class (high nibble), the priority class, and the
 // two info fields; Timestamp is the BCD time stamp in hex.
 func (c *Client) ReadDiagBuffer(ctx context.Context) (*model.DiagBuffer, error) {
-	raw, err := c.ReadDiagBufferRaw(ctx)
+	if err := c.beginCall(ctx); err != nil {
+		return nil, err
+	}
+	defer c.endCall()
+
+	return c.diagBuffer(ctx)
+}
+
+// diagBuffer is ReadDiagBuffer for a caller that has the client's turn.
+func (c *Client) diagBuffer(ctx context.Context) (*model.DiagBuffer, error) {
+	raw, err := c.diagBufferRaw(ctx)
 	if err != nil {
 		return nil, err
 	}

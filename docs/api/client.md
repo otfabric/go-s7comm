@@ -12,7 +12,7 @@ Outcome models: Strict (Connect, Close, WriteArea, WriteDB, UploadBlock, GetCPUS
 
 #### Connection and “connected” state {#hdr-Connection_and__connected__state}
 
-The client is “connected” after Connect() returns nil. Then the client holds an active TCP + COTP + S7 setup session. ReadArea, WriteArea, Identify, and other operations require the client to be connected; otherwise they return ErrNotConnected. A second Connect() replaces the session only after the new handshake succeeds; operations issued while it runs use the previously established session. Use Close() to disconnect.
+The client is “connected” after Connect() returns nil. Then the client holds an active TCP + COTP + S7 setup session. ReadArea, WriteArea, Identify, and other operations require the client to be connected; otherwise they return ErrNotConnected. A second Connect() replaces the session only after the new handshake succeeds; operations issued while it runs use the previously established session. Use Close() to disconnect. A Client never connects by itself; a Session does when it is asked to run an operation.
 
 #### Read outcomes and “success” {#hdr-Read_outcomes_and__success_}
 
@@ -141,7 +141,7 @@ ErrNotConnected is returned when an operation requires an active connection but 
 var ErrNotSent = errors.New("not sent")
 ```
 
-ErrNotSent is matched by the error of an item that WriteItems did not send, because the call ended before its request.
+ErrNotSent is matched by the error of an item that WriteItems did not send, because the call ended before its request. The error of a Session.Do that did not run its operation matches it too.
 
 ```go
 var ErrOutcomeUnknown = errors.New("outcome unknown: the write request was sent, its answer was not read")
@@ -416,6 +416,18 @@ func (c *Client) ReadOutputs(ctx context.Context, offset, size int) (*ReadResult
 ```
 
 ReadOutputs reads from the output area. Returns \*ReadResult; use result.OK() and result.Data.
+
+#### func (Client) ReadProfile
+
+```go
+func (c *Client) ReadProfile(ctx context.Context) (*Profile, error)
+```
+
+ReadProfile reads the identity, the state, the protection level, the block counts, the blocks of each type that has any, and the diagnostic buffer. It only reads, and it reads nothing of the memory areas or of the program.
+
+The whole profile comes from one connection: other calls of the client wait until it is read. It is not of one moment.
+
+A part that the PLC refuses, or answers with something that does not decode, is noted in Errors, and the others are read. When the connection is lost or ctx ends the call returns that error with what was read before. The profile is nil only when the client was not connected or did not get its turn.
 
 #### func (Client) UploadBlock
 
@@ -869,6 +881,22 @@ PDURefMismatchError indicates the response PDU reference did not match the reque
 func (e *PDURefMismatchError) Error() string
 ```
 
+### type PollReport
+
+```go
+type PollReport struct {
+	Time time.Time // when the values had been read
+	// Results holds one result per item, in order, as of ReadItems. It is the
+	// receiver's.
+	Results []*ReadResult
+	// Changed holds the indexes of the items that changed since the report
+	// before, in order; every item in the first report.
+	Changed []int
+}
+```
+
+PollReport is one poll in which something changed.
+
 ### type ProbeStage
 
 ```go
@@ -907,6 +935,44 @@ const (
 	StatusFlaky        ProbeStatus = "flaky"         // Retries produced mixed results
 )
 ```
+
+### type Profile
+
+```go
+type Profile struct {
+	Connection  model.ConnectionInfo
+	Identity    *model.DeviceInfo
+	State       *model.CPUState
+	Protection  *model.ProtectionLevel
+	BlockCounts map[model.BlockType]int
+	Blocks      []model.BlockInfo // type, number, language and flags of each block
+	Diagnostics *model.DiagBuffer
+	Errors      map[ProfilePart]error // nil when every part was read
+}
+```
+
+Profile is what a controller tells about itself. A part that is nil was not read, and Errors says why; identity, blocks and diagnostics can also be there in part, with an error.
+
+### type ProfilePart
+
+```go
+type ProfilePart string
+```
+
+ProfilePart names a part of a Profile.
+
+```go
+const (
+	ProfileIdentity    ProfilePart = "identity"
+	ProfileState       ProfilePart = "state"
+	ProfileProtection  ProfilePart = "protection"
+	ProfileBlockCounts ProfilePart = "block-counts"
+	ProfileBlocks      ProfilePart = "blocks"
+	ProfileDiagnostics ProfilePart = "diagnostics"
+)
+```
+
+The parts of a Profile, in the order in which they are read.
 
 ### type RackSlot
 
@@ -1209,6 +1275,17 @@ type ReadableSpan struct {
 
 ReadableSpan is a consolidated contiguous range \[Start, End) with a single status.
 
+### type Reconnect
+
+```go
+type Reconnect struct {
+	MinWait time.Duration // 1 s when 0
+	MaxWait time.Duration // 30 s when 0, or MinWait when that is longer
+}
+```
+
+Reconnect says how long a Session waits before it connects again: MinWait after a connection was lost or could not be made, twice as long after each further time, up to MaxWait. Each wait is shortened by a random part, at most half of it, so that many clients of one PLC do not come back together. The waits start again at MinWait after an operation that left its connection in place.
+
 ### type SafetyMode
 
 ```go
@@ -1224,6 +1301,88 @@ const (
 	SafetyAggressive   SafetyMode = "aggressive"   // shorter timeouts, higher parallelism
 )
 ```
+
+### type Session
+
+```go
+type Session struct {
+
+	// ended by Close
+
+	// Guarded by turn.
+	// the next wait
+	// no attempt before; zero when none has to wait
+	// why there is no connection
+
+}
+```
+
+Session connects a Client again when there is something to do and no connection. It has no goroutine of its own: nothing is sent, and no lost connection is noticed, between two calls.
+
+A Session repeats nothing. After a lost connection the error of the operation says what is known about it: ErrOutcomeUnknown (a write that was sent, whose answer was not read) or ErrNotSent. What to do then is the application's decision; reading the values back is the usual way to find out.
+
+The new connection need not reach the same PLC (see Client.Connect). An application for which that matters checks it in its operation, for example with Client.Identify when SessionStats.Connections has changed.
+
+Its methods can be called from several goroutines. Operations run one at a time, so no connection is replaced while one runs. Calls of the Client outside the Session are possible and get no such promise.
+
+#### func NewSession
+
+```go
+func NewSession(c *Client, r Reconnect) (*Session, error)
+```
+
+NewSession returns a session of c, which may be connected or not. It sends nothing. The session uses the options of c; WithTimeout bounds each attempt to connect.
+
+#### func (Session) Close
+
+```go
+func (s *Session) Close() error
+```
+
+Close ends the session and closes the connection of its client. A call in flight ends as Client.Close describes; calls of the session after it return an error that matches ErrClosed. Close does not wait for an operation to return, and it can be called from one.
+
+#### func (Session) Do
+
+```go
+func (s *Session) Do(ctx context.Context, op func(*Client) error) error
+```
+
+Do runs op once, with a connected client, and returns its error. Without a connection it first connects, and goes on trying until ctx ends: give ctx a deadline to bound that. When no connection could be made, op did not run, and the error matches ErrNotSent, the error of ctx and that of the last attempt.
+
+op must give its calls a context itself, and must not call Do of the same session: that waits for op to end. When the connection is lost while op runs, its further calls return ErrNotConnected; the next Do connects again.
+
+#### func (Session) Poll
+
+```go
+func (s *Session) Poll(ctx context.Context, items []model.Item, interval time.Duration, report func(PollReport)) error
+```
+
+Poll reads the items every interval, the first time at once, and calls report when an item changed: its data, or whether and how it could be read. It returns the error of ctx when that ends, or ErrClosed after Close.
+
+This is polling by the application, not a subscription in the PLC: a value that changes and changes back between two polls is not seen. A poll that takes longer than the interval delays the next one; polls are never made up for.
+
+While there is no connection each poll makes at most one attempt to get one, at the times that Reconnect allows, and every item is reported once as not read. It is reported again when it can be read, also with the same value, so that every gap is seen. Timeouts and other failures of the transport count as the same state.
+
+report runs on the goroutine of the call, between two polls. It can call Do.
+
+#### func (Session) Stats
+
+```go
+func (s *Session) Stats() SessionStats
+```
+
+Stats returns what the session did up to now.
+
+### type SessionStats
+
+```go
+type SessionStats struct {
+	Connections    uint64 // connections made
+	FailedAttempts uint64 // attempts to connect that failed
+}
+```
+
+SessionStats counts what a Session did.
 
 ### type ValidationError
 
