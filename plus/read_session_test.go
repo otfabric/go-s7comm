@@ -138,6 +138,40 @@ func TestReadLongRequests(t *testing.T) {
 	}
 }
 
+// How many requests a CPU can cause that refuses all of them: one for each
+// request that has several variables, and one for each variable alone.
+func TestReadRequestsOfARefusingCPU(t *testing.T) {
+	p := ints(45)
+	s, program := p.browsed(t)
+	p.change(func() { p.reply = func([]string) (string, bool) { return refused, true } })
+	results, err := s.Read(t.Context(), variables(t, program, numbered(45)...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range results {
+		if refused := (*RefusedError)(nil); r.Value != nil || !errors.As(r.Err, &refused) {
+			t.Error(r)
+		}
+	}
+	if log := p.requests(); len(log) != 3+45 {
+		t.Errorf("%d requests: %q", len(log), log)
+	}
+
+	// The numbers in the README. The address of the second one is so long that
+	// two of them fit into a request, which is the worst.
+	short := variables(t, program, "D1.m0")[0]
+	long := &Variable{steps: slices.Repeat([]step{{member: Member{ID: 1 << 30}, index: 1 << 30, hasIndex: true}}, 32), form: short.form}
+	for _, tt := range []struct {
+		v    *Variable
+		want int
+	}{{short, 17204}, {long, 24576}} {
+		all, err := newReader(s, slices.Repeat([]*Variable{tt.v}, maxReadVariables)).batches()
+		if got := len(all) + maxReadVariables; err != nil || got != tt.want {
+			t.Errorf("%d requests, %v; want %d", got, err, tt.want)
+		}
+	}
+}
+
 // Large values, and the limits of one Read.
 func TestReadLimits(t *testing.T) {
 	const half = maxValueOctets / 2
@@ -350,6 +384,94 @@ func TestReadStale(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Limitation: the comparison is no guarantee that the value is of the variable
+// that was asked for. When the program is changed after Browse and changed back
+// before the CPU has answered the last request of the comparison on the way to
+// the variable, Read returns a wrong value, with no error. The README says so,
+// and this test keeps what it says true. With the change still there for that
+// last request, the value is dropped.
+func TestReadLimitationChangedBackDuringTheComparison(t *testing.T) {
+	const inner = 0x92020001
+	const values, last = "1.9.1", "92020001"
+	for _, tt := range []struct{ back, want string }{
+		{values, "int16 2"},
+		{"8a0e0001", "int16 2"},
+		{"1.1", "int16 2"},
+		{"92000001", "int16 2"},
+		{last, `(the CPU no longer describes the variable as it did for Browse: the member "x" is another one)`},
+		{"not at all", `(the CPU no longer describes the variable as it did for Browse: the member "x" is another one)`},
+	} {
+		t.Run("changed back after "+tt.back, func(t *testing.T) {
+			p := oneBlock(decl{name: "s", id: 9, typ: 17, inner: inner})
+			before := []decl{{name: "x", id: 1, typ: 5}, {name: "y", id: 2, typ: 5}}
+			p.types[inner] = before
+			s, program := p.browsed(t)
+			v := variables(t, program, "D1.s.x")
+			p.change(func() {
+				// x is 1 all the time. The number that it had is that of y now.
+				p.types[inner] = []decl{{name: "y", id: 1, typ: 5}, {name: "x", id: 2, typ: 5}}
+				p.values["1.9.1"], p.values["1.9.2"] = "00070002", "00070001"
+				p.answered = func(request, payload string) string {
+					if request == tt.back {
+						p.types[inner] = before
+						p.values["1.9.1"], p.values["1.9.2"] = "00070001", "00070002"
+					}
+					return payload
+				}
+			})
+			results, err := s.Read(t.Context(), v...)
+			if got := outcomes(results); err != nil || got != tt.want {
+				t.Errorf("%s, %v; want %s", got, err, tt.want)
+			}
+			if log, want := p.requests(), []string{values, "8a0e0001", "1.1", "92000001", last}; !slices.Equal(log, want) {
+				t.Errorf("requests %q, want %q", log, want)
+			}
+		})
+	}
+}
+
+// A comparison that has no result drops the value: the CPU refuses one of its
+// requests, or the reply to it is not understood or has something else in it.
+// Missing blocks and types are in TestReadStale, and a context or a session
+// that ends meanwhile in TestReadInterrupted.
+func TestReadWithoutAComparison(t *testing.T) {
+	const inner = 0x92020001
+	replies := map[string]func(payload string) string{
+		"refused":   func(string) string { return refused },
+		"nothing":   func(string) string { return "" },
+		"no object": func(string) string { return "00 00000003 05 00000000" },
+		"cut off":   func(payload string) string { p := strings.ReplaceAll(payload, " ", ""); return p[:len(p)/4*2] },
+		"a value":   func(string) string { return "00 01 0007 0001 00 00 05 00000000" },
+	}
+	for _, request := range []string{"8a0e0001", "1.1", "92000001", "92020001"} {
+		for name, reply := range replies {
+			t.Run(name+" for "+request, func(t *testing.T) {
+				p := oneBlock(decl{name: "s", id: 9, typ: 17, inner: inner})
+				p.types[inner] = []decl{{name: "x", id: 1, typ: 5}}
+				p.names[2], p.kinds[2], p.types[0x92000002] = "D2", 0x92000002, []decl{{name: "z", id: 9, typ: 5}}
+				p.values["1.9.1"], p.values["2.9"] = "00070001", "00070002"
+				s, program := p.browsed(t)
+				v := variables(t, program, "D1.s.x", "D2.z")
+				p.change(func() {
+					p.answered = func(r, payload string) string {
+						if r == request {
+							return reply(payload)
+						}
+						return payload
+					}
+				})
+				results, err := s.Read(t.Context(), v...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if results[0].Value != nil || !errors.Is(results[0].Err, ErrStale) || outcomes(results[1:]) != "int16 2" {
+					t.Error(outcomes(results))
+				}
+			})
+		}
 	}
 }
 

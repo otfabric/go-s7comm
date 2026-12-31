@@ -124,6 +124,8 @@ No independent peer and no recorded traffic covers these; they are tested only a
 
 The client of [module plus](plus/README.md) against the test server of [s7commplus-python](https://github.com/gijzelaerr/s7commplus-python) (MIT) v0.11.0. The suite builds its image from a base image pinned by digest and packages pinned by hash ([plus/interop/testdata/python](plus/interop/testdata/python/Dockerfile)). It is not part of s7comm-interop yet.
 
+This is interoperability with a simulator. It is no validation with a real controller, of which there is none, and no recorded traffic: those are listed apart in [what module plus rests on](plus/README.md#what-this-rests-on).
+
 | What | Result |
 |---|---|
 | Session opened and closed, the certificate checked with an authority, with a pinned digest, and not at all; the name of the device; TLS 1.3 | pass |

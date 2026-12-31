@@ -38,7 +38,7 @@ type Variable struct {
 	block string // its name
 	id    uint32 // of the block
 	kind  uint32 // the type of the block
-	steps []step // at least one
+	steps []step // none in a Variable that Program.Variable did not make
 	form  form
 }
 
@@ -65,7 +65,12 @@ func (v *Variable) Array() (d Dimension, ok bool) {
 	return Dimension{}, false
 }
 
-func (v *Variable) last() step { return v.steps[len(v.steps)-1] }
+func (v *Variable) last() step {
+	if len(v.steps) == 0 {
+		return step{}
+	}
+	return v.steps[len(v.steps)-1]
+}
 
 func (v *Variable) address() wire.Address {
 	a := wire.Address{Block: v.id}
@@ -349,11 +354,15 @@ func Value[T any](r Result) (T, error) {
 // After the values, Read asks the CPU for the names and types of these
 // variables again, and compares them with what Browse found. That takes two
 // more requests for each data block and one for each type. A value whose
-// description is not the same any more, or is not there, is dropped, with
-// ErrStale. So a program that was loaded into the CPU after Browse does not
-// give the value of another member in place of the one asked for, unless it is
-// changed back before the CPU is asked, or the CPU describes another program
-// than the one that it runs. The README has the details.
+// description is not the same any more, is not there or is not understood, is
+// dropped, with ErrStale.
+//
+// This is a best-effort consistency check, and no atomic guarantee that the
+// program is the same. Read may give the value of another member, with no error,
+// when the program is changed after Browse and changed back before the CPU has
+// answered the last request of the comparison on the way to the variable, even
+// if the comparison has begun; and when the CPU describes another program than
+// the one that it runs. The README has the details.
 //
 // Read itself fails, with no results, when ctx or the session ends, and with
 // ErrLimit when there is too much to read. When ctx ends, it does what is

@@ -57,7 +57,9 @@ var (
 	// ErrStale means that the CPU does not describe a variable, after its value
 	// was read, as it did for Browse, or does not describe it any more. The
 	// program was changed, most likely, and the value may be that of something
-	// else. It is dropped. Browse again.
+	// else. It is dropped. Browse again. The check behind it is best effort: a
+	// value without ErrStale is no proof that the program is the same. See
+	// Session.Read.
 	ErrStale = errors.New("the CPU no longer describes the variable as it did for Browse")
 
 	// ErrValue means that a value came that is none of the type that Browse

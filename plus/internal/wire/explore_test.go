@@ -33,6 +33,44 @@ func recordings(t testing.TB) map[string][]byte {
 	return all
 }
 
+// How far the member behind a matrix of Bool is from it, in the recordings. A
+// decoder skips these offsets. The distances fit rows that are filled up to
+// eight elements, in standard access with an element in a bit, and in optimized
+// access with an element in an octet. They show the room that a matrix takes,
+// and not the number of an element in an address. In optimized access they also
+// fit a matrix that is filled up to 16 octets as a whole, as the array of ten
+// before it is.
+func TestRecordedMatrixOfBool(t *testing.T) {
+	all := recordings(t)
+	offset := func(recording, member string) int {
+		_, rest, ok := bytes.Cut(all[recording], unhex(t, member))
+		if !ok {
+			t.Fatalf("%s: no %s", recording, member)
+		}
+		return int(binary.LittleEndian.Uint32(rest))
+	}
+	for _, tt := range []struct {
+		what, recording, member, next string // number, checksum, type, flags, lengths
+		want                          int
+	}{
+		{"aBool2d : Array[0..2, 0..4] of Bool, to the next word", "types_scalars_and_arrays",
+			"2c000000 2ded9922 01bac008 00000000", "2d000000 467bef0b 058ac008", 3 + 1},
+		{"BoolArr : Array[0..9] of Bool", "types_structures",
+			"15000000 4ebe6a78 28aac000 00000000", "16000000 99e7dd41 28bac000 00000000", 16},
+		{"BoolMatrix : Array[0..1, 0..2] of Bool", "types_structures",
+			"16000000 99e7dd41 28bac000 00000000", "17000000 0fb3d183 11dac000 00000000", 2 * 8},
+	} {
+		from := offset(tt.recording, tt.member)
+		to := offset(tt.recording, tt.next)
+		if tt.recording == "types_scalars_and_arrays" {
+			to &= 0xFFFF // the next member is a single one, with two offsets of 16 bits
+		}
+		if to-from != tt.want {
+			t.Errorf("%s takes %d, want %d", tt.what, to-from, tt.want)
+		}
+	}
+}
+
 // What the recordings have. The names and types of the members are compared
 // with their declarations in TestBrowseRecordings of package plus.
 func TestDecodeExploreRecordings(t *testing.T) {

@@ -55,8 +55,9 @@ var (
 	known = []any{true, false, uint8(0xA5), uint16(0xBEEF), int16(-1234), uint32(0xDEADBEEF), int32(-123456789), float32(3.5), -2.25,
 		uint8(200), uint16(60000), uint32(4000000000), int8(-5), uint64(math.MaxUint64), int64(math.MinInt64), uint64(0x123456789ABCDEF0),
 		"hello", "w\u00e4h",
-		// The server sends a Char as a Byte. The recordings and S7CommPlusDriver
-		// have a USInt there, and so it is refused, and not converted.
+		// The server sends a Char as a Byte. The source of S7CommPlusDriver
+		// has a USInt there, and so it is refused, and not converted. There is
+		// no recorded Char.
 		plus.ErrValue}
 )
 

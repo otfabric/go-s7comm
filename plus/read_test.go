@@ -98,6 +98,9 @@ type plant struct {
 	log     []string                                       // the requests: the items of a read, or the id of an Explore
 	longest int                                            // the octets of the longest request
 	reply   func(items []string) (payload string, ok bool) // in place of the values, when set
+	// answered gets each request, as in log, with the reply that was made for
+	// it, and returns the one to send. It may change p.
+	answered func(request, payload string) string
 }
 
 // change does f to p while nothing is answered.
@@ -117,6 +120,15 @@ func (p *plant) requests() (all []string) {
 func (p *plant) answer(r request) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	logged := len(p.log)
+	payload := p.payload(r)
+	if p.answered != nil && len(p.log) > logged {
+		payload = p.answered(p.log[logged], payload)
+	}
+	return payload
+}
+
+func (p *plant) payload(r request) string {
 	p.longest = max(p.longest, 14+len(r.payload))
 	switch r.function {
 	case wire.FuncDeleteObject:
@@ -325,6 +337,14 @@ func TestVariable(t *testing.T) {
 	}
 	if d, _ := variables(t, program, "D1.words")[0].Array(); d != (Dimension{-1, 3}) {
 		t.Error(d)
+	}
+}
+
+// A Variable that no Program made has no name and no type.
+func TestVariableZero(t *testing.T) {
+	v := &Variable{}
+	if d, ok := v.Array(); v.Name() != "" || v.DataType() != 0 || ok || d != (Dimension{}) {
+		t.Errorf("%q, %s, %+v, %v", v.Name(), v.DataType(), d, ok)
 	}
 }
 
@@ -579,6 +599,89 @@ func TestReadValues(t *testing.T) {
 		got := outcomes(results[i : i+1])
 		if bad := results[i].Err != nil; bad && (!errors.Is(results[i].Err, ErrValue) || !strings.Contains(got, tt.want)) || !bad && got != tt.want {
 			t.Errorf("%s 16#%s: %s; want %s", tt.typ, tt.in, got, tt.want)
+		}
+	}
+}
+
+// Every type of the system, with the type of value and the Go type that it has.
+// The first octet is over 7F, so that a sign and a type of variable length show.
+func TestReadSystemTypes(t *testing.T) {
+	const (
+		asByte  = "000a fe|uint8 254"
+		asWord  = "000b fffe|uint16 65534"
+		asInt   = "0007 fffe|int16 -2"
+		asDWord = "000c fffffffe|uint32 4294967294"
+		asUInt  = "0003 fffe|uint16 65534"
+	)
+	asUDInt := "0004 " + vlq(4294967294, false) + "|uint32 4294967294"
+	tests := []struct {
+		typ      DataType
+		name, as string
+	}{
+		{128, "AOM_IDENT", asDWord},
+		{129, "EVENT_ANY", asDWord},
+		{130, "EVENT_ATT", asDWord},
+		{134, "EVENT_HWINT", asDWord},
+		{144, "HW_ANY", asWord},
+		{145, "HW_IOSYSTEM", asWord},
+		{146, "HW_DPMASTER", asWord},
+		{147, "HW_DEVICE", asWord},
+		{148, "HW_DPSLAVE", asWord},
+		{149, "HW_IO", asWord},
+		{150, "HW_MODULE", asWord},
+		{151, "HW_SUBMODULE", asWord},
+		{152, "HW_HSC", asWord},
+		{153, "HW_PWM", asWord},
+		{154, "HW_PTO", asWord},
+		{155, "HW_INTERFACE", asWord},
+		{156, "HW_IEPORT", asWord},
+		{160, "OB_ANY", asInt},
+		{161, "OB_DELAY", asInt},
+		{162, "OB_TOD", asInt},
+		{163, "OB_CYCLIC", asInt},
+		{164, "OB_ATT", asInt},
+		{168, "CONN_ANY", asWord},
+		{169, "CONN_PRG", asWord},
+		{170, "CONN_OUC", asWord},
+		{171, "CONN_R_ID", asDWord},
+		{173, "PORT", asUInt},
+		{174, "RTM", asUInt},
+		{175, "PIP", asUInt},
+		{192, "OB_PCYCLE", asInt},
+		{193, "OB_HWINT", asInt},
+		{195, "OB_DIAG", asInt},
+		{196, "OB_TIMEERROR", asInt},
+		{197, "OB_STARTUP", asInt},
+		{200, "OPC_UA_LocalizedTextEncodingMask", asByte},
+		{201, "OPC_UA_ByteStringActualLength", asUDInt},
+		{208, "DB_ANY", asUInt},
+		{209, "DB_WWW", asUInt},
+		{210, "DB_DYN", asUInt},
+	}
+	p, listed := oneBlock(), map[DataType]bool{}
+	var names []string
+	for i, tt := range tests {
+		id := uint32(i + 9)
+		p.types[typeOfBlock] = append(p.types[typeOfBlock], decl{name: tt.name, id: id, typ: tt.typ})
+		in, _, _ := strings.Cut(tt.as, "|")
+		p.values[fmt.Sprintf("1.%d", id)] = in
+		names, listed[tt.typ] = append(names, "D1."+tt.name), true
+	}
+	s, program := p.browsed(t)
+	results, err := s.Read(t.Context(), variables(t, program, names...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, tt := range tests {
+		_, want, _ := strings.Cut(tt.as, "|")
+		if got := outcomes(results[i : i+1]); got != want || tt.typ.String() != tt.name {
+			t.Errorf("%d, %s, is named %s: %s; want %s", tt.typ, tt.name, tt.typ, got, want)
+		}
+	}
+	const firstOfSystem = 128
+	for typ := range kinds {
+		if typ >= firstOfSystem && !listed[typ] {
+			t.Errorf("%s, %d, is not in this list", typ, typ)
 		}
 	}
 }

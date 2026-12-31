@@ -127,9 +127,9 @@ A first check was made for this plan: a calculator written after Siemens' pages 
 
 | Slice | State |
 |---|---|
-| 1, session | In module [plus](../plus/README.md), which stays experimental, tested with the server of s7commplus-python and the corpus of s7commplus-lean, and with no CPU. Open: what [its README](../plus/README.md#not-settled) lists, and the suite in the harness |
-| 2, browsing | In the same module: names, types and settings, checked with seven recorded replies of one CPU, whose TLS context is not known, and with the same server and corpus; with no CPU. Open: what the README lists |
-| 3, reads | In the same module: values of data blocks by name, several in one call, with an outcome for each. Checked with nine recorded replies, the values of s7-ground-truth, and the same server and corpus; with no CPU. Open: tags of areas, more arrays as a whole, the checksum of a symbol, and what the README lists |
+| 1, session | In module [plus](../plus/README.md), which stays experimental. Evidence: interoperability with the test server of s7commplus-python, which is a simulator, and the corpus of s7commplus-lean. No validation with a real controller. Open: what [its README](../plus/README.md#not-settled) lists, and the suite in the harness |
+| 2, browsing | In the same module: names, types and settings. Evidence: seven recorded replies of one CPU, whose TLS context is not known, by the word of others; the same corpus; interoperability with the same server. No validation with a real controller. Open: what the README lists |
+| 3, reads | In the same module: values of data blocks by name, several in one call, with an outcome for each, and a best-effort check for a changed program that is [no guarantee](../plus/README.md#when-the-program-of-the-cpu-changes). Evidence: nine recorded replies of four CPUs, by the word of others; the values of s7-ground-truth; the same corpus; interoperability with the same server, which is a simulator. No validation with a real controller. Open: tags of areas, more arrays as a whole, the checksum of a symbol, and what the README lists |
 | 4 to 6 | not started |
 
 ## M3: the twin
