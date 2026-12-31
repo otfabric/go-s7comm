@@ -3,7 +3,7 @@
 This document is the canonical guide to how go-s7comm reports failures.
 For method signatures and type layouts, see [API.md](API.md).
 
-Current release: **v0.7.5** (see [RELEASE.md](RELEASE.md)).
+The releases are in [RELEASE.md](RELEASE.md).
 
 ## Table of contents
 
@@ -13,6 +13,7 @@ Current release: **v0.7.5** (see [RELEASE.md](RELEASE.md)).
 - [Client sentinels and typed errors](#client-sentinels-and-typed-errors)
 - [Wire errors](#wire-errors)
 - [Server errors](#server-errors)
+- [S7commPlus (module `plus`)](#s7commplus-module-plus)
 - [Detection patterns](#detection-patterns)
 - [CLI contract](#cli-contract)
 - [Context, reconnect, and concurrency](#context-reconnect-and-concurrency)
@@ -294,6 +295,12 @@ The reasons of a `ConnectionEvent` (`Config.OnConnection`), and the error `Confi
 | `server.ErrDisconnected` | `ConnClosed`, `ConnRefused` | The application ended the connection: `Disconnect`, `Replace`, `SetReachable` or a fault; or the server is not reachable |
 
 Any other reason is the error of the transport or of the COTP handshake (an ended `IdleTimeout` matches `context.DeadlineExceeded`). An item a hook refuses carries the hook's code; a hook that panics, or that allows after `Close`, is answered `0x01` (hardware fault) and nothing is applied.
+
+## S7commPlus (module `plus`)
+
+Module [plus](plus/README.md) has its own version and its own errors. None of them matches one of this module, also where the names are the same. [plus/README.md](plus/README.md#which-cpus) says what each means and what comes beside it:
+
+`plus.ErrConfig`, `plus.ErrTLSNotOffered`, `plus.ErrSessionKey`, `plus.ErrCertificate`, `plus.ErrProtocol`, `plus.ErrLimit`, `plus.ErrNoType`, `plus.ErrName`, `plus.ErrUnsupported`, `plus.ErrAuthenticationRequired`, `plus.ErrNoAccessLevel`, `plus.ErrEmptyProgram`, `plus.ErrStale`, `plus.ErrValue`, `plus.ErrDisconnected`, `plus.ErrClosed`.
 
 ## Detection patterns
 
