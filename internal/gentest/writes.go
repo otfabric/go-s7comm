@@ -43,11 +43,7 @@ func WriteDrive(ctx context.Context, t testing.TB, c *client.Client) {
 		if err == nil {
 			err = res.Err()
 		}
-		if err != nil {
-			t.Errorf("%v", err)
-			return nil
-		}
-		return res.Data
+		return driveReadResult(t, res.Data, err)
 	}
 	if err := writes.Drive.Block().CheckMarker(ctx, c); err != nil {
 		t.Errorf("%v", err)
@@ -97,9 +93,7 @@ func WriteDrive(ctx context.Context, t testing.TB, c *client.Client) {
 	check("Grid", o, err, 64, 0xFF, 0xFF, 0xFE)
 	o, err = writes.DriveHoldWritable.Write(ctx, wr, 5*time.Second)
 	check("Hold", o, err, 70, 0xFF, 0, 0, 0x13, 0x88)
-	if allowed != number {
-		t.Errorf("%d writes, and %d were authorized", number, allowed)
-	}
+	checkDriveAuthorizations(t, number, allowed)
 
 	// What is refused changes nothing.
 	for name, test := range map[string]struct {
@@ -111,9 +105,8 @@ func WriteDrive(ctx context.Context, t testing.TB, c *client.Client) {
 		"no function":    {typed.NewWriter(c, nil), 1, typed.ErrNotAuthorized},
 		"not authorized": {typed.NewWriter(c, func(context.Context, typed.Operation) error { return errors.New("no") }), 1, typed.ErrNotAuthorized},
 	} {
-		if o, err := writes.DriveSetpointWritable.Write(ctx, test.wr, test.v); o != typed.OutcomeNotSent || !errors.Is(err, test.want) {
-			t.Errorf("%s: %s, %v", name, o, err)
-		}
+		o, err := writes.DriveSetpointWritable.Write(ctx, test.wr, test.v)
+		checkDriveRefusal(t, name, o, err, test.want)
 	}
 	// The program of the PLC, or a project that was loaded, changes the marker. Every
 	// other thing stays, also the length.
@@ -126,5 +119,30 @@ func WriteDrive(ctx context.Context, t testing.TB, c *client.Client) {
 	}
 	if got := read(); !bytes.Equal(got, image) {
 		t.Errorf("a refused write changed\n%x, want\n%x", got, image)
+	}
+}
+
+// These checks report failures independently of the connection, so that the
+// test harness itself can be tested using synthetic outcomes.
+func driveReadResult(t testing.TB, data []byte, err error) []byte {
+	t.Helper()
+	if err != nil {
+		t.Errorf("%v", err)
+		return nil
+	}
+	return data
+}
+
+func checkDriveAuthorizations(t testing.TB, number, allowed int) {
+	t.Helper()
+	if allowed != number {
+		t.Errorf("%d writes, and %d were authorized", number, allowed)
+	}
+}
+
+func checkDriveRefusal(t testing.TB, name string, o typed.Outcome, err, want error) {
+	t.Helper()
+	if o != typed.OutcomeNotSent || !errors.Is(err, want) {
+		t.Errorf("%s: %s, %v", name, o, err)
 	}
 }

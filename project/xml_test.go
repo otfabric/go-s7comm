@@ -674,3 +674,18 @@ func TestRestrictionsLeftOut(t *testing.T) {
 		}
 	}
 }
+
+// Invalid or excessive element-level restriction metadata must stop parsing,
+// rather than leave a partially understood project available to the generator.
+func TestArrayElementRestrictionErrors(t *testing.T) {
+	element := func(contents string) project.Input {
+		return xmlInput("array.xml", xmlBlock(`<Member Name="`+strings.Repeat("n", project.MaxName)+`" Datatype="Array[0..1] of Int"><Subelement Path="1"><AttributeList>`+contents+`</AttributeList></Subelement></Member>`))
+	}
+	if p, err := project.Read(element(`<IntegerAttribute Name="At">0</IntegerAttribute>`)); p != nil || !errors.Is(err, project.ErrSyntax) {
+		t.Errorf("ambiguous restriction metadata: %v", err)
+	}
+	in := element(strings.Repeat(`<BooleanAttribute Name="ExternalWritable">false</BooleanAttribute>`, 100))
+	if p, err := project.ReadWithin(len(in.Data), 1<<20, in); p != nil || !errors.Is(err, project.ErrLimit) {
+		t.Errorf("excessive restriction metadata: %v", err)
+	}
+}

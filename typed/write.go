@@ -284,6 +284,12 @@ func (w Writable[T]) write(ctx context.Context, wr *Writer, v T) (Outcome, error
 		item.Bit, item.Type = r.at%8, model.TypeBit
 	}
 	res, err := wr.c.WriteItems(ctx, []client.ItemWrite{{Item: item, Data: data}})
+	return wr.outcome(r.name, res, err)
+}
+
+// outcome classifies the client's result and remembers an uncertain outcome.
+// This does not send anything.
+func (wr *Writer) outcome(name string, res []client.WriteResult, err error) (Outcome, error) {
 	if len(res) != 1 { // the item was refused before it was sent
 		return OutcomeNotSent, err
 	}
@@ -296,7 +302,7 @@ func (w Writable[T]) write(ctx context.Context, wr *Writer, v T) (Outcome, error
 		return OutcomeNotSent, res[0].Err
 	default:
 		wr.mu.Lock()
-		wr.unresolved[r.name] = true
+		wr.unresolved[name] = true
 		wr.mu.Unlock()
 		return OutcomeUnknown, res[0].Err
 	}

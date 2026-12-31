@@ -156,3 +156,36 @@ func TestSameLengthRevision(t *testing.T) {
 		t.Errorf("a stale marker is seen now: change what the documents say. %s, %v", o, err)
 	}
 }
+
+// Exercise the comparison's error paths with synthetic results, without a
+// network connection or any mutation of a controller.
+func TestDriveAssertionFailures(t *testing.T) {
+	cause := errors.New("test refusal")
+	f := &failures{TB: t}
+	if got := driveReadResult(f, []byte{1}, nil); !bytes.Equal(got, []byte{1}) || f.n != 0 {
+		t.Errorf("successful read: %v, %d errors", got, f.n)
+	}
+	checkDriveAuthorizations(f, 2, 2)
+	if f.n != 0 {
+		t.Errorf("matching authorization count: %d errors", f.n)
+	}
+	if got := driveReadResult(f, []byte{1}, cause); got != nil || f.n != 1 {
+		t.Errorf("failed read: %v, %d errors", got, f.n)
+	}
+	checkDriveAuthorizations(f, 2, 1)
+	if f.n != 2 {
+		t.Errorf("authorization count: %d errors", f.n)
+	}
+	checkDriveRefusal(f, "test", typed.OutcomeNotSent, errors.New("wrong reason"), cause)
+	if f.n != 3 {
+		t.Errorf("refusal reason: %d errors", f.n)
+	}
+	checkDriveRefusal(f, "test", typed.OutcomeUnknown, cause, cause)
+	if f.n != 4 {
+		t.Errorf("refusal outcome: %d errors", f.n)
+	}
+	checkDriveRefusal(f, "test", typed.OutcomeNotSent, cause, cause)
+	if f.n != 4 {
+		t.Errorf("expected refusal: %d errors", f.n)
+	}
+}
