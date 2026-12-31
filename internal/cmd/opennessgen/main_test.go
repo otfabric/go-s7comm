@@ -63,7 +63,7 @@ func TestGenerate(t *testing.T) {
 	if err := run([]string{"-schemas", dir, "-out", file}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "3 elements, the same in 2 profiles (tia-v1/V1, tia-v1/V2)") {
+	if !strings.Contains(out.String(), "the same in 2 profiles (tia-v1/V1, tia-v1/V2)") {
 		t.Errorf("%s", &out)
 	}
 	code, err := os.ReadFile(file)
@@ -97,6 +97,13 @@ func TestGenerate(t *testing.T) {
 	if err := run([]string{"-schemas", dir, "-out", file + "x", "-check"}, &out); err == nil {
 		t.Error("no file to check")
 	}
+	out.Reset()
+	if got := status([]string{"-schemas", dir, "-out", file}, new(bytes.Buffer), &out); got != 0 || out.Len() != 0 {
+		t.Errorf("%d, %s", got, &out)
+	}
+	if got := status(nil, new(bytes.Buffer), &out); got != 1 || !strings.HasPrefix(out.String(), "opennessgen: -schemas and -out") {
+		t.Errorf("%d, %s", got, &out)
+	}
 	if err := run([]string{"-schemas", dir, "-out", t.TempDir()}, &out); err == nil {
 		t.Error("a directory was written")
 	}
@@ -118,6 +125,9 @@ func TestRefused(t *testing.T) {
 		{`<xs:element ref="Value"/>`, `<xs:any/>`, "any is not understood"},
 		{`<xs:extension base="xs:boolean">`, `<xs:extension base="xs:any">`, `"xs:any" is not understood`},
 		{`<xs:enumeration value="A"/>`, `<xs:length value="3"/>`, "length is not understood"},
+		{`<xs:enumeration value="A"/>`, `<xs:pattern value="x"/>`, "enumeration is not understood"},
+		{`<xs:simpleType name="MemberAttributes_TE"><xs:restriction base="xs:string">`, `<xs:simpleType name="MemberAttributes_TE"><xs:restriction base="xs:any">`, `"xs:any" is not understood`},
+		{`<xs:attribute name="Path" type="Path_TP"/>`, `<xs:attribute name="Path"/>`, "attribute is not understood"},
 		{`<xs:enumeration value="A"/>`, `<xs:pattern value="("/>`, "type MemberAttributes_TE"},
 		{`"MemberAttributes_TE"`, `"Other"`, `"MemberAttributes_TE" is not understood`},
 		{`type="Path_TP"`, `type="Path_TP" fixed="7"`, `fixed="7" is not understood`},

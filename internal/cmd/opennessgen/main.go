@@ -36,11 +36,14 @@ const (
 	xsdSpace = "http://www.w3.org/2001/XMLSchema"
 )
 
-func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "opennessgen:", err)
-		os.Exit(1)
+func main() { os.Exit(status(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func status(args []string, stdout, stderr io.Writer) int {
+	if err := run(args, stdout); err != nil {
+		_, _ = fmt.Fprintln(stderr, "opennessgen:", err)
+		return 1
 	}
+	return 0
 }
 
 func run(args []string, stdout io.Writer) error {
@@ -55,11 +58,7 @@ func run(args []string, stdout io.Writer) error {
 	if *dir == "" || *out == "" || flags.NArg() != 0 {
 		return errors.New("-schemas and -out are needed, and nothing else")
 	}
-	s, profiles, err := load(*dir)
-	if err != nil {
-		return err
-	}
-	code, err := s.code()
+	code, profiles, err := load(*dir)
 	if err != nil {
 		return err
 	}
@@ -74,8 +73,8 @@ func run(args []string, stdout io.Writer) error {
 	} else if err := os.WriteFile(*out, code, 0o600); err != nil {
 		return err
 	}
-	all, _ := s.reach(top) // code has done this
-	_, err = fmt.Fprintf(stdout, "%s: %d elements, the same in %d profiles (%s)\n", *out, len(all), len(profiles), strings.Join(profiles, ", "))
+	// Not a file name first: GitHub takes such a line for an error of the compiler.
+	_, err = fmt.Fprintf(stdout, "opennessgen: the grammar is the same in %d profiles (%s)\n", len(profiles), strings.Join(profiles, ", "))
 	return err
 }
 
@@ -137,16 +136,13 @@ func (n *node) parts() []*node {
 // schema has what one schema file and those that it includes declare, by kind and name.
 type schema struct{ named map[string]*node }
 
-// load reads the schema of every profile of every release, and fails when two of them
-// differ or one has another version of it.
-func load(dir string) (*schema, []string, error) {
+// load returns the code for the schema of every profile of every release, and fails when
+// two of them differ or one has another version of it.
+func load(dir string) (code []byte, profiles []string, err error) {
 	dirs, err := filepath.Glob(filepath.Join(dir, "*", "PublicAPI", "*", "Schemas"))
 	if err != nil || len(dirs) == 0 {
 		return nil, nil, fmt.Errorf("no */PublicAPI/*/Schemas in %s", dir)
 	}
-	var first *schema
-	var code []byte
-	var profiles []string
 	for _, at := range dirs {
 		api := filepath.Dir(at)
 		profile := filepath.Base(filepath.Dir(filepath.Dir(api))) + "/" + filepath.Base(api)
@@ -163,14 +159,14 @@ func load(dir string) (*schema, []string, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("profile %s: %w", profile, err)
 		}
-		if first == nil {
-			first, code = s, c
+		if code == nil {
+			code = c
 		} else if !bytes.Equal(c, code) {
 			return nil, nil, fmt.Errorf("the grammar of profile %s is not that of %s", profile, profiles[0])
 		}
 		profiles = append(profiles, profile)
 	}
-	return first, profiles, nil
+	return code, profiles, nil
 }
 
 func (s *schema) read(dir, name string, done map[string]bool) error {

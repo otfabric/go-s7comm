@@ -143,9 +143,13 @@ func probes() (all []probe) {
 
 func readSections(t *testing.T, sections string) (*Project, error) {
 	t.Helper()
+	return Read(sectionsInput(sections))
+}
+
+func sectionsInput(sections string) Input {
 	sections = strings.Replace(sections, "<Sections", `<Sections xmlns="`+interfaceSpace+schemaVersion+`"`, 1)
-	return Read(Input{Name: "x.xml", Data: []byte(`<Document><SW.Blocks.GlobalDB ID="0"><AttributeList><Interface>` + sections +
-		`</Interface><MemoryLayout>Standard</MemoryLayout><Name>B</Name></AttributeList></SW.Blocks.GlobalDB></Document>`)})
+	return Input{Name: "x.xml", Data: []byte(`<Document><SW.Blocks.GlobalDB ID="0"><AttributeList><Interface>` + sections +
+		`</Interface><MemoryLayout>Standard</MemoryLayout><Name>B</Name></AttributeList></SW.Blocks.GlobalDB></Document>`)}
 }
 
 // silent is what a file can say, by the schema, without that this package reports it. Each
@@ -192,6 +196,30 @@ func TestGrammarIsRead(t *testing.T) {
 		case err == nil && (len(got.Blocks[0].Members[0].Attributes) != 1 || knownAttributes[fold(name)] != (len(got.Issues) == 0)):
 			t.Errorf("%s: %v, %v", name, got.Blocks[0].Members, got.Issues)
 		}
+	}
+}
+
+// A limit that is reached ends the reading, wherever that is in an element.
+func TestGrammarLimits(t *testing.T) {
+	most := 0
+	for _, p := range probes() {
+		in := sectionsInput(p.xml)
+		for parts := 0; ; parts++ {
+			got, err := ReadWithin(len(in.Data), parts, in)
+			if !errors.Is(err, ErrLimit) {
+				if _, all := Read(in); (all == nil) != (err == nil) {
+					t.Errorf("%s: %v with %d parts, %v with all", p.name, err, parts, all)
+				}
+				most = max(most, parts)
+				break
+			}
+			if got != nil || parts > 20 {
+				t.Fatalf("%s: %d parts: %v, %v", p.name, parts, got, err)
+			}
+		}
+	}
+	if most < 4 {
+		t.Errorf("at most %d parts", most)
 	}
 }
 
