@@ -111,7 +111,7 @@ fuzz: ## Run every Fuzz target for FUZZTIME (targets discovered, never listed)
 cross: ## Cross-compile without cgo for supported platforms
 	@for p in linux/amd64 linux/arm64 linux/arm darwin/arm64 windows/amd64; do for m in $(MODULES); do \
 		echo "build $$p $$m"; \
-		(cd $$m && CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go build ./...) || exit 1; \
+		(cd $$m && CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go build -o /dev/null ./...) || exit 1; \
 	done; done
 
 lint: ## Run staticcheck (includes -tags=interop for ./interop)

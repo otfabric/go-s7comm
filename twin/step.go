@@ -21,6 +21,7 @@ type Step struct {
 	time   time.Duration
 	count  uint64
 	left   chan struct{} // closed when nothing waits for the step any more
+	has    *program      // that it began with
 
 	// With t.mu held:
 	in    *worker // that has the step; nil for the signals of a scenario, and in Do until it begins
@@ -36,8 +37,8 @@ type Step struct {
 // does not return.
 func (s *Step) Context() context.Context { return s.ctx }
 
-// Time is when the step was due, since [New]. A step that is late has the time of the last
-// period that passed.
+// Time is when the step was due, since [New] or the last simulated restart. A step that is
+// late has the time of the last period that passed.
 func (s *Step) Time() time.Duration { return s.time }
 
 // Count is how many steps the task had before.
@@ -53,7 +54,7 @@ func (s *Step) Count() uint64 { return s.count }
 // fails whatever its function returns.
 func Get[T any](s *Step, name string) T {
 	var v T
-	x, err := s.t.get(name, reflect.TypeFor[T]())
+	x, err := s.has.get(name, reflect.TypeFor[T](), s.read)
 	if err != nil {
 		s.fail(err)
 		return v
@@ -72,12 +73,23 @@ func Get[T any](s *Step, name string) T {
 // The step is the program of the controller, and no client: it also sets values that the
 // project has write protection for. It cannot set the layout marker of a data block.
 func Set[T any](s *Step, name string, v T) {
-	span, err := s.t.set(name, v)
+	span, err := s.has.set(name, v)
 	if err != nil {
 		s.fail(err)
 		return
 	}
 	s.add(span)
+}
+
+// read returns the bytes of a value. A step that another project has ended gets none: the place
+// can be that of another value.
+func (s *Step) read(k key) ([]byte, error) {
+	s.t.mu.Lock()
+	defer s.t.mu.Unlock()
+	if s.has != s.t.has {
+		return nil, ErrReplaced
+	}
+	return s.t.srv.Read(k.area, k.db, k.at.Byte(), k.size)
 }
 
 func (s *Step) add(span server.Span) {
@@ -144,9 +156,14 @@ func (s *Step) leaveLocked() {
 func (t *Twin) returned(s *Step, more []server.Span, err error, alive bool) (again bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s.task.step = nil
-	if s.task.once {
-		t.dropLocked(s.task)
+	k := s.task
+	k.step = nil
+	if k.once {
+		t.dropLocked(k)
+	}
+	if s.gone && k.on { // it runs again after a restart, and had to wait for this
+		k.catchUpLocked()
+		t.wakeLocked()
 	}
 	if !s.over {
 		switch {
@@ -178,6 +195,7 @@ func (t *Twin) failLocked(s *Step, err error) {
 	if k.once {
 		return
 	}
+	k.failed = true
 	t.happenedLocked(Event{Kind: TaskFailed, Task: k.name, Text: "its step at " + s.time.String() + " failed, and nothing of it was applied", Err: err})
 }
 

@@ -23,6 +23,8 @@ type recorded struct {
 	asked     map[byte]int    // requests about blocks: the information about one, a list, or how many
 	protected map[string]bool // the areas of writes that were refused with 0x03
 	refused   map[string]bool // the files that have those
+	states    map[string]bool // that have an answer with the CPU state
+	stateAsks int             // requests for it
 }
 
 // recordings reads all captures. Their names have the family.
@@ -38,7 +40,7 @@ func recordings(t *testing.T) map[string]*recorded {
 		name := strings.TrimPrefix(filepath.ToSlash(f), dir)
 		family := strings.ToUpper(regexp.MustCompile(`_(s7-\d+)_`).FindStringSubmatch(name)[1])
 		if all[family] == nil {
-			all[family] = &recorded{map[string]bool{}, map[string]bool{}, map[byte]int{}, map[string]bool{}, map[string]bool{}}
+			all[family] = &recorded{map[string]bool{}, map[string]bool{}, map[byte]int{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, 0}
 		}
 		convs, err := capture.ReadFile(f)
 		if err != nil {
@@ -61,8 +63,14 @@ func (r *recorded) add(name string, c capture.Conversation) {
 		param, data := rest[:h.ParamLength], rest[h.ParamLength:]
 		if p.FromClient {
 			asked[h.PDURef] = p.Data
-			if q, err := wire.ParseUserdataRequest(param); err == nil && q.Group == wire.UserdataGroupBlock {
+			q, err := wire.ParseUserdataRequest(param)
+			if err == nil && q.Group == wire.UserdataGroupBlock {
 				r.asked[q.Subfunction]++
+			}
+			if err == nil && q.Group == wire.UserdataGroupCPU && q.Subfunction == wire.UserdataSZL {
+				if id, _, err := wire.ParseSZLRequest(data); err == nil && id == wire.SZLCPUState {
+					r.stateAsks++
+				}
 			}
 			continue
 		}
@@ -80,6 +88,11 @@ func (r *recorded) add(name string, c capture.Conversation) {
 			}
 		}
 		up, err := wire.ParseUserdataParam(param)
+		if err == nil && up.Group == wire.UserdataGroupCPU && up.Subfunction == wire.UserdataSZL && up.ErrorCode == 0 {
+			if s, err := wire.ParseSZLResponse(data); err == nil && s.SZLID == wire.SZLCPUState && len(s.Data) >= 4+4 {
+				r.states[name] = true
+			}
+		}
 		if err != nil || up.Group != wire.UserdataGroupBlock || up.Subfunction != wire.UserdataBlockInfo || up.ErrorCode != 0 {
 			continue
 		}
@@ -109,7 +122,7 @@ func TestEvidence(t *testing.T) {
 		if r == nil {
 			r = &recorded{}
 		}
-		if b.lengths.recorded != (len(r.lengths) > 0) || b.readOnly.recorded != r.protected["DB"] {
+		if b.lengths.recorded != (len(r.lengths) > 0) || b.readOnly.recorded != r.protected["DB"] || b.state.recorded != (len(r.states) > 0) || !b.state.recorded && r.stateAsks != 0 {
 			t.Errorf("%s: %+v, and recorded are the lengths of %d data blocks and refused writes to %v", family, b, len(r.lengths), r.protected)
 		}
 		if !b.lengths.recorded && len(r.asked) != 0 {
@@ -118,7 +131,7 @@ func TestEvidence(t *testing.T) {
 		for _, x := range []struct {
 			fact  fact
 			files map[string]bool
-		}{{b.lengths, r.files}, {b.readOnly, r.refused}} {
+		}{{b.lengths, r.files}, {b.readOnly, r.refused}, {b.state, r.states}} {
 			if named := captureName.FindAllString(x.fact.evidence, -1); !slices.Equal(slices.Sorted(slices.Values(named)), slices.Sorted(maps.Keys(x.files))) {
 				t.Errorf("%s: the table names %q, and it is in %v", family, named, x.files)
 			}

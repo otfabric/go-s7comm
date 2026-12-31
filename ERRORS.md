@@ -257,9 +257,11 @@ An error of the client comes out of `typed.ReadOnly.Read` wrapped, with the name
 |---|---|
 | `twin.ErrIncomplete` | Start values are not understood, and `Options.ZeroUnknown` is not set. The error is a `*twin.IncompleteError` with all of them; its text has the first 20 |
 | `twin.ErrLimit` | The project, a scenario, a step or a move of the clock needs more than its limits permit; the text names the limit. `New` stops there: there is no list of what was too much. `Advance` with too many steps does not move the clock |
-| `twin.ErrOptions` | There is no project, a size or the budget is negative, or `Options.Server` or `Options.Identity` is not valid. Also `Advance` without `Options.Simulated`, or with a time below zero |
+| `twin.ErrOptions` | There is no project, a size or the budget is negative, the other project of `ChangeProject` is for another CPU family, `SetCPUState` when the twin does not tell its state, or `Options.Server` or `Options.Identity` is not valid. Also `Advance` without `Options.Simulated`, or with a time below zero |
 | `twin.ErrStillRunning` | `Close`: the context ended before every function of the program returned, or the `Close` of a listener or connection. The text says which, and the error of the context matches too. It can come later than the context ends, by at most `server.Config.CloseTimeout`. `Task.Start`: the function of the task has not returned from a step that was given up |
-| `twin.ErrClosed` | The twin is closed: `Every`, `Task.Start`, and `Advance` and `Do`, also when `Close` came while they ran |
+| `twin.ErrClosed` | The twin is closed: `Every`, `Task.Start`, `SetFault`, `SimulateRestart`, `ChangeProject`, `SetCPUState`, and `Advance` and `Do`, also when `Close` came while they ran |
+| `twin.ErrFault` | `SetFault`: a fault that cannot be, or a name that the project does not have. `ErrOptions` matches too when it needs a CPU state that the twin does not tell, and the errors of `New` match for the project of a fault |
+| `twin.ErrReplaced` | `Do`: a simulated restart, or another project, came while the function ran. Nothing of it was applied. For a step of a task this is no failure and no error |
 | `twin.ErrScenario` | A scenario is not well formed (`ParseScenario`, with the line) or does not fit the project (`New`, with the name or the number of the signal) |
 | `twin.ErrTask` | `Every`: no name, a name that another task has, no function, or a period that is not possible. `Do`: no function |
 | `twin.ErrValue` | A step, or a scenario, uses a name that the twin does not have, or a value that does not fit it. The step fails, whatever its function returns. For a name in a data block `project.ErrName` matches too |
@@ -274,9 +276,9 @@ Package `server` (the in-memory test server) returns plain errors that wrap thes
 | Sentinel | Returned by | Meaning |
 |----------|-------------|---------|
 | `server.ErrServerClosed` | `Serve`, `ListenAndServe` | The server was closed with `Close` (`ctx.Err()` is returned instead when `ctx` ends) |
-| `server.ErrUnknownArea` | `RegisterArea`, `RegisterDB`, `Read`, `Write` | The area or DB number is not registered, or not one the server holds; `RegisterArea(AreaDB, …)` also returns it (use `RegisterDB`) |
-| `server.ErrAreaExists` | `RegisterArea`, `RegisterDB` | The area or DB number is already registered |
-| `server.ErrOutOfRange` | `RegisterArea`, `RegisterDB`, `Read`, `Write` | The area size is not in 1..`MaxAreaSize`, or the span is not inside the area |
+| `server.ErrUnknownArea` | `RegisterArea`, `RegisterDB`, `Replace`, `Read`, `Write` | The area or DB number is not registered, or not one the server holds; `RegisterArea(AreaDB, …)` also returns it (use `RegisterDB`) |
+| `server.ErrAreaExists` | `RegisterArea`, `RegisterDB`, `Replace` | The area or DB number is already registered, or twice in one content |
+| `server.ErrOutOfRange` | `RegisterArea`, `RegisterDB`, `Replace`, `Read`, `Write` | The area size is not in 1..`MaxAreaSize`, or the span is not inside the area |
 
 The reasons of a `ConnectionEvent` (`Config.OnConnection`), and the error `Config.Admit` returns to choose its refusal:
 
@@ -289,6 +291,7 @@ The reasons of a `ConnectionEvent` (`Config.OnConnection`), and the error `Confi
 | `server.ErrMalformedPDU` | `ConnClosed` | A PDU whose S7 header cannot be read |
 | `server.ErrCallbackExited` | `ConnRefused`, `ConnClosed` | A callback ended the connection's goroutine (`runtime.Goexit`); the connection was released |
 | `server.ErrServerClosed` | `ConnClosed` | `Close` ended the connection |
+| `server.ErrDisconnected` | `ConnClosed`, `ConnRefused` | The application ended the connection: `Disconnect`, `Replace`, `SetReachable` or a fault; or the server is not reachable |
 
 Any other reason is the error of the transport or of the COTP handshake (an ended `IdleTimeout` matches `context.DeadlineExceeded`). An item a hook refuses carries the hook's code; a hook that panics, or that allows after `Close`, is answered `0x01` (hardware fault) and nothing is applied.
 

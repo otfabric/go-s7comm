@@ -32,3 +32,23 @@ func TestCheckReadAsksEachDBReadRange(t *testing.T) {
 		t.Errorf("refused range: % x", data)
 	}
 }
+
+// A DBREAD item that was allowed is answered with the content that it was allowed for, as
+// the item beside it is, also when its block is gone since.
+func TestDBReadDuringReplace(t *testing.T) {
+	s := testSession(t, 480)
+	s.srv.cfg.CheckRead = func(Item) byte {
+		if err := s.srv.Replace(Content{Areas: []AreaData{{Area: AreaDB, DB: 9, Data: []byte{9}}}}); err != nil {
+			t.Error(err)
+		}
+		return wire.RetCodeSuccess
+	}
+	req := readJob(dbreadItem([3]int{2, 1, 0}), any12(wire.TransportSizeByte, 2, 1, wire.AreaDB, 0))
+	_, data := answer(t, s, req)
+	if want := []byte{0xFF, 0x09, 0x00, 0x03, 0xFF, 0x01, 0x02, 0x00, 0xFF, 0x04, 0x00, 0x10, 0x01, 0x02}; !bytes.Equal(data, want) {
+		t.Errorf("data % x\nwant % x", data, want)
+	}
+	if _, data = answer(t, s, req); data[0] != wire.RetCodeNotAvailable {
+		t.Errorf("the next job has % x", data)
+	}
+}

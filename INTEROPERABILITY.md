@@ -74,6 +74,24 @@ Recorded: a local `make interop` against the published v0.11.0 images (linux/arm
 
 `TestTwinReferenceClientsWrite` writes to two data blocks: one takes the value, and the one with `READ_ONLY` refuses it with `0x03` and keeps its bytes.
 
+`TestTwinReferenceClientsFaults` has a fault that comes with a write. What the two clients reported on 2026-12-31, and whether the write took effect:
+
+| Fault | Snap7 | python-snap7 | The write |
+|---|---|---|---|
+| Refused with `0x03` | refused by the CPU, without a name for the code | write-protected | not done |
+| The answer after one second | success | success | done |
+| No answer | timeout | timeout | not done |
+| Done, and no answer | timeout | timeout | **done** |
+| Disconnected | timeout, after 5 s | connection closed | not done |
+| Done, and disconnected in the middle of the answer | timeout, after 5 s | connection closed | **done** |
+| Simulated restart | timeout, after 5 s | connection closed | not done |
+| Another project | success | success | done, **in the other project** |
+
+- No client can tell the lines with "done" and "not done" apart when it gets no answer. That is so for each S7 client: it has to look at the value.
+- Snap7's client reports a connection that ends as a timeout.
+- Neither client notices another project, and neither says that it does. Generated code of this module compares the data block before it writes.
+- The next client is served after each of them.
+
 This shows that the bytes from the project arrive with clients that others wrote. It does not show what a CPU does.
 
 ### The form of a read answer

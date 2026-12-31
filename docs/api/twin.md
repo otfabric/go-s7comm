@@ -31,11 +31,50 @@ Values change when a client writes, in the steps of a task ([Twin.Every](#func-t
 
 Time is that of the clock on the wall, or simulated ([Options](#type-options).Simulated): then it moves in [Twin.Advance](#func-twin-advance) only, and a scenario has the same values and events in each run.
 
-What the package cannot do, and what is not known, is in LIMITATIONS.md.
+#### Faults {#hdr-Faults}
+
+[Twin.SetFault](#func-twin-setfault), or a scenario, makes things go wrong by name, for a data block, a value, an area or the whole controller: a refusal, an answer that is late, lost or cut, a connection that ends, a simulated restart, another project. An [Event](#type-event) tells of each.
+
+[Twin.SimulateRestart](#func-twin-simulaterestart) keeps what the project declares as retentive. [Twin.ChangeProject](#func-twin-changeproject) keeps no value at all. [Twin.SetCPUState](#func-twin-setcpustate) changes what the controller says about itself, and stops nothing. All three are models of this package, and were not compared with a CPU.
+
+The guide is docs/guides/test-without-a-plc.md. What the package cannot do, and what is not known, is in LIMITATIONS.md.
 
 This package is experimental: its API may change in a minor release.
 
 ## Constants
+
+```go
+const (
+	// FaultRefuse answers items with Fault.Code, and does nothing with them. A request
+	// that is no Read Var and no Write Var has no items, and this is no fault for it.
+	FaultRefuse = FaultKind(server.FaultRefuse)
+	// FaultDelay answers after Fault.Delay. What the client asked for is done at once, and
+	// its next requests on the same connection wait.
+	FaultDelay = FaultKind(server.FaultDelay)
+	// FaultSilence does nothing, and never answers.
+	FaultSilence = FaultKind(server.FaultSilence)
+	// FaultLoseAnswer does what the client asked for, and never answers: the client cannot
+	// know that a write took effect.
+	FaultLoseAnswer = FaultKind(server.FaultLoseAnswer)
+	// FaultDisconnect ends the connection, and does nothing else.
+	FaultDisconnect = FaultKind(server.FaultDisconnect)
+	// FaultCutAnswer does what the client asked for, and ends the connection in the middle
+	// of the answer.
+	FaultCutAnswer = FaultKind(server.FaultCutAnswer)
+
+	// FaultUnreachable ends every connection, and closes each new one at once, until the
+	// fault ends.
+	FaultUnreachable FaultKind = 7
+	// FaultRestart is [Twin.SimulateRestart].
+	FaultRestart FaultKind = 8
+	// FaultStopState shows the CPU state STOP until the fault ends: see [Twin.SetCPUState],
+	// which says what that does not do.
+	FaultStopState FaultKind = 9
+	// FaultProject is [Twin.ChangeProject] with Fault.Project and Fault.Manifest. It
+	// happens once.
+	FaultProject FaultKind = 10
+)
+```
 
 ```go
 const DefaultBudget = 10 * time.Second
@@ -77,6 +116,11 @@ var (
 	ErrStillRunning = errors.New("twin: still running")
 	// ErrClosed: the twin is closed.
 	ErrClosed = errors.New("twin: closed")
+	// ErrReplaced: a simulated restart, or another project, came while the function of
+	// [Twin.Do] ran, and nothing of it was applied.
+	ErrReplaced = errors.New("twin: the project or its values were replaced during the step")
+	// ErrFault: a fault that cannot be, or that does not fit the project.
+	ErrFault = errors.New("twin: fault")
 	// ErrScenario: a scenario is not well formed, or does not fit the project.
 	ErrScenario = errors.New("twin: scenario")
 	// ErrTask: a task cannot be added, or [Twin.Do] has no function.
@@ -129,6 +173,17 @@ type AreaSizes struct {
 
 AreaSizes are the sizes of the areas I, Q and M in bytes, and the number of timers and counters. One that is 0 reaches to the end of the last PLC tag in the area, and without a tag the controller does not have the area. The areas begin with zeros.
 
+### type Assumed
+
+```go
+type Assumed struct {
+	Name string
+	Why  string
+}
+```
+
+Assumed is something about a data block that the export does not say.
+
 ### type Event
 
 ```go
@@ -136,9 +191,11 @@ type Event struct {
 	// Number counts the events of a twin from 1 on. It gives two events of one moment an
 	// order, and one that is missing did not reach Options.Events.
 	Number uint64
-	Time   time.Duration // when it happened, since New
+	Time   time.Duration // when it happened: that of [Twin.Now]
 	Kind   EventKind
 	Task   string // the name of the task that it is about, or ""
+	Fault  string // the name of the fault that it is about, or ""
+	Conn   uint64 // of FaultHappened: the connection, as server.Peer has it; 0 otherwise
 	Text   string // what it is about
 	Err    error  // why, for TaskFailed: what the function of the task returned, as it is
 }
@@ -167,6 +224,24 @@ const (
 	// passed without a step. TaskStats.Missed counts them. The signals of a scenario are the
 	// task "scenario".
 	StepsMissed EventKind = 3
+	// FaultBegan is a fault whose time has come. Of one for requests it says that it can
+	// happen from now on.
+	FaultBegan EventKind = 4
+	// FaultHappened is a request that a fault happened to.
+	FaultHappened EventKind = 5
+	// FaultEnded is a fault that was there and is over.
+	FaultEnded EventKind = 6
+	// SimulatedRestart is a restart as [Twin.SimulateRestart] says. Events after it have times
+	// from zero on.
+	SimulatedRestart EventKind = 7
+	// ProjectChanged is another project, as [Twin.ChangeProject] says.
+	ProjectChanged EventKind = 8
+	// NamesMissing are names of the scenario or of faults that the other project does not
+	// have. What is for them does nothing from now on. Report.Missing has them.
+	NamesMissing EventKind = 9
+	// CPUStateChanged is another CPU state that the controller shows. Nothing else is
+	// another one: see [Twin.SetCPUState].
+	CPUStateChanged EventKind = 10
 )
 ```
 
@@ -174,6 +249,56 @@ const (
 
 ```go
 func (k EventKind) String() string
+```
+
+### type Fault
+
+```go
+type Fault struct {
+	// Name is for [Twin.EndFault] and for events. No other fault has it.
+	Name string
+	Kind FaultKind
+	// Code is the item return code of FaultRefuse, such as wire.RetCodeAccessFault.
+	Code byte
+	// Delay is that of FaultDelay. It passes in real time, also with simulated time: the
+	// client has a real clock.
+	Delay time.Duration
+	// Symbols are names of values, as for [Get], and of data blocks. The fault is for the
+	// items of a request that have a bit of one of them.
+	Symbols []string
+	Areas   []server.Area // whole ones: every data block for AreaDB
+	// Operations are read, write and the others; none is any. Setup Communication, with which
+	// a client begins, is one of the others.
+	Operations []server.Operation
+	// From and Until are times of [Twin.Now]; zero for Until is no end. They come again
+	// after a simulated restart, since the clock is at zero then.
+	From, Until time.Duration
+	// After is how many requests that fit a client sends before the fault, and Times to how
+	// many it happens then; 0 is all. They are counted for each connection, so that one client
+	// changes nothing for another. A client that connects again begins at zero.
+	After, Times int
+	// Project and Manifest are those of FaultProject.
+	Project  *project.Project
+	Manifest *project.Manifest
+}
+```
+
+Fault is something that goes wrong, as in a plant. Symbols, Areas and Operations say which requests it is for, From and Until when, After and Times how often. The zero value of all of them is every request, from now on.
+
+A fault of the controller itself (FaultUnreachable and those after it) comes at From. With Operations, Symbols, Areas, After or Times it comes with a request instead: the first one on any connection that has After such requests before it, in the time from From to Until. Then it comes once.
+
+### type FaultKind
+
+```go
+type FaultKind int
+```
+
+FaultKind is something that goes wrong. The first six happen to requests, and the others to the simulated controller.
+
+#### func (FaultKind) String
+
+```go
+func (k FaultKind) String() string
 ```
 
 ### type IncompleteError
@@ -236,10 +361,26 @@ type Limits struct {
 	// signal of a scenario counts as one in each cycle.
 	Steps  int
 	Events int // that wait for Options.Events; 1024
+
+	Faults     int // that are set, whether they are there now or not; 1000
+	FaultNames int // in Symbols of all faults together; 1000
+	Projects   int // of faults that change the project and have not come; 10
 }
 ```
 
 Limits bound what a twin takes. A field that is not positive is the default.
+
+### type Missing
+
+```go
+type Missing struct {
+	Name string
+	For  string // such as "signal 3", or the name of a fault
+	Why  string
+}
+```
+
+Missing is a name that the project does not have, or whose value does not fit its type there.
 
 ### type Omitted
 
@@ -266,8 +407,10 @@ type Options struct {
 	Areas AreaSizes
 	// CodePage returns the byte of a character in a CHAR or STRING. No export names the
 	// code page. Without this function a start value with a character outside ASCII is not
-	// understood, and a step can neither get nor set one. Only [New] calls it, for the
-	// characters of the start values and for all up to U+FFFF.
+	// understood, and a step can neither get nor set one. [New] calls it, for the
+	// characters of the start values and for all up to U+FFFF, and [Twin.ChangeProject] and
+	// [Twin.SetFault] for the start values of another project. The last two can be called at
+	// the same time.
 	CodePage func(rune) (byte, bool)
 	// ZeroUnknown makes the bytes of a start value zero that is not understood, and lists
 	// it in [Report].Unused. Without it there is no twin.
@@ -276,6 +419,14 @@ type Options struct {
 	// say how many there are, also when no recording shows that a CPU of its family does.
 	// Then an event says so. See the package documentation.
 	BlockLengths bool
+	// CPUState makes the controller tell its CPU state, STOP or RUN, also when no recording
+	// shows that a CPU of its family answers that question. Then an event says so. See
+	// [Twin.SetCPUState].
+	CPUState bool
+	// Retentive says which markers, timers and counters keep their values in a simulated
+	// restart ([Twin.SimulateRestart]). That is in the hardware configuration, which is not in the
+	// exports. The zero value is none of them.
+	Retentive Retentive
 	// Scenario is behaviour without Go code; nil is none.
 	Scenario *Scenario
 	// Simulated lets time pass in [Twin.Advance] only. Without it the time is that since
@@ -308,10 +459,28 @@ type Report struct {
 	// Unused are the start values that were not understood. Zeros are there. It is empty
 	// without Options.ZeroUnknown.
 	Unused []Unused
+	// Assumed are the data blocks of which the export does not say whether their values are
+	// retentive. Then they are not: a simulated restart gives them their start values.
+	Assumed []Assumed
+	// Missing are the names that the project does not have, after [Twin.ChangeProject]: of
+	// the values and signals of the scenario, and of faults. What is for them does nothing.
+	// [New] and [Twin.SetFault] return an error instead.
+	Missing []Missing
 }
 ```
 
 Report says what of a project the twin does not have, or has with less.
+
+### type Retentive
+
+```go
+type Retentive struct {
+	Markers          int // in bytes
+	Timers, Counters int
+}
+```
+
+Retentive is how much of the areas M, T and C is retentive, counted from the first marker byte, timer and counter on. What an area does not have is left out.
 
 ### type Scenario
 
@@ -334,7 +503,7 @@ Scenario is what the values of a twin do over time, from a JSON file:
 	  ]
 	}
 
-A name is one of a value in a data block, or of a PLC tag, as for [Get](#func-get). "values" are set once, by [New](#func-new), over the start values of the project. A signal is set in every cycle, the first at the time zero, also when a client wrote the value. All signals are set at one moment. The value of a signal depends on the time since [New](#func-new) and on nothing else:
+A name is one of a value in a data block, or of a PLC tag, as for [Get](#func-get). "values" are set over the start values of the project, by [New](#func-new), a simulated restart and another project: they are start values too. A signal is set in every cycle, the first at the time zero, also when a client wrote the value. All signals are set at one moment. The value of a signal depends on the time, [Twin.Now](#func-twin-now), and on nothing else:
 
 	constant  "value"
 	steps     "points" with "at" and "value", the first at 0s; "repeat" begins again after that time
@@ -347,6 +516,16 @@ A name is one of a value in a data block, or of a PLC tag, as for [Get](#func-ge
 A ramp, a sine, a counter and noise are for numbers, and are rounded for a type with whole ones; those have at most 53 bits here. Both ends are checked by [New](#func-new), and no value is beyond them. A counter reaches "to" when the steps lead there as the file has the numbers, in decimal: from 0 to 0.3 by 0.1 has 0.3. Otherwise it ends before.
 
 A value is true or false for a Bool; a number for a number, a whole one for an integer or a bit string. A Real and an LReal have the nearest value to a number with a point or an exponent, and one without has to be exact: 16777217 is no Real. It is a text for a String, WString, Char or WChar; a text such as "1.5s" for a time or a time of day; and one such as "2026-01-31T08:00:00Z" for a date. Z stands for the clock of the controller, which has no time zone.
+
+Things that go wrong are in "faults", in the words of [Fault](#type-fault):
+
+	"faults": [
+	  {"name": "not now", "kind": "refuse", "code": "0x03", "symbols": ["Press.Limits"], "operations": ["write"], "from": "20s", "until": "30s"},
+	  {"name": "slow", "kind": "delay", "delay": "2s", "areas": ["DB"], "after": 10, "times": 1},
+	  {"name": "power", "kind": "restart", "from": "5m"}
+	]
+
+The kinds are refuse, delay, silence, lose answer, disconnect, cut answer, unreachable, stop and restart. Another project is not one of them: [Twin.SetFault](#func-twin-setfault) has that. The areas are DB, I, Q, M, T and C, and the operations read, write and other.
 
 The format is that of go-ads where the thing is the same. A name in the file that is not known here is an error, and so are the parts of that format that are for ADS.
 
@@ -366,6 +545,8 @@ type ScenarioLimits struct {
 	Values  int // in "values"; 10,000
 	Signals int // 10,000
 	Points  int // of all signals together; 50,000
+	Faults  int // 1000
+	Names   int // in "symbols", "areas" and "operations" of all faults together; 1000
 }
 ```
 
@@ -377,6 +558,7 @@ ScenarioLimits bound what [ParseScenario](#func-parsescenario) reads. A field th
 type Step struct {
 
 	// closed when nothing waits for the step any more
+	// that it began with
 
 	// With t.mu held:
 	// that has the step; nil for the signals of a scenario, and in Do until it begins
@@ -413,20 +595,21 @@ Count is how many steps the task had before.
 func (s *Step) Time() time.Duration
 ```
 
-Time is when the step was due, since [New](#func-new). A step that is late has the time of the last period that passed.
+Time is when the step was due, since [New](#func-new) or the last simulated restart. A step that is late has the time of the last period that passed.
 
 ### type Task
 
 ```go
 type Task struct {
 
-	// of a scenario; then there is no fn
-	// of play, for whoever moves the clock
+	// nil for the signals of a scenario
+	// of the signals, for whoever moves the clock
 	// of Do: it has no name, no period and one step, which is there from the beginning
 
 	// With t.mu held:
 	// when its next step is due
 	// it has a next step
+	// a step failed, and nothing started or stopped the task since
 	// whose function has not returned
 
 }
@@ -478,20 +661,28 @@ TaskStats says what a task did.
 ```go
 type Twin struct {
 
-	// in real time
 	// ends with Close
 	// of ctx
 	// another task has a next step
+	// another fault begins or ends next, in real time
 	// goroutine, or what a test has for it
 
-	// mu guards all that follows, the tasks and the steps. The server's lock is taken
-	// with mu held, and no other. No function of the program runs with mu held, and no method
-	// of its errors and panics either, so nothing here makes a text of one.
+	// mu guards all that follows, the tasks, the steps and the faults. The server's locks
+	// are taken with mu held, and never mu with one of them. No function of the program runs
+	// with mu held, and no method of its errors and panics either, so nothing here makes a
+	// text of one.
 
+	// that clients see
+	// the time zero in real time
 	// in simulated time
+	// where Advance goes
 	// Advance runs
 	// in the order in which they were added, with those of Do
 	// of tasks, those of Do
+	// in the order in which they were set
+	// what SetCPUState said
+	// the server shows STOP
+	// the server cannot be reached
 	// for a step; nil when there is none
 	// goroutines of the twin
 
@@ -510,7 +701,7 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error)
 
 New makes a simulated controller from a project and, when there is one, its manifest, which names the CPU family and has numbers and offsets that the sources do not have. Nothing listens yet: use [Twin.Server](#func-twin-server) for that. Close the twin when it is no longer needed.
 
-The error matches ErrIncomplete, ErrLimit or ErrOptions; or it is one of [project.Project.Layout](https://pkg.go.dev/github.com/otfabric/go-s7comm/project#Project.Layout), for a manifest that does not fit the project, or of package server.
+The error matches ErrIncomplete, ErrLimit, ErrScenario or ErrOptions; or it is one of [project.Project.Layout](https://pkg.go.dev/github.com/otfabric/go-s7comm/project#Project.Layout), for a manifest that does not fit the project, or of package server.
 
 #### func (Twin) AbandonedCallbacks
 
@@ -530,9 +721,25 @@ Advance lets simulated time pass by d, and runs what is due until then, the end 
 
 The error has those of the steps that failed; the clock goes on after them. When ctx ends, the step that runs is given up like one that takes too long, and the clock stays where it is. Nothing else bounds the time of a step here, so a slow machine changes no value.
 
-One call runs at most Limits.Steps steps; each signal of a scenario counts as one in each cycle. When more are due, Advance returns an ErrLimit and the clock does not move. When steps start or add tasks and so more become due meanwhile, it ends with that error at the time where it is.
+One call runs at most Limits.Steps steps; each signal of a scenario counts as one in each cycle. When more are due, Advance returns an ErrLimit and the clock does not move. When more become due meanwhile, it ends with that error at the time where it is: when steps start or add tasks, and with faults. A fault that begins or ends counts as one too, and a simulated restart or another project as one for each KiB of its values, each task and each fault.
 
 One call runs at a time. Another one, also one from a step, returns ErrBusy and does not wait. Advance does not wait for Options.Events either: see [Twin.Flush](#func-twin-flush).
+
+#### func (Twin) ChangeProject
+
+```go
+func (t *Twin) ChangeProject(p *project.Project, m *project.Manifest) error
+```
+
+ChangeProject gives the simulated controller another project at one moment, while clients are connected. A request has the old project or the new one, and never a part of both, also when it has several items. The connections stay, and nothing tells a client: that is what the layout marker and the lengths of the data blocks are for (ADR 0004).
+
+No value is carried over, also no retentive one. Every value is the one that [New](#func-new) would give it, with those of the scenario. What a real controller keeps in a download depends on things that are not in an export, and is not modelled.
+
+It is whole or nothing: a project that New would refuse with these options is refused with the same error, and the old one stays. The manifest has to be for the same CPU family. But for a name that the new project does not have, or whose value does not fit there, the signal, the value or the part of the fault is left out: Report.Missing has them, and an event tells how many there are.
+
+The clock, the tasks and the faults go on. A step that runs at that moment applies nothing, and is no failure. One that uses a name that is not there any more fails. What a program added to [Twin.Server](#func-twin-server) itself is gone.
+
+It reads the project before it takes a lock, on the goroutine of the caller, which is where Options.CodePage is called too.
 
 #### func (Twin) Close
 
@@ -557,6 +764,14 @@ Do runs fn once, as a step now, and returns its error as it is: to look at value
 In simulated time the clock stands still meanwhile. What is due at that time and has not run comes after it, in the next call of [Twin.Advance](#func-twin-advance). While that runs, or another call of Do, Do returns ErrBusy and does not wait. In real time it has its place among the steps by the time of the call, and Options.Budget bounds it.
 
 When ctx ends first, nothing of the step is applied, the error matches ErrBudget and that of ctx, and fn does not run any more or is left alone like a step that takes too long. With [Twin.Close](#func-twin-close) the error is ErrClosed. A call from a step would wait for itself, and returns ErrBusy.
+
+#### func (Twin) EndFault
+
+```go
+func (t *Twin) EndFault(name string) (times uint64, ok bool)
+```
+
+EndFault ends a fault, and returns to how many requests it happened, or how often it came. ok is false when there is none with that name. An answer that is late already stays late.
 
 #### func (Twin) EventsDropped
 
@@ -584,6 +799,14 @@ All steps of a twin run one after another, in both kinds of time, on a goroutine
 
 In real time a step that takes long makes the others late. A task that is late by one period or more has one step, with the time of the last period that passed, and not one for each: TaskStats.Missed counts the others.
 
+#### func (Twin) FaultCount
+
+```go
+func (t *Twin) FaultCount(name string) uint64
+```
+
+FaultCount returns to how many requests a fault happened, or how often it came. It is 0 when there is none with that name.
+
 #### func (Twin) Flush
 
 ```go
@@ -598,7 +821,7 @@ Flush waits until Options.Events has returned from every event that there was wh
 func (t *Twin) Now() time.Duration
 ```
 
-Now returns the time since [New](#func-new): where [Twin.Advance](#func-twin-advance) has moved the clock to, or in real time what has passed.
+Now returns the time since [New](#func-new), or since the last simulated restart: where [Twin.Advance](#func-twin-advance) has moved the clock to, or in real time what has passed.
 
 #### func (Twin) Report
 
@@ -606,7 +829,7 @@ Now returns the time since [New](#func-new): where [Twin.Advance](#func-twin-adv
 func (t *Twin) Report() Report
 ```
 
-Report says what of the project the twin does not have, or has with less. Look at it before you rely on the values.
+Report says what of the project the twin does not have, or has with less. Look at it before you rely on the values. After [Twin.ChangeProject](#func-twin-changeproject) it is about the other project.
 
 #### func (Twin) Server
 
@@ -615,6 +838,47 @@ func (t *Twin) Server() *server.Server
 ```
 
 Server returns the server of the controller: serve clients with [server.Server.Serve](https://pkg.go.dev/github.com/otfabric/go-s7comm/server#Server.Serve) or [server.Server.ListenAndServe](https://pkg.go.dev/github.com/otfabric/go-s7comm/server#Server.ListenAndServe), and read and set bytes with [server.Server.Read](https://pkg.go.dev/github.com/otfabric/go-s7comm/server#Server.Read) and [server.Server.Write](https://pkg.go.dev/github.com/otfabric/go-s7comm/server#Server.Write).
+
+#### func (Twin) SetCPUState
+
+```go
+func (t *Twin) SetCPUState(s model.CPUState) error
+```
+
+SetCPUState sets the state that the simulated controller shows to a client that asks for it: model.CPUStateStop or model.CPUStateRun, which it has at the beginning. An event tells of a change. It shows STOP too as long as there is a FaultStopState.
+
+Nothing else changes: that a real controller in STOP does something else with a read or a write is not recorded here. In particular the steps and signals of the twin go on, and so does the clock. Package twin of go-ads stops its tasks there. To stop one here, use [Task.Stop](#func-task-stop).
+
+Only S7-300 and S7-400 CPUs are recorded answering that question. For another family the error matches ErrOptions, unless Options.CPUState is set: no client would see a difference.
+
+#### func (Twin) SetFault
+
+```go
+func (t *Twin) SetFault(f Fault) error
+```
+
+SetFault begins a fault, or one whose time comes. It replaces the one with its name, and counts from the start. Of several faults for one request, the one that was set first happens, and the others do not count it; a fault of the controller that comes with the request goes before.
+
+It happens to requests that come after SetFault returned. When it begins, each time that it happens to a request and when it ends there is an [Event](#type-event), so a test can see that it was there. One whose time From is over begins now, unless Until is over too; a restart or another project comes only when the clock reaches From. An error matches ErrFault or ErrLimit, and changes nothing.
+
+The twin uses [server.Server.SetFaults](https://pkg.go.dev/github.com/otfabric/go-s7comm/server#Server.SetFaults) and [server.Server.SetReachable](https://pkg.go.dev/github.com/otfabric/go-s7comm/server#Server.SetReachable) of its server for this: do not call them.
+
+#### func (Twin) SimulateRestart
+
+```go
+func (t *Twin) SimulateRestart() error
+```
+
+SimulateRestart simulates a restart of the controller. It is a model of this package, after what the words of the project mean, and was not compared with a CPU:
+
+  - every connection ends;
+  - values that the project declares as retentive stay, and so do the markers, timers and counters of Options.Retentive. All others have the start values that they had after [New](#func-new). Report.Assumed has the data blocks of which the export does not say what is retentive;
+  - the clock is at zero. What was due after this moment in the old time does not come, and signals, tasks and the times of faults begin again;
+  - the CPU state is RUN, unless a FaultStopState is there. A step that runs is ended, and nothing of it applied. A task that failed runs again, but none that [Task.Stop](#func-task-stop) stopped. These three are a choice of this package.
+
+Not modelled are the kinds of restart that the CPU families have, a memory reset, a download, the size of the retentive memory, and what a loss of power does to a write that is under way.
+
+What a program added to [Twin.Server](#func-twin-server) itself is gone. An event tells of the restart. The error matches ErrClosed.
 
 ### type Unused
 

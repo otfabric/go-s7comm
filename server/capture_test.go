@@ -178,7 +178,7 @@ func replayServer(t *testing.T, xs []exchange) *session {
 			t.Fatal(err)
 		}
 	}
-	return &session{srv: srv, pduSize: srv.cfg.MaxPDUSize, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return &session{srv: srv, ctx: srv.hooks, pduSize: srv.cfg.MaxPDUSize, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
 // seed writes what the CPU answered for a read into the server's memory.

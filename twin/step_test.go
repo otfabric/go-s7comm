@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,14 +30,21 @@ var everything = db("D", `
 	hw : HW_IO; a : Array[1..2] of Struct x : Int; END_STRUCT; tm : IEC_COUNTER;`)
 
 // events collects what happens in a twin.
-type events struct{ all []twin.Event }
+type events struct {
+	mu  sync.Mutex
+	all []twin.Event // Flush, and then nothing adds one
+}
 
-func (e *events) add(v twin.Event) { e.all = append(e.all, v) }
+func (e *events) add(v twin.Event) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.all = append(e.all, v)
+}
 
 func (e *events) String() string {
 	var b strings.Builder
 	for _, v := range e.all {
-		fmt.Fprintf(&b, "%d %s %s %s: %s; %v\n", v.Number, v.Time, v.Kind, v.Task, v.Text, v.Err)
+		fmt.Fprintf(&b, "%d %s %s %s%s: %s; %v\n", v.Number, v.Time, v.Kind, v.Task, v.Fault, v.Text, v.Err)
 	}
 	return b.String()
 }

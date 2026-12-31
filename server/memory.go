@@ -79,13 +79,19 @@ type areaKey struct {
 }
 
 // memory holds the registered areas. One lock guards all of them, so a
-// multi-item request sees and changes memory as one step. Areas are only
-// added, never removed or resized, so an item resolved under the lock stays
-// valid after it is released (session.read). No application code runs while
-// the lock is held.
+// multi-item request sees and changes memory as one step. An area is never
+// resized or removed from its map: Server.Replace gives the server another map,
+// and a job that has begun goes on with the one that it had (session.read). No
+// application code runs while the lock is held.
 type memory struct {
 	mu      sync.RWMutex
 	regions map[areaKey]*region
+}
+
+// settle waits until whoever has the lock now has given it back.
+func (m *memory) settle() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 }
 
 func newMemory() *memory {
@@ -106,20 +112,29 @@ func keyOf(area Area, db int) (areaKey, error) {
 }
 
 func (m *memory) register(area Area, db int, data []byte, opts AreaOptions) error {
-	key, err := keyOf(area, db)
+	key, r, err := newRegion(area, db, data, opts)
 	if err != nil {
 		return err
-	}
-	if len(data) == 0 || len(data) > MaxAreaSize {
-		return fmt.Errorf("%w: size %d not in 1..%d", ErrOutOfRange, len(data), MaxAreaSize)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.regions[key]; ok {
 		return fmt.Errorf("%w: %s", ErrAreaExists, describe(key))
 	}
-	m.regions[key] = &region{data: append([]byte(nil), data...), readOnly: opts.ReadOnly}
+	m.regions[key] = r
 	return nil
+}
+
+// newRegion returns an area with a copy of data, and its key.
+func newRegion(area Area, db int, data []byte, opts AreaOptions) (areaKey, *region, error) {
+	key, err := keyOf(area, db)
+	if err != nil {
+		return key, nil, err
+	}
+	if len(data) == 0 || len(data) > MaxAreaSize {
+		return key, nil, fmt.Errorf("%w: size %d not in 1..%d", ErrOutOfRange, len(data), MaxAreaSize)
+	}
+	return key, &region{data: append([]byte(nil), data...), readOnly: opts.ReadOnly}, nil
 }
 
 func (m *memory) span(area Area, db, start, size int) (*region, error) {

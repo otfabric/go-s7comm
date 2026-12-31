@@ -34,8 +34,8 @@ func NamesOf(layouts ...*Layout) *Names {
 
 // Find returns the value with a full name, such as Motor.Axis[1].Speed or
 // "Motor data".Speed, and the layout that has it. Upper and lower case are the same, as in
-// TIA Portal. Placed.Path is the path in the data block; Start and From are empty. The
-// error matches ErrName, also for a name of a data block, a structure or an array, which
+// TIA Portal. Placed.Path is the path in the data block; Start, From and Retain are empty.
+// The error matches ErrName, also for a name of a data block, a structure or an array, which
 // are more than one value.
 func (n *Names) Find(name string) (*Layout, Placed, error) {
 	bad := func(why string) (*Layout, Placed, error) {

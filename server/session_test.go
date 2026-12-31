@@ -30,7 +30,7 @@ func testSession(t *testing.T, pdu int) *session {
 			t.Fatal(err)
 		}
 	}
-	return &session{srv: srv, pduSize: pdu, log: slog.New(slog.DiscardHandler)}
+	return &session{srv: srv, ctx: srv.hooks, pduSize: pdu, log: slog.New(slog.DiscardHandler)}
 }
 
 // job builds a job PDU.
@@ -167,7 +167,7 @@ func TestReadAnswerForms(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := &session{srv: srv, pduSize: 480, log: slog.New(slog.DiscardHandler)}
+	s := &session{srv: srv, ctx: srv.hooks, pduSize: 480, log: slog.New(slog.DiscardHandler)}
 	for _, tc := range []struct {
 		name            string
 		area, transport byte

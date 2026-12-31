@@ -23,10 +23,12 @@ const maxTime = 100 * 365 * 24 * time.Hour
 type order int
 
 const (
-	_            order = iota // another project, a restart, Stop and Run: step 3.3 of the ADR
-	_                         // faults that end
-	_                         // faults that begin
-	orderSignals              // of the scenario
+	orderProject order = iota + 1 // another project
+	orderRestart                  // a simulated restart
+	orderState                    // the CPU state
+	orderEnd                      // faults that end
+	orderBegin                    // faults that begin
+	orderSignals                  // of the scenario
 	orderTasks
 )
 
@@ -37,16 +39,16 @@ type Task struct {
 	name   string
 	order  order
 	period time.Duration
-	fn     func(*Step) error
-	play   []form        // of a scenario; then there is no fn
-	spans  []server.Span // of play, for whoever moves the clock
-	once   bool          // of Do: it has no name, no period and one step, which is there from the beginning
+	fn     func(*Step) error // nil for the signals of a scenario
+	spans  []server.Span     // of the signals, for whoever moves the clock
+	once   bool              // of Do: it has no name, no period and one step, which is there from the beginning
 
 	// With t.mu held:
-	next  time.Duration // when its next step is due
-	on    bool          // it has a next step
-	step  *Step         // whose function has not returned
-	stats TaskStats
+	next   time.Duration // when its next step is due
+	on     bool          // it has a next step
+	failed bool          // a step failed, and nothing started or stopped the task since
+	step   *Step         // whose function has not returned
+	stats  TaskStats
 }
 
 // TaskStats says what a task did.
@@ -110,11 +112,13 @@ func (t *Twin) add(k *Task) (*Task, error) {
 	return k, nil
 }
 
-// wakeLocked tells the goroutine of real time that there is another next step.
+// wakeLocked tells the goroutines of real time that there is another next step, or fault.
 func (t *Twin) wakeLocked() {
-	select {
-	case t.wake <- struct{}{}:
-	default: // it was told
+	for _, c := range []chan struct{}{t.wake, t.turn} {
+		select {
+		case c <- struct{}{}:
+		default: // it was told
+		}
 	}
 }
 
@@ -134,12 +138,17 @@ func (k *Task) Start() error {
 	case k.step != nil:
 		return fmt.Errorf("%w: the last step of task %q", ErrStillRunning, k.name)
 	}
-	if late := t.nowLocked() - k.next; late > 0 {
-		k.next += (late + k.period - 1) / k.period * k.period
-	}
-	k.on = true
+	k.catchUpLocked()
+	k.on, k.failed = true, false
 	t.wakeLocked()
 	return nil
+}
+
+// catchUpLocked leaves out the steps whose time is over.
+func (k *Task) catchUpLocked() {
+	if late := k.t.nowLocked() - k.next; late > 0 {
+		k.next += (late + k.period - 1) / k.period * k.period
+	}
 }
 
 // Stop stops a task. The context of a step that runs ends, and nothing of it is applied,
@@ -147,7 +156,7 @@ func (k *Task) Start() error {
 func (k *Task) Stop() {
 	k.t.mu.Lock()
 	defer k.t.mu.Unlock()
-	k.on = false
+	k.on, k.failed = false, false
 	if k.step != nil {
 		k.step.endLocked(nil)
 	}
@@ -167,16 +176,22 @@ func (k *Task) Stats() TaskStats {
 func (t *Twin) dueLocked(until time.Duration) *Task {
 	var first *Task
 	for _, k := range t.tasks {
-		if k.on && k.next <= until && (first == nil || k.next < first.next || k.next == first.next && k.order < first.order) {
+		if k.dueLocked(until) && (first == nil || k.next < first.next || k.next == first.next && k.order < first.order) {
 			first = k
 		}
 	}
 	return first
 }
 
+// dueLocked reports whether the task has a step until then. After a simulated restart one can
+// be on whose function has not returned yet: it waits for that.
+func (k *Task) dueLocked(until time.Duration) bool {
+	return k.on && k.next <= until && (k.once || k.step == nil)
+}
+
 // stepLocked makes the next step of a task.
 func (t *Twin) stepLocked(k *Task) *Step {
-	s := &Step{t: t, task: k, time: k.next, count: k.stats.Steps, left: make(chan struct{})}
+	s := &Step{t: t, task: k, has: t.has, time: k.next, count: k.stats.Steps, left: make(chan struct{})}
 	s.ctx, s.cancel = context.WithCancel(t.ctx)
 	k.step = s
 	return s
@@ -186,7 +201,9 @@ func (t *Twin) stepLocked(k *Task) *Step {
 // once, and a function gets a worker.
 func (t *Twin) beginLocked(k *Task) *Step {
 	s := k.step
-	if !k.once { // that of Do is there, and nothing is due before it has ended or was given up
+	if k.once { // its step is there, and it has no other
+		k.on = false
+	} else {
 		s = t.stepLocked(k)
 		k.next += k.period
 		k.stats.Steps++
@@ -202,7 +219,7 @@ func (t *Twin) beginLocked(k *Task) *Step {
 func (s *Step) playSignals() {
 	k := s.task
 	k.spans = k.spans[:0]
-	for _, f := range k.play {
+	for _, f := range s.has.signals {
 		k.spans = append(k.spans, f.value.span(f.at(s.time)))
 	}
 	s.t.returned(s, k.spans, nil, false)
@@ -217,15 +234,15 @@ func (s *Step) playSignals() {
 // is. Nothing else bounds the time of a step here, so a slow machine changes no value.
 //
 // One call runs at most Limits.Steps steps; each signal of a scenario counts as one in each
-// cycle. When more are due, Advance returns an [ErrLimit] and the clock does not move.
-// When steps start or add tasks and so more become due meanwhile, it ends with that error at
-// the time where it is.
+// cycle. When more are due, Advance returns an [ErrLimit] and the clock does not move. When
+// more become due meanwhile, it ends with that error at the time where it is: when steps start
+// or add tasks, and with faults. A fault that begins or ends counts as one too, and a simulated
+// restart or another project as one for each KiB of its values, each task and each fault.
 //
 // One call runs at a time. Another one, also one from a step, returns [ErrBusy] and does
 // not wait. Advance does not wait for Options.Events either: see [Twin.Flush].
 func (t *Twin) Advance(ctx context.Context, d time.Duration) error {
-	until, err := t.moves(d)
-	if err != nil {
+	if err := t.moves(d); err != nil {
 		return err
 	}
 	defer t.moved()
@@ -234,7 +251,10 @@ func (t *Twin) Advance(ctx context.Context, d time.Duration) error {
 		if err := ctx.Err(); err != nil {
 			return failed.and(err)
 		}
-		s, err := t.nextUntil(until, &left)
+		s, more, err := t.next(&left)
+		if more {
+			continue
+		}
 		if s == nil {
 			return failed.and(err)
 		}
@@ -354,46 +374,51 @@ func (t *Twin) failure(s *Step) error {
 	return &later{"task %q at %v: %v", []any{s.task.name, s.time, s.err}}
 }
 
-// moves returns the time that the clock will move to, and lets no other call move it.
-func (t *Twin) moves(d time.Duration) (until time.Duration, err error) {
+// moves sets the time that the clock will move to, and lets no other call move it.
+func (t *Twin) moves(d time.Duration) error {
 	if !t.simulated {
-		return 0, fmt.Errorf("%w: only a twin with Options.Simulated has a clock to move", ErrOptions)
+		return fmt.Errorf("%w: only a twin with Options.Simulated has a clock to move", ErrOptions)
 	}
 	if d < 0 {
-		return 0, fmt.Errorf("%w: time does not go back", ErrOptions)
+		return fmt.Errorf("%w: time does not go back", ErrOptions)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch {
 	case t.closed:
-		return 0, ErrClosed
+		return ErrClosed
 	case t.moving:
-		return 0, fmt.Errorf("%w: the clock is moving, or a function of Do runs", ErrBusy)
+		return fmt.Errorf("%w: the clock is moving, or a function of Do runs", ErrBusy)
 	case d > maxTime-t.now:
-		return 0, fmt.Errorf("%w: a clock goes to %v", ErrLimit, maxTime)
+		return fmt.Errorf("%w: a clock goes to %v", ErrLimit, maxTime)
 	}
-	until = t.now + d
+	until := t.now + d
 	left := t.limits.Steps
 	for _, k := range t.tasks {
-		if !k.on || k.next > until {
+		if !k.dueLocked(until) {
 			continue
 		}
 		n := int64((until-k.next)/k.period) + 1
-		if n > int64(left/k.weight()) {
-			return 0, t.manySteps()
+		if n > int64(left/k.weightLocked()) {
+			return t.manySteps()
 		}
-		left -= int(n) * k.weight()
+		left -= int(n) * k.weightLocked()
 	}
-	t.moving = true
-	return until, nil
+	t.moving, t.until = true, until
+	return nil
 }
 
 func (t *Twin) manySteps() error {
 	return fmt.Errorf("%w: more than the %d steps of Limits.Steps in one call of Advance", ErrLimit, t.limits.Steps)
 }
 
-// weight is what a step costs of Limits.Steps.
-func (k *Task) weight() int { return max(1, len(k.play)) }
+// weightLocked is what a step costs of Limits.Steps.
+func (k *Task) weightLocked() int {
+	if k.fn != nil {
+		return 1
+	}
+	return max(1, len(k.t.has.signals))
+}
 
 func (t *Twin) moved() {
 	t.mu.Lock()
@@ -401,24 +426,32 @@ func (t *Twin) moved() {
 	t.moving = false
 }
 
-// nextUntil sets the clock to what is due next and begins it. Without a step the clock is at
-// until.
-func (t *Twin) nextUntil(until time.Duration, left *int) (*Step, error) {
+// next sets the clock to what is due next and begins it. More says that it was a fault, and that
+// there can be something else. Without that and a step the clock is where Advance goes.
+func (t *Twin) next(left *int) (s *Step, more bool, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
-		return nil, ErrClosed
+		return nil, false, ErrClosed
 	}
-	k := t.dueLocked(until)
+	k, e := t.dueLocked(t.until), t.edgeLocked()
+	if e.f != nil && e.at <= t.until && (k == nil || e.at <= k.next) {
+		if *left -= t.costLocked(e.f); *left < 0 {
+			return nil, false, t.manySteps()
+		}
+		t.now = e.at
+		t.crossLocked(e)
+		return nil, true, nil
+	}
 	if k == nil {
-		t.now = until
-		return nil, nil
+		t.now = t.until
+		return nil, false, nil
 	}
-	if *left -= k.weight(); *left < 0 {
-		return nil, t.manySteps()
+	if *left -= k.weightLocked(); *left < 0 {
+		return nil, false, t.manySteps()
 	}
 	t.now = k.next
-	return t.beginLocked(k), nil
+	return t.beginLocked(k), false, nil
 }
 
 // drive runs the steps in real time, until the twin is closed.
@@ -450,13 +483,47 @@ func (t *Twin) drive() {
 	}
 }
 
+// watch lets faults begin and end in real time, also while a step runs, until the twin is closed.
+func (t *Twin) watch() {
+	defer t.ended()
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		timer.Reset(t.untilEdge())
+		select {
+		case <-timer.C:
+		case <-t.turn:
+		case <-t.ctx.Done():
+			return
+		}
+	}
+}
+
+// untilEdge lets happen what is due, and returns how long to wait for the next one.
+func (t *Twin) untilEdge() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return maxTime // or until it is closed
+	}
+	t.passLocked()
+	if e := t.edgeLocked(); e.f != nil {
+		return e.at - t.nowLocked()
+	}
+	return maxTime // or until turn
+}
+
 // nextNow begins the step that is due, or returns how long to wait for one.
 func (t *Twin) nextNow() (*Step, time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.closed {
+		return nil, maxTime // or until it is closed
+	}
+	t.passLocked()
 	k := t.dueLocked(2 * maxTime)
-	if k == nil || t.closed {
-		return nil, maxTime // or until wake, or until it is closed
+	if k == nil {
+		return nil, maxTime // or until wake
 	}
 	late := t.nowLocked() - k.next
 	if late < 0 {

@@ -46,7 +46,7 @@ func hookSession(t *testing.T, cfg Config) *session {
 			t.Fatal(err)
 		}
 	}
-	return &session{srv: srv, pduSize: 480, log: slog.New(slog.DiscardHandler), id: 1}
+	return &session{srv: srv, ctx: srv.hooks, pduSize: 480, log: slog.New(slog.DiscardHandler), id: 1}
 }
 
 func (s *session) snapshot(t *testing.T) []byte {
@@ -241,7 +241,7 @@ func TestStrings(t *testing.T) {
 	for o, want := range map[Outcome]string{
 		OutcomeSetup: "setup", OutcomeNotServed: "not-served", OutcomeMalformed: "malformed", OutcomeTooLarge: "too-large",
 		OutcomeItemRefused: "item-refused", OutcomeItemAllowed: "item-allowed", OutcomeItemDenied: "item-denied",
-		OutcomeItemFailed: "item-failed", OutcomeItemLate: "item-late", 99: "Outcome(99)",
+		OutcomeItemFailed: "item-failed", OutcomeItemLate: "item-late", OutcomeItemFault: "item-fault", 99: "Outcome(99)",
 	} {
 		if o.String() != want {
 			t.Errorf("%d: %q", o, o.String())

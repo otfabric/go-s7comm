@@ -37,16 +37,27 @@
 //
 // # Behaviour
 //
-// Values change when a client writes, in the steps of a task ([Twin.Every]) or in a single one
-// ([Twin.Do]), and by the signals of a scenario ([ParseScenario]). A step is a Go function that reads and sets
-// values by the names of the project. What it sets is applied as a whole when it returns,
-// or not at all. A client that needs two requests for one read can have a part from before
-// a step and a part from after it: S7comm has nothing that says otherwise.
+// Values change when a client writes, in the steps of a task ([Twin.Every]) or in a single
+// one ([Twin.Do]), and by the signals of a scenario ([ParseScenario]). A step is a Go
+// function that reads and sets values by the names of the project. What it sets is applied as
+// a whole when it returns, or not at all. A client that needs two requests for one read can
+// have a part from before a step and a part from after it: S7comm has nothing that says
+// otherwise.
 //
 // Time is that of the clock on the wall, or simulated ([Options].Simulated): then it moves
 // in [Twin.Advance] only, and a scenario has the same values and events in each run.
 //
-// What the package cannot do, and what is not known, is in LIMITATIONS.md.
+// # Faults
+//
+// [Twin.SetFault], or a scenario, makes things go wrong by name, for a data block, a value, an
+// area or the whole controller: a refusal, an answer that is late, lost or cut, a connection
+// that ends, a simulated restart, another project. An [Event] tells of each.
+//
+// [Twin.SimulateRestart] keeps what the project declares as retentive. [Twin.ChangeProject]
+// keeps no value at all. [Twin.SetCPUState] changes what the controller says about itself, and
+// stops nothing. All three are models of this package, and were not compared with a CPU.
+//
+// The guide is docs/guides/test-without-a-plc.md. What the package cannot do, and what is not known, is in LIMITATIONS.md.
 //
 // This package is experimental: its API may change in a minor release.
 package twin
