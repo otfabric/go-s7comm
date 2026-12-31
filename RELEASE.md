@@ -52,7 +52,7 @@ What a program can notice that only takes this version. The API has additions on
 - **Package `project` (experimental):** an empty `IsKnowHowProtected`, `IsWriteProtectedInAS` or `IsOnlyStoredInLoadMemory` in an XML export is kept as an attribute without a value, beside the issue that it had before (none in v0.28.0), and counts as protection. With an empty `IsKnowHowProtected` a data block has no offsets now. `gen` writes no value of a data block with any of the three, as before.
 - **The reason why a data block has no offsets** names the type that the member is in, where it named the data block before: `Layout.Notes` has it in `In`, and `gen` writes it in a comment. So generated code can differ in such a comment.
 - **Errors.** `project.Project.Layout` returns `project.ErrLimit` when the reasons why a data block has no layout have more than 64 MiB of paths. New are `project.ErrName`, `server.ErrDisconnected` and those of `twin`. No error was renamed or removed, and none that was there matches another one now.
-- **`server`: a write that is under way when the server is closed** is not applied, also without `Config.OnWrite`. Before, that was so only with that hook. Its client gets no answer, and cannot know the outcome, as before.
+- **`server`: a Write Var job that is under way when the server is closed** is applied as a whole or not at all: not when `Close` came before its first item. v0.30.0 applied it in both cases. Its client gets no answer, and cannot know the outcome, as before. With `Config.OnWrite` each item is a step of its own, as before, and none is applied after `Close`. `Disconnect` is the same for the connections that it ends.
 - **`server`: new values** of an exported type can reach a program that uses the new functions: the outcome `OutcomeItemFault`, and `ErrDisconnected` as the reason of a closed or refused connection. Without them there are none.
 - **`server`: the time of an answer** is the same within what can be measured: 40,000 reads, 20,000 reads of 18 items, 40,000 writes and 300 connections over the loopback interface, three times with each version.
 - The digests of data blocks and the markers of generated code are the same as with v0.30.0.
@@ -70,6 +70,7 @@ Module [plus](plus/README.md) (S7commPlus) has versions and notes of its own ([p
 - Everything that can happen at one moment in simulated time, in 100 runs with one digest. The tests of `twin` run in CI on arm64 too.
 - Eight faults that come with a write, with the clients of Snap7 and python-snap7 ([INTEROPERABILITY.md](INTEROPERABILITY.md#a-simulated-controller)).
 - What is allocated for projects that are small as text and large as data has a bound in tests.
+- The end of a connection at every place in a Write Var job of 20 items: memory has all of it or nothing.
 
 ---
 

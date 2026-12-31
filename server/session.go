@@ -511,17 +511,20 @@ func (s *session) applyOne(t target, data []byte) byte {
 }
 
 // applyAll applies the writable items of a job under the memory lock, as
-// one step, and sets each item's code.
+// one step, and sets each item's code. When the connection has ended before
+// that, none is applied. It looks once: an end that comes later finds the
+// whole job applied, and Disconnect waits for that (memory.settle).
 func (s *session) applyAll(specs []wire.VarSpec, items []wire.WriteVarData, codes []byte) {
 	s.srv.mem.mu.Lock()
 	defer s.srv.mem.mu.Unlock()
+	ended := s.ctx.Err() != nil
 	for i, spec := range specs {
 		if code, fault := s.refuses(i); fault {
 			codes[i] = code
 			continue
 		}
 		t, code := s.writable(spec, items[i])
-		if code == wire.RetCodeSuccess && s.ctx.Err() != nil {
+		if code == wire.RetCodeSuccess && ended {
 			code = wire.RetCodeHWFault // the answer reaches nobody
 		}
 		if code == wire.RetCodeSuccess {
