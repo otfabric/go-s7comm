@@ -365,6 +365,32 @@ func tags(t testing.TB, list ...[3]string) *project.Project {
 	return p
 }
 
+// A path in a type is not one in the data block, which can have a member of that name.
+func TestReportNamesTheType(t *testing.T) {
+	p := read(t, "TYPE T STRUCT speed : \"Gone\"; END_STRUCT; END_TYPE\n"+db("A", "speed : Int; axis : \"T\";"))
+	want := []twin.Omitted{{Name: "A", Why: "no offsets (missing-type): T speed Gone"}}
+	if got := must(t, p, nil, twin.Options{}).Report().Omitted; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}
+
+// Start values and data blocks with a limited function are on one budget.
+func TestReportBytesOfAllEntries(t *testing.T) {
+	p, m := read(t, db("A", "a : Array[0..32767] of Int := [1, x, y];")), numbered(project.FamilyS7300, "A")
+	r := must(t, p, m, twin.Options{ZeroUnknown: true}).Report()
+	if len(r.Unused) == 0 || len(r.Limited) != 1 || len(r.Omitted) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	n := len(r.Limited[0].Name) + len(r.Limited[0].Why)
+	for _, u := range r.Unused {
+		n += len(u.Path) + len(u.Start)
+	}
+	must(t, p, m, twin.Options{ZeroUnknown: true, Limits: twin.Limits{ReportBytes: n}})
+	if _, err := twin.New(p, m, twin.Options{ZeroUnknown: true, Limits: twin.Limits{ReportBytes: n - 1}}); !errors.Is(err, twin.ErrLimit) {
+		t.Errorf("one byte over: %v", err)
+	}
+}
+
 // What the plant of package gen becomes: its data blocks, the areas as far as its tags
 // reach, and what has no place, with the reason.
 func TestPlant(t *testing.T) {

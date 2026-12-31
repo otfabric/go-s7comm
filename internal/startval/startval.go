@@ -132,7 +132,12 @@ func (r *Reader) placeless(b *project.DataBlock, most *Most) (out []Unused, err 
 			return
 		}
 		names[name] = true
+		of := ErrPlace
+		if name != b.Name && len(r.lost[name]) > 0 {
+			of = fmt.Errorf("%w (in type %.80q)", ErrPlace, name)
+		}
 		for _, u := range r.lost[name] {
+			u.Err = of
 			if err == nil {
 				out, err = most.add(out, u)
 			}

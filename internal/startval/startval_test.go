@@ -346,7 +346,8 @@ func TestImageLostInType(t *testing.T) {
 			t.Errorf("%s: %v, %v", src, unused, err)
 		}
 		for _, u := range unused {
-			if !errors.Is(u.Err, startval.ErrPlace) || u.Path != "" {
+			// The type is named, unless the data block has its name.
+			if !errors.Is(u.Err, startval.ErrPlace) || u.Path != "" || (strings.HasPrefix(u.Text, "a[") && !strings.HasPrefix(src, `"U"`)) != strings.Contains(u.Err.Error(), `(in type "U")`) {
 				t.Errorf("%s: %+v", src, u)
 			}
 		}

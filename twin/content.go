@@ -70,7 +70,11 @@ func (c *content) place(p *project.Project, m *project.Manifest) error {
 		switch {
 		case y.State == project.StateDeclared:
 			for _, n := range y.Notes {
-				if err := c.omit(y.Block, fmt.Sprintf("no offsets (%s): %s", n.Reason, strings.TrimSpace(n.Member+" "+n.Text))); err != nil {
+				where := n.Member
+				if n.In != y.Block { // a path in a type, and the data block can have the same one
+					where = n.In + " " + where
+				}
+				if err := c.omit(y.Block, fmt.Sprintf("no offsets (%s): %s", n.Reason, strings.TrimSpace(where+" "+n.Text))); err != nil {
 					return err
 				}
 			}
@@ -112,6 +116,7 @@ func (c *content) start(p *project.Project, codePage func(rune) (byte, bool)) er
 		}
 		b.data = data
 	}
+	c.left = most.Bytes
 	return nil
 }
 

@@ -33,6 +33,7 @@ Minor release: a simulated controller made from a Siemens project, for tests of 
 ### Changed
 
 - **Package `project` (experimental):** an empty `IsKnowHowProtected`, `IsWriteProtectedInAS` or `IsOnlyStoredInLoadMemory` in an XML export is kept as an attribute without a value, beside the issue that it had before, and counts as protection. `gen` writes no value of such a data block, as before.
+- **The reason why a data block has no offsets** names the type that the member is in, where it named the data block before: `Layout.Notes` has it in `In`, and `gen` writes it in a comment. So generated code can differ in such a comment.
 - `project.Project.Layout` returns `ErrLimit` when the reasons why a data block has no layout have more than 64 MiB of paths.
 - The digests of data blocks and the markers of generated code are the same as with v0.30.0.
 
