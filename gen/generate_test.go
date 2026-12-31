@@ -196,8 +196,10 @@ func TestExcluded(t *testing.T) {
 DATA_BLOCK A` + std + `STRUCT a : Array[0..N] of Int; b : Struct END_STRUCT; c : Struct d : V; END_STRUCT; e : Int; END_STRUCT; END_DATA_BLOCK
 DATA_BLOCK B { S7_Optimized_Access := 'FALSE' } KNOW_HOW_PROTECT STRUCT a : Int; END_STRUCT; END_DATA_BLOCK
 DATA_BLOCK C STRUCT a : Int; END_STRUCT; END_DATA_BLOCK
-DATA_BLOCK D` + std + `STRUCT a : IEC_TIMER; b : U; END_STRUCT; END_DATA_BLOCK
-DATA_BLOCK E` + std + `FB_Motor END_DATA_BLOCK`
+DATA_BLOCK D` + std + `STRUCT a : TON_TIME; b : U; END_STRUCT; END_DATA_BLOCK
+DATA_BLOCK E` + std + `FB_Motor END_DATA_BLOCK
+DATA_BLOCK F` + std + `IEC_TIMER END_DATA_BLOCK
+DATA_BLOCK G` + std + `STRUCT a : Array[1..2] of IEC_COUNTER; END_STRUCT; END_DATA_BLOCK`
 	tag := strings.Replace(tagXML, "<DataTypeName>Int</DataTypeName><LogicalAddress>%MW0", "<DataTypeName>\"U\"</DataTypeName><LogicalAddress>%M0.0", 1)
 	p := read(t, append(text(blocks), project.Input{Name: "t.xml", Data: []byte(tag)}))
 	code := generate(t, p, numbers(t, p), gen.Options{})
@@ -215,15 +217,44 @@ DATA_BLOCK E` + std + `FB_Motor END_DATA_BLOCK`
 		"A: no offsets (system-type): A c.d: V",
 		"B: no offsets (protected): know-how protection: the source can lack members",
 		"C: no offsets (access): the source does not say whether the access is standard",
-		"D.a: the type IEC_TIMER is not known",
-		"D: no offsets (system-type): D a: IEC_TIMER",
+		"D.a: the type TON_TIME is not known",
+		"D: no offsets (system-type): D a: TON_TIME",
 		"E: no offsets (system-type): FB_Motor",
+		"F: Siemens does not document what is where in the 16 bytes of the type IEC_TIMER",
+		"G.a: Siemens does not document what is where in the 6 bytes of the type IEC_COUNTER",
+		"G: none of its members has a type for Go",
 		"t: a tag of type Struct is not one value",
 	}
 	if len(code.Values) != 0 || !slices.Equal(got, want) {
 		t.Errorf("%d values, omitted:\n%s\nwant\n%s", len(code.Values), strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	typeCheck(t, code.Source)
+}
+
+// A member whose inside Siemens does not document is left out, and those after it have
+// their place. A named value type is read as the type that it is made of.
+func TestOpaqueAndNamed(t *testing.T) {
+	p := read(t, text(`TYPE nvtMode : USInt ( OFF := 0, "on" := 1 ); END_TYPE
+DATA_BLOCK A`+std+`STRUCT a : Bool; t : IEC_TIMER; u : Array[0..1] of IEC_SCOUNTER; m : Array[0..2] of nvtMode; s : Struct t : IEC_TIMER; r : Real; END_STRUCT; END_STRUCT; END_DATA_BLOCK`))
+	code := generate(t, p, numbers(t, p), gen.Options{})
+	source := strings.Join(strings.Fields(string(code.Source)), " ")
+	for _, want := range []string{
+		"with 50 bytes",
+		"A bool `s7:\"0.0\" s7type:\"Bool\" s7name:\"a\"`",
+		"M [3]uint8 `s7:\"26.0\" s7type:\"Array[0..2] of USInt\" s7step:\"1.0\" s7name:\"m\"`",
+		"R float32 `s7:\"16.0\" s7type:\"Real\" s7name:\"r\"`",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("the code has no %s", want)
+		}
+	}
+	if len(code.Omitted) != 3 {
+		t.Errorf("omitted: %v", code.Omitted)
+	}
+	typeCheck(t, code.Source)
+	if _, err := gen.Generate(p, numbers(t, p), gen.Options{Package: "p", Writable: []string{"A.m[0]"}}); !errors.Is(err, gen.ErrNotWritable) {
+		t.Errorf("a named value type to write: %v", err)
+	}
 }
 
 // Code that nobody asked to write has nothing that writes, whatever the project has.

@@ -123,3 +123,14 @@ func TestCounter(t *testing.T) {
 		}
 	}
 }
+
+// A named value type can have the name of the type that it is made of. It is not written
+// either, and Text gives the type that Parse knows.
+func TestNamedValueType(t *testing.T) {
+	for _, name := range []string{"USInt", "nvtMode"} {
+		typ := project.Type{Kind: project.KindElementary, Name: name, Of: "USInt", Dimensions: []project.Dimension{{Low: 0, High: 1}}}
+		if e, ok := Lookup(typ); !ok || e.Writable() || e.Size != 1 || Text(typ) != "Array[0..1] of USInt" {
+			t.Errorf("%s: %+v, %t, %s", name, e, ok, Text(typ))
+		}
+	}
+}

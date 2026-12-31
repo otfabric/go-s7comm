@@ -1050,17 +1050,21 @@ Server-side codec in `wire`: `ParseSetupCommRequest`, `EncodeSetupCommResponse`,
 
 **Experimental:** names and types of this package may change in a minor release.
 
-`project` reads what TIA Portal exports, in two formats, which can be mixed in one call. It opens no file and no connection: the caller gives the bytes.
+`project` reads what TIA Portal exports, in source files and in XML, which can be mixed in one call. It opens no file and no connection: the caller gives the bytes.
 
 | Format | Made with | Has |
 |---|---|---|
 | Source files: `.db`, `.udt`, and the data blocks and types in an `.scl` | "Generate source from blocks" | Names, types, start values, comments, attributes |
+| Named value types: `.nvt` | the text document of a software unit | Names, the type of the values, the values, the default |
 | XML: `SW.Blocks.GlobalDB`, `SW.Types.PlcStruct`, `SW.Tags.PlcTagTable` | TIA Portal Openness, V14 SP1 to V21 | The same, the block numbers, the PLC tags with their addresses, and the user constants |
 
 ```go
 func Read(inputs ...Input) (*Project, error) // Input{Name, Data}
 func (p *Project) Block(name string) *DataBlock
 func (p *Project) Type(name string) *UserType
+func (p *Project) NamedType(name string) *NamedType // of an S7-1500
+func (t Type) Base() string // the type of the values: UInt for HW_IO
+func (t Type) Size() int    // in bytes; 0 when not known, and for a structure
 func (p *Project) Tag(name string) *Tag           // from any of p.Tables
 func (p *Project) Constant(name string) *Constant // from any of p.Tables
 func (p *Project) Variables(b *DataBlock) iter.Seq[Variable]
@@ -1093,7 +1097,8 @@ for _, i := range p.Issues {
 - **Access.** `DataBlock.Access` is `standard`, `optimized`, or `unspecified` when the source has no `S7_Optimized_Access`.
 - **`DataBlock.Number`** is that of an XML file, and 0 for a source file. Two blocks with one number are among the issues.
 - **Attributes.** An XML file made with the setting `WithDefaults` has every attribute, and another one only those that differ. Values that are the default (`ExternalAccessible`, `ExternalVisible`, `ExternalWritable`, `UserVisible` and `UserDeletable` true, `SetPoint` and `UserReadOnly` false) are left out of the model, so that both give the same one. Names and values are those of the file: a source has `S7_SetPoint := 'True'` where an XML file has `SetPoint`, `true`.
-- **Constants.** A user constant of a tag table with a whole number for its value is put in where an array limit or a string length names it.
+- **Types.** [docs/DATA-TYPES.md](docs/DATA-TYPES.md) has every type of STEP 7 V20: its length, the CPUs that have it, and what is done with it here. A type of the controller such as `IEC_TIMER` is one value of its documented length (`KindSystem`), and stays among the issues, because what is inside is not known.
+- **Constants.** A user constant of a tag table, or a named value (`nvtColor#RED`), with a whole number for its value is put in where an array limit or a string length names it.
 - **`Variables`** takes arrays, structures and types apart, one value at a time, with its start value as text and where that comes from: the block, the declaration, the type, or nowhere. A start value for a whole array or structure is not taken apart: `StartFromUnclear`.
 - **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths whose value is not there, unknown attributes and elements, restrictions that the model has no place for, start values without a variable, tags without a usable address, and the functions, function blocks, instance data blocks and organisation blocks that were left out. Look at it before you rely on a project.
 - **`Canonical`** gives the same bytes for the same sources in any order, with sorted keys and without line numbers, so that a change of a project is a diff that can be read.

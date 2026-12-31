@@ -1,5 +1,33 @@
 # go-s7comm Releases
 
+## v0.30.0
+
+**Status:** draft
+**Previous release:** v0.29.0
+
+Minor release: every data type of STEP 7 V20 has a place in the project model, or a reason why it has none ([docs/DATA-TYPES.md](docs/DATA-TYPES.md)).
+
+### Added
+
+- **System data types have their documented length.** A data block with an `IEC_TIMER`, an `IEC_COUNTER` or one of 19 others now gets a layout, and the members around it can be read. What is inside such a type is not documented and is not decoded: `Project.Issues` names it, and generated code lists it as left out. No measured data block with standard access has such a type; a manifest with the offsets that TIA Portal shows confirms the places. No value of a data block with one is written by generated code.
+- **`EVENT_ANY`, `EVENT_ATT`, `EVENT_HWINT`, `C_ALARM_S`, `C_ALARM_SD`** and two OPC UA types are read as the number that they are. The lengths of `EVENT_ANY` and the OPC UA types are measured (s7-ground-truth), the others follow from Siemens' pages.
+- **Named value types** of the S7-1500 (`.nvt`): `Project.NamedTypes`, `Project.NamedType`, `Type.Of`. A member of one is read as the type that it is made of, and is not written by generated code. A named value can be the limit of an array. Read after the documented syntax; types in a `NAMESPACE` are left out as before.
+- `Type.Size`: how many bytes one value of a type takes.
+
+### Changed
+
+- **Package `project` (experimental): a data block with one of these types goes from `declared` to `computed`.** Code that is generated again has its members. The digests of all other data blocks are the same.
+- **A type of the project with the name of one of the controller,** such as a user type `HW_IO` or `NREF`, that a source uses without quotation marks, is no longer taken for one of the two. It is among the issues, and the data block gets no offsets. TIA Portal writes the quotation marks.
+- A tag of a timer or counter has the type `Timer` or `Counter`, however the source writes it. Generated code left one out that was written `TIMER`.
+- **A manifest with a family** now refuses system types that the family does not have, for example `IEC_LTIMER` on an S7-1200.
+
+### Tests
+
+- 533 values of 25 data blocks of s7-ground-truth, read with generated code from Snap7's server, python-snap7's and our own: `EVENT_ANY` and the two OPC UA types are new among them. No controller took part.
+- The start values of that set as bytes: 1,050 agree, and five are refused, all of them `StrEscapes`, the one value that differed on the controllers of its author. The decoder is internal and waits for the simulated controller ([ADR 0005](docs/adr/0005-digital-twin.md), proposed).
+
+---
+
 ## v0.29.0
 
 **Date:** 2026-12-31

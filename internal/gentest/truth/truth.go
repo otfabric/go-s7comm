@@ -238,6 +238,33 @@ var (
 	GTStructStdFlags    = typed.Member[GTStructStdDBFlags](GTStructStd, "Flags")
 )
 
+// GTSysTypesStd is GT_SysTypes_Std, DB15 with 50 bytes. Its offsets are computed from
+// the declaration, and nothing has confirmed them.
+var GTSysTypesStd = typed.Whole[GTSysTypesStdDB](typed.Block{
+	Name: "GT_SysTypes_Std", Number: 15, Size: 50, Layout: "computed",
+	Digest: "df699a49dcb83aee66177b96596b8fb4c1f2cc541e86928b5454bc7425fc4d71",
+})
+
+// The members of GTSysTypesStd.
+var (
+	GTSysTypesStdB0        = typed.Member[bool](GTSysTypesStd, "b0")
+	GTSysTypesStdVHwIo     = typed.Member[uint16](GTSysTypesStd, "vHwIo")
+	GTSysTypesStdC0        = typed.Member[uint8](GTSysTypesStd, "c0")
+	GTSysTypesStdVUaMask   = typed.Member[uint8](GTSysTypesStd, "vUaMask")
+	GTSysTypesStdVObAny    = typed.Member[int16](GTSysTypesStd, "vObAny")
+	GTSysTypesStdVConnRId  = typed.Member[uint32](GTSysTypesStd, "vConnRId")
+	GTSysTypesStdC1        = typed.Member[uint8](GTSysTypesStd, "c1")
+	GTSysTypesStdVEventAny = typed.Member[uint32](GTSysTypesStd, "vEventAny")
+	GTSysTypesStdVDbAny    = typed.Member[uint16](GTSysTypesStd, "vDbAny")
+	GTSysTypesStdC2        = typed.Member[uint8](GTSysTypesStd, "c2")
+	GTSysTypesStdAHwIo     = typed.Member[[3]uint16](GTSysTypesStd, "aHwIo")
+	GTSysTypesStdC3        = typed.Member[uint8](GTSysTypesStd, "c3")
+	GTSysTypesStdAConnRId  = typed.Member[[2]uint32](GTSysTypesStd, "aConnRId")
+	GTSysTypesStdAObAny    = typed.Member[[2]int16](GTSysTypesStd, "aObAny")
+	GTSysTypesStdAUaMask   = typed.Member[[3]uint8](GTSysTypesStd, "aUaMask")
+	GTSysTypesStdVUaLen    = typed.Member[uint32](GTSysTypesStd, "vUaLen")
+)
+
 // GTTime1500Std is GT_Time1500_Std, DB33 with 96 bytes. Its offsets are computed from
 // the declaration, and nothing has confirmed them.
 var GTTime1500Std = typed.Whole[GTTime1500StdDB](typed.Block{
@@ -745,27 +772,33 @@ type GTStructStdDBOuterInnerDeep struct {
 // GTSysTypeArraysOptDB is the data block GT_SysTypeArrays_Opt.
 // It has no offsets here, so nothing can read it.
 type GTSysTypeArraysOptDB struct {
-	AHwIo    [3]uint16 `s7type:"Array[0..2] of HW_IO" s7name:"aHwIo"`
-	ADbAny   [2]uint16 `s7type:"Array[0..1] of DB_ANY" s7name:"aDbAny"`
-	AObAny   [2]int16  `s7type:"Array[0..1] of OB_ANY" s7name:"aObAny"`
-	AConnRId [2]uint32 `s7type:"Array[0..1] of CONN_R_ID" s7name:"aConnRId"`
+	AHwIo     [3]uint16 `s7type:"Array[0..2] of HW_IO" s7name:"aHwIo"`
+	ADbAny    [2]uint16 `s7type:"Array[0..1] of DB_ANY" s7name:"aDbAny"`
+	AObAny    [2]int16  `s7type:"Array[0..1] of OB_ANY" s7name:"aObAny"`
+	AConnRId  [2]uint32 `s7type:"Array[0..1] of CONN_R_ID" s7name:"aConnRId"`
+	AEventAny [2]uint32 `s7type:"Array[1..2] of EVENT_ANY" s7name:"aEventAny"`
+	AUaMask   [3]uint8  `s7type:"Array[0..2] of OPC_UA_LocalizedTextEncodingMask" s7name:"aUaMask"`
+	AUaLen    [2]uint32 `s7type:"Array[0..1] of OPC_UA_ByteStringActualLength" s7name:"aUaLen"`
 }
 
 // GTSysTypesStdDB is the data block GT_SysTypes_Std.
-// It has no offsets here, so nothing can read it.
 type GTSysTypesStdDB struct {
-	B0       bool      `s7type:"Bool" s7name:"b0"`
-	VHwIo    uint16    `s7type:"HW_IO" s7name:"vHwIo"`
-	C0       uint8     `s7type:"Byte" s7name:"c0"`
-	VObAny   int16     `s7type:"OB_ANY" s7name:"vObAny"`
-	VConnRId uint32    `s7type:"CONN_R_ID" s7name:"vConnRId"`
-	C1       uint8     `s7type:"Byte" s7name:"c1"`
-	VDbAny   uint16    `s7type:"DB_ANY" s7name:"vDbAny"`
-	C2       uint8     `s7type:"Byte" s7name:"c2"`
-	AHwIo    [3]uint16 `s7type:"Array[0..2] of HW_IO" s7name:"aHwIo"`
-	C3       uint8     `s7type:"Byte" s7name:"c3"`
-	AConnRId [2]uint32 `s7type:"Array[0..1] of CONN_R_ID" s7name:"aConnRId"`
-	AObAny   [2]int16  `s7type:"Array[0..1] of OB_ANY" s7name:"aObAny"`
+	B0        bool      `s7:"0.0" s7type:"Bool" s7name:"b0"`
+	VHwIo     uint16    `s7:"2.0" s7type:"HW_IO" s7name:"vHwIo"`
+	C0        uint8     `s7:"4.0" s7type:"Byte" s7name:"c0"`
+	VUaMask   uint8     `s7:"5.0" s7type:"OPC_UA_LocalizedTextEncodingMask" s7name:"vUaMask"`
+	VObAny    int16     `s7:"6.0" s7type:"OB_ANY" s7name:"vObAny"`
+	VConnRId  uint32    `s7:"8.0" s7type:"CONN_R_ID" s7name:"vConnRId"`
+	C1        uint8     `s7:"12.0" s7type:"Byte" s7name:"c1"`
+	VEventAny uint32    `s7:"14.0" s7type:"EVENT_ANY" s7name:"vEventAny"`
+	VDbAny    uint16    `s7:"18.0" s7type:"DB_ANY" s7name:"vDbAny"`
+	C2        uint8     `s7:"20.0" s7type:"Byte" s7name:"c2"`
+	AHwIo     [3]uint16 `s7:"22.0" s7type:"Array[0..2] of HW_IO" s7step:"2.0" s7name:"aHwIo"`
+	C3        uint8     `s7:"28.0" s7type:"Byte" s7name:"c3"`
+	AConnRId  [2]uint32 `s7:"30.0" s7type:"Array[0..1] of CONN_R_ID" s7step:"4.0" s7name:"aConnRId"`
+	AObAny    [2]int16  `s7:"38.0" s7type:"Array[0..1] of OB_ANY" s7step:"2.0" s7name:"aObAny"`
+	AUaMask   [3]uint8  `s7:"42.0" s7type:"Array[0..2] of OPC_UA_LocalizedTextEncodingMask" s7step:"1.0" s7name:"aUaMask"`
+	VUaLen    uint32    `s7:"46.0" s7type:"OPC_UA_ByteStringActualLength" s7name:"vUaLen"`
 }
 
 // GTTime1500OptDB is the data block GT_Time1500_Opt.
@@ -928,18 +961,7 @@ type ReadOnlyDB struct {
 //   - GT_Scratch_Opt: no offsets (optimized): optimized access: the controller arranges the members
 //   - GT_String_Opt: no offsets (optimized): optimized access: the controller arranges the members
 //   - GT_Struct_Opt: no offsets (optimized): optimized access: the controller arranges the members
-//   - GT_SysTypeArrays_Opt.aEventAny: the type EVENT_ANY is not known
-//   - GT_SysTypeArrays_Opt.aUaMask: the type OPC_UA_LocalizedTextEncodingMask is not known
-//   - GT_SysTypeArrays_Opt.aUaLen: the type OPC_UA_ByteStringActualLength is not known
 //   - GT_SysTypeArrays_Opt: no offsets (optimized): optimized access: the controller arranges the members
-//   - GT_SysTypes_Std.vUaMask: the type OPC_UA_LocalizedTextEncodingMask is not known
-//   - GT_SysTypes_Std.vEventAny: the type EVENT_ANY is not known
-//   - GT_SysTypes_Std.aUaMask: the type OPC_UA_LocalizedTextEncodingMask is not known
-//   - GT_SysTypes_Std.vUaLen: the type OPC_UA_ByteStringActualLength is not known
-//   - GT_SysTypes_Std: no offsets (system-type): GT_SysTypes_Std vUaMask: OPC_UA_LocalizedTextEncodingMask
-//   - GT_SysTypes_Std: no offsets (system-type): GT_SysTypes_Std vEventAny: EVENT_ANY
-//   - GT_SysTypes_Std: no offsets (system-type): GT_SysTypes_Std aUaMask: OPC_UA_LocalizedTextEncodingMask
-//   - GT_SysTypes_Std: no offsets (system-type): GT_SysTypes_Std vUaLen: OPC_UA_ByteStringActualLength
 //   - GT_Time1500_Opt: no offsets (optimized): optimized access: the controller arranges the members
 //   - GT_Time_Opt: no offsets (optimized): optimized access: the controller arranges the members
 //   - GT_Timer_Ctrl: no offsets (optimized): optimized access: the controller arranges the members

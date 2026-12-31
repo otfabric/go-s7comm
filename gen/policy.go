@@ -67,6 +67,10 @@ func (w *policy) members(ms []project.Member) (text []byte) {
 		in := ""
 		if m.Type.Kind == project.KindUser {
 			in = w.ofType(w.p.Type(m.Type.Name))
+		} else if n := w.p.NamedType(m.Type.Name); m.Type.Of != "" && n != nil {
+			if text := w.own(n.Name, n.Attributes, nil); len(text) > 0 {
+				in = hexSum(text)
+			}
 		} else if inner := w.members(m.Type.Members); len(inner) > 0 {
 			in = hexSum(inner)
 		}

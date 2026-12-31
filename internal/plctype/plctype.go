@@ -118,15 +118,18 @@ func Lookup(t project.Type) (Elementary, bool) {
 		return of(2*n+4, func(b []byte) (string, error) { return codec.ParseWString(b, n) }), n > 0
 	default:
 		e, ok := elementary[base]
-		if base != t.Name {
-			e.encode = nil // the identifier of a piece of hardware is no value to set
+		if t.Of != "" || base != t.Name {
+			// The identifier of a piece of hardware is no value to set, and that a named
+			// value type has a name for a value says nothing about the others.
+			e.encode = nil
 		}
 		return e, ok
 	}
 }
 
 // Text writes a type for Parse: "Real", "String[20]", "Struct" or
-// "Array[1..3,0..7] of Struct". A type of the sources is a structure.
+// "Array[1..3,0..7] of Struct". A type of the sources is a structure, and a named value
+// type is the type of its values.
 func Text(t project.Type) string {
 	var b strings.Builder
 	for i, d := range t.Dimensions {
@@ -137,6 +140,8 @@ func Text(t project.Type) string {
 		b.WriteString("] of ")
 	}
 	switch {
+	case t.Of != "":
+		b.WriteString(t.Of)
 	case t.Kind == project.KindStruct || t.Kind == project.KindUser:
 		b.WriteString("Struct")
 	case t.Length > 0:

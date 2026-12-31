@@ -92,6 +92,7 @@ func Blocks(t testing.TB, root string) (new, old []Block) {
 	return fill([]Block{
 			of(truth.ReadOnly), of(truth.DataBlock2), of(truth.GTElementaryStd), of(truth.GTElementary1500Std), of(truth.GTStringStd), of(truth.GTCharStd),
 			of(truth.GTUnicodeStd), of(truth.GTTimeStd), of(truth.GTTime1500Std), of(truth.GTArrayStd), of(truth.GTStructStd), of(truth.GTUdtDbStd), of(truth.GTScratchStd),
+			of(truth.GTSysTypesStd),
 		}), fill([]Block{
 			of(truth300.ReadOnly300), of(truth300.DataBlock2_300), of(truth300.GTElementary300Std), of(truth300.GTString300Std), of(truth300.GTChar300Std), of(truth300.GTUnicode300Std),
 			of(truth300.GTTime300Std), of(truth300.GTTime1500_300Std), of(truth300.GTArray300Std), of(truth300.GTStruct300Std), of(truth300.GTScratch300Std),

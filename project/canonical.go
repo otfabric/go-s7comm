@@ -22,9 +22,11 @@ func (p *Project) Canonical() ([]byte, error) {
 	c := Project{
 		Sources: slices.Clone(p.Sources), Types: slices.Clone(p.Types),
 		Blocks: slices.Clone(p.Blocks), Tables: slices.Clone(p.Tables), Issues: slices.Clone(p.Issues),
+		NamedTypes: slices.Clone(p.NamedTypes),
 	}
 	slices.SortFunc(c.Sources, func(a, b Source) int { return strings.Compare(a.Name, b.Name) })
 	slices.SortFunc(c.Types, func(a, b UserType) int { return strings.Compare(fold(a.Name), fold(b.Name)) })
+	slices.SortFunc(c.NamedTypes, func(a, b NamedType) int { return strings.Compare(fold(a.Name), fold(b.Name)) })
 	slices.SortFunc(c.Blocks, func(a, b DataBlock) int { return strings.Compare(fold(a.Name), fold(b.Name)) })
 	slices.SortFunc(c.Tables, func(a, b TagTable) int { return strings.Compare(fold(a.Name), fold(b.Name)) })
 	slices.SortFunc(c.Issues, func(a, b Issue) int {

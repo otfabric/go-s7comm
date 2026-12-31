@@ -103,7 +103,7 @@ func (m *measures) element(t *project.Type, next func() (project.Placed, bool)) 
 	if !ok {
 		return 0, fmt.Errorf("there is no value for a %s", t.Name)
 	}
-	if e, known := plctype.Lookup(v.Type); !known || e.Size != v.Size || v.Type.Name != t.Name || v.Type.Length != t.Length {
+	if v.Type.Size() == 0 || v.Type.Size() != v.Size || v.Type.Name != t.Name || v.Type.Length != t.Length {
 		return 0, fmt.Errorf("%s is a %s of %d bytes and no %s", v.Path, plctype.Text(v.Type), v.Size, t.Name)
 	}
 	return v.Offset, nil

@@ -32,6 +32,7 @@ The arrows follow the import graph (`go list -f '{{.Imports}}' ./...`).
 - **`typed`** is imported by generated code. It reads through `client` and decodes with the offsets in the tags of the generated types. `typed/write.go` has the only write: `Writable.Write` through a `Writer`, which makes one write after the other ([ADR 0004](docs/adr/0004-writes-from-generated-code.md)).
 - **`internal/plctype`** has the Go type, the decoder and the encoder for each Siemens type, so that `gen` and `typed` cannot differ.
 - **`internal/marker`** has the layout marker, which `gen` compares with the project and `typed` with the controller.
+- **`internal/startval`** turns the start values of a `project.Project` into the bytes of a data block, and lists what it does not understand. It imports `project` and `model/codec`. Only its tests use it until there is a simulated controller ([ADR 0005](docs/adr/0005-digital-twin.md)).
 - **`internal/capture`** reads the recorded captures in `testdata/captures` for the tests of `wire`, `client` and `server`; no library package imports it.
 - **`interop`** carries the build tag `interop` and is excluded from normal builds. It uses `client`, `model` and `wire` through their public API.
 

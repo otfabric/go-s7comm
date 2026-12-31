@@ -407,6 +407,35 @@ func (m *Member) Attribute(name string) (value string, ok bool)
 
 Attribute returns the value of an attribute, such as ExternalWritable.
 
+### type NamedType
+
+```go
+type NamedType struct {
+	Name       string       `json:"name"`
+	Base       string       `json:"base"` // such as USInt
+	Values     []NamedValue `json:"values"`
+	Default    string       `json:"default,omitempty"` // as written: a name or a value; the first one when it is empty
+	Attributes []Attribute  `json:"attributes,omitempty"`
+	Pos        Position     `json:"pos"`
+
+	// by folded name
+
+}
+```
+
+NamedType is a named value type (NVT) of an S7-1500: names for values of an integer or a bit string. A variable of it can have any value of that type.
+
+### type NamedValue
+
+```go
+type NamedValue struct {
+	Name  string `json:"name"`
+	Value string `json:"value"` // as written
+}
+```
+
+NamedValue is one name of a NamedType.
+
 ### type Offset
 
 ```go
@@ -453,7 +482,7 @@ String returns the offset as TIA Portal shows it: the byte, a point and the bit.
 type Placed struct {
 	Variable
 	Offset Offset
-	Size   int // in bytes; 1 for a Bool, which is one bit of the byte
+	Size   int // in bytes; 1 for a Bool, which is one bit of the byte. A type of the controller, such as IEC_TIMER, is one value
 }
 ```
 
@@ -484,7 +513,9 @@ type Project struct {
 	Types   []UserType  `json:"types"`  // in the order of the sources
 	Blocks  []DataBlock `json:"blocks"` // in the order of the sources
 	Tables  []TagTable  `json:"tables"` // in the order of the sources
-	Issues  []Issue     `json:"issues"` // what was not understood or left out
+	// NamedTypes are the named value types of an S7-1500, in the order of the sources.
+	NamedTypes []NamedType `json:"namedTypes,omitempty"`
+	Issues     []Issue     `json:"issues"` // what was not understood or left out
 
 	// by folded name
 
@@ -540,6 +571,14 @@ func (p *Project) Layout(block string, m *Manifest) (*Layout, error)
 Layout computes where the values of a data block lie, and compares that with what the manifest gives for the block. The manifest can be nil.
 
 A block without a layout is no error: its state is StateDeclared, and its notes have the reasons. An error matches ErrManifest when the manifest does not fit the project, and ErrConflict when an offset or the size that it gives is not the computed one: then one of the two is wrong, and neither can be used.
+
+#### func (Project) NamedType
+
+```go
+func (p *Project) NamedType(name string) *NamedType
+```
+
+NamedType returns the named value type with a name, or nil.
 
 #### func (Project) Tag
 
@@ -711,6 +750,7 @@ TagTable is a PLC tag table. TIA Portal divides the tags of a controller over ta
 type Type struct {
 	Kind       Kind        `json:"kind"`
 	Name       string      `json:"name,omitempty"`
+	Of         string      `json:"of,omitempty"`         // the type of the values, when Name is a NamedType
 	Length     int         `json:"length,omitempty"`     // of a String or WString, 254 when not declared; 0 when not known
 	LengthText string      `json:"lengthText,omitempty"` // the constant that has the length, when its value is not known
 	Dimensions []Dimension `json:"dimensions,omitempty"`
@@ -726,7 +766,15 @@ Type is the type of a member. With Dimensions it is an array, and the other fiel
 func (t Type) Base() string
 ```
 
-Base returns the name of the type whose values a type has: UInt for HW\_IO, and the type itself for the others with a value of their own.
+Base returns the name of the elementary type that has the values: UInt for HW\_IO, the type that a named value type is declared with, and the type itself for all others.
+
+#### func (Type) Size
+
+```go
+func (t Type) Size() int
+```
+
+Size returns how many bytes one value takes, or one element of an array: 1 for a Bool, which is one bit of them, and the documented length for a type of the controller such as IEC\_TIMER. It is 0 when it is not known, and for a structure and a user-defined type, whose length a Layout has.
 
 ### type UserType
 

@@ -85,7 +85,7 @@ func ReadManifest(in Input) (*Manifest, error) {
 			var family string
 			family, err = r.text()
 			m.Family = Family(family)
-			if lacking[m.Family] == nil && err == nil {
+			if cpus[m.Family] == 0 && err == nil {
 				err = r.fail(ErrManifest, "family %q is not one of S7-300, S7-400, S7-1200 and S7-1500", cut(family))
 			}
 		case "blocks":
