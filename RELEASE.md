@@ -25,7 +25,7 @@ Minor release: every data type of STEP 7 V20 has a place in the project model, o
 ### Tests
 
 - 533 values of 25 data blocks of s7-ground-truth, read with generated code from Snap7's server, python-snap7's and our own: `EVENT_ANY` and the two OPC UA types are new among them. No controller took part.
-- The start values of that set as bytes: 1,050 agree, and five are refused, all of them `StrEscapes`, the one value that differed on the controllers of its author. The decoder is internal and waits for the simulated controller ([ADR 0005](docs/adr/0005-digital-twin.md), proposed).
+- The start values of that set as bytes: 1,050 agree, and five are refused, all of them `StrEscapes`, the one value that differed on the controllers of its author. The decoder is internal and waits for the simulated controller ([ADR 0005](docs/adr/0005-digital-twin.md)), which is not in this release.
 
 ---
 
