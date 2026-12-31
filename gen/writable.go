@@ -144,6 +144,9 @@ func (g *generator) refuses(b *block) string {
 		why = restricted(b.decl.Attributes, b.decl.Keywords)
 	}
 	if why == "" {
+		why = unclassified(b.decl.Attributes)
+	}
+	if why == "" {
 		why = g.unexplained(b.decl)
 	}
 	if why == "" {
@@ -161,9 +164,6 @@ var restrictions = map[string]string{
 	"externalaccessible": "true", "externalvisible": "true", "externalwritable": "true",
 	"userreadonly": "false", "hmireadonly": "false", "codereadonly": "false",
 	"iswriteprotectedinas": "false", "isonlystoredinloadmemory": "false", "isknowhowprotected": "false",
-	// Of a data block. Every other language is one of a system that has its own rules
-	// for its data, such as F_DB of a safety program.
-	"programminglanguage": "db",
 }
 
 // restricted says which attribute or keyword restricts a member, a type or a block.
@@ -177,6 +177,27 @@ func restricted(as []project.Attribute, keywords []string) string {
 		if k == "READ_ONLY" || k == "UNLINKED" || k == "KNOW_HOW_PROTECT" {
 			return "it is " + k
 		}
+	}
+	return ""
+}
+
+// unclassified says why a data block may belong to a safety program. An export in XML
+// has its language, which begins with F_ for a block of such a program (TIA Portal
+// Openness, "Exporting failsafe blocks"). A source file has none. That is no permission:
+// only DB, in words, is.
+func unclassified(as []project.Attribute) string {
+	const name = "ProgrammingLanguage"
+	found := false
+	for _, a := range as {
+		if a.Name != name {
+			continue
+		}
+		if found = true; a.Value != "DB" {
+			return "it has " + name + " := " + quoted(a.Value) + ", and only DB is known to be no part of a safety program"
+		}
+	}
+	if !found {
+		return "nothing says that it is no part of a safety program: a source file cannot, and an export in XML has " + name
 	}
 	return ""
 }

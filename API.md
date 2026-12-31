@@ -1254,7 +1254,8 @@ func (b typed.Block) CheckMarker(ctx context.Context, c *client.Client) error //
 
 **What can be listed:** one value of type Bool, an integer, a bit string, Real, LReal, Time or LTime, in a data block with a number and a `verified` layout. An element of an array and a member of a structure count too. There is no pattern. A value that cannot be written is a `gen.ErrNotWritable` with the reason, and there is no code. Reasons are, among others:
 
-- a restriction on the value, or on anything it lies in: a structure, an array, a type, the data block, which also must not be one of a safety program. `ExternalWritable := 'False'` on a structure holds for every value in it;
+- a restriction on the value, or on anything it lies in: a structure, an array, a type, the data block. `ExternalWritable := 'False'` on a structure holds for every value in it;
+- no word that the data block is no part of a safety program. An export in XML has it (`ProgrammingLanguage`, which has to be `DB`). **A source file (`.db`) does not, so its data blocks can be read and not written;**
 - something in the data block, or in a type in it, that `project` did not understand (`Project.Issues`);
 - a whole data block, a structure, an array, a string, a date, a PLC tag.
 
@@ -1272,7 +1273,7 @@ LayoutMarker : Array[0..4] of DWord;
 |---|---|
 | Encode the value: no NaN, no infinity, nothing that does not fit exactly | `typed.ErrValue` |
 | Ask the function of the `Writer`; without one nothing can be written | `typed.ErrNotAuthorized` |
-| Ask the controller for the length of the data block. Another length refuses; the right one permits nothing. Only the answer "no such service" (`0x8104`) goes on | `typed.ErrBlock`, `typed.ErrUnverified` |
+| Ask the controller for the length of the data block. Another length refuses, and so does a controller that does not tell it, for whatever reason. The right one permits nothing | `typed.ErrBlock`, `typed.ErrUnverified` |
 | Read the marker and compare it | `typed.ErrMarker`, `typed.ErrUnverified` |
 | Send one request with this value alone; a Bool as one bit | |
 
@@ -1283,7 +1284,8 @@ LayoutMarker : Array[0..4] of DWord;
 | `unknown` | It was sent, and nothing says whether it was carried out. The error matches `client.ErrOutcomeUnknown` |
 | `not-sent` | No write was sent |
 
-- **Nothing is sent again after `unknown`.** The `Writer` refuses the value with `typed.ErrUnresolved` until you call `Resolve` with its name. Do that when you have found out what happened, and never in a loop that repeats writes. The memory is that of one `Writer`: use one for each controller, and keep it.
+- **Do not send a write again after `unknown`** before you have found out what happened. This library does not. The `Writer` that sent it refuses the value with `typed.ErrUnresolved` until you call `Resolve` with its name.
+- **Only that `Writer` remembers.** Another one, also a new one for the same client, writes the value; so do a program that was started again and the functions of `client`. Make one `Writer` for each controller and keep it. If your program must remember across a restart, store before each write that there is one.
 - **Between the last check and the write there is time.** S7comm has no request that does both. A project that is loaded in that moment is not seen.
 - **A marker that nobody renewed is not seen either**, when the length stays the same: see [LIMITATIONS.md](LIMITATIONS.md#generated-code).
 

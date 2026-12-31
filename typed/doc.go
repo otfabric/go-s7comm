@@ -18,7 +18,8 @@
 //	w := typed.NewWriter(c, authorize) // your function, called for each write
 //	outcome, err := plc.DriveSetpointWritable.Write(ctx, w, 25.5)
 //
-// Every write compares the marker first. That shows that the layout fits. It is your
+// Every write compares the length of the data block and the marker first, and what is
+// not known refuses. That shows that the layout fits. It is your
 // function that says whether a write may be made, and the program of the PLC with its
 // interlocks that keeps the process safe. Nothing here is a safety function.
 //

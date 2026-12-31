@@ -57,13 +57,12 @@ func userdataPayload(up *wire.UserdataParam, data []byte) ([]byte, error) {
 	text := wire.ParamErrorCodeString(up.ErrorCode)
 	if refusal, ok := errors.AsType[*wire.S7Error](err); ok && refusal.Code != 0 {
 		return nil, &wire.S7Error{
-			Class:     refusal.Class,
-			Code:      refusal.Code,
-			Message:   fmt.Sprintf("%s (parameter error 0x%04X: %s)", refusal.Message, up.ErrorCode, text),
-			ParamCode: up.ErrorCode,
+			Class:   refusal.Class,
+			Code:    refusal.Code,
+			Message: fmt.Sprintf("%s (parameter error 0x%04X: %s)", refusal.Message, up.ErrorCode, text),
 		}
 	}
-	return nil, &wire.S7Error{Class: byte(up.ErrorCode >> 8), Code: byte(up.ErrorCode), Message: text, ParamCode: up.ErrorCode}
+	return nil, &wire.S7Error{Class: byte(up.ErrorCode >> 8), Code: byte(up.ErrorCode), Message: text}
 }
 
 // userdata sends a user data request and collects the payload of its

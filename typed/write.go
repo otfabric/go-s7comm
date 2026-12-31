@@ -14,7 +14,6 @@ import (
 	"github.com/otfabric/go-s7comm/internal/marker"
 	"github.com/otfabric/go-s7comm/model"
 	"github.com/otfabric/go-s7comm/project"
-	"github.com/otfabric/go-s7comm/wire"
 )
 
 var (
@@ -23,8 +22,8 @@ var (
 	ErrMarker = errors.New("typed: not the layout marker of the project")
 	// ErrNotAuthorized: the function of the Writer refused the write, or there is none.
 	ErrNotAuthorized = errors.New("typed: the write is not authorized")
-	// ErrUnresolved: nobody knows whether an earlier write of the value was carried
-	// out. See Writer.Resolve.
+	// ErrUnresolved: nobody knows whether an earlier write of the value with this
+	// Writer was carried out. See Writer.Resolve.
 	ErrUnresolved = errors.New("typed: the outcome of an earlier write is unknown")
 )
 
@@ -70,6 +69,11 @@ type Writer struct {
 // anything is sent, and an error from it refuses the write. This is where a program
 // decides whether this value may be written now: that the layout fits, which this
 // package checks, does not say that. With a nil authorize nothing can be written.
+//
+// A Writer remembers the values with an unknown outcome, and it alone does. Another
+// Writer, also one for the same client, knows nothing of them and writes. So does the
+// same program after a restart. Make one Writer for each controller and keep it as long
+// as the program runs. A program that must remember for longer has to do that itself.
 //
 // authorize runs on the goroutine of the write and holds up no other one. The checks
 // of the data block come after it, so it can take its time, for example to ask
@@ -210,14 +214,15 @@ func (w Writable[T]) ReadOnly() ReadOnly[T] { return w.value }
 //  1. It encodes v. NaN, infinity, and what is no value of the type match ErrValue.
 //  2. It asks the function of the Writer: ErrNotAuthorized.
 //  3. It compares the length of the data block, as Block.Check does: ErrBlock, or
-//     ErrUnverified. Only a controller that says that it has no such service goes
-//     on to 4. The right length alone permits nothing.
+//     ErrUnverified when the controller does not tell it, for whatever reason. The
+//     right length alone permits nothing.
 //  4. It compares the layout marker in the data block: ErrMarker, or ErrUnverified
 //     when it cannot be read.
 //  5. It sends one request with this value alone.
 //
 // Nothing is sent twice. After OutcomeUnknown every other write of the value with this
-// Writer is refused with ErrUnresolved, until Writer.Resolve.
+// Writer is refused with ErrUnresolved, until Writer.Resolve. That is a memory of this
+// one Writer and no more: see NewWriter.
 //
 // What changes the data block between 4 and 5 is not seen. And no part of this says
 // that the write is safe: that is for the program of the PLC and its interlocks.
@@ -264,18 +269,19 @@ func (w Writable[T]) write(ctx context.Context, wr *Writer, v T) (Outcome, error
 	if err := wr.resolved(r.name); err != nil { // of a write that had the turn before
 		return OutcomeNotSent, err
 	}
+	// In a smaller PDU the client would cut the value into two requests, and the
+	// second can be refused after the first was carried out. Without a connection it is
+	// 0, and the next step says so.
+	const header, parameter, itemHeader = 10, 14, 4
+	if pdu := wr.c.PDUSize(); pdu > 0 && pdu < header+parameter+itemHeader+len(data) {
+		return OutcomeNotSent, fmt.Errorf("%w: a PDU of %d bytes has no place for the value in one request", ErrMapping, pdu)
+	}
 	if err := r.block.eligible(ctx, wr.c); err != nil {
 		return OutcomeNotSent, err
 	}
 	item := model.Item{Area: r.area, DBNumber: r.block.Number, Start: r.at / 8, Type: model.TypeByte, Count: len(data)}
 	if r.plan.value.Bool() {
 		item.Bit, item.Type = r.at%8, model.TypeBit
-	}
-	// In a smaller PDU the client would cut the value into two requests, and the
-	// second can be refused after the first was carried out.
-	const header, parameter, itemHeader = 10, 14, 4
-	if pdu := wr.c.PDUSize(); pdu < header+parameter+itemHeader+len(data) {
-		return OutcomeNotSent, fmt.Errorf("%w: a PDU of %d bytes has no place for the value in one request", ErrMapping, pdu)
 	}
 	res, err := wr.c.WriteItems(ctx, []client.ItemWrite{{Item: item, Data: data}})
 	if len(res) != 1 { // the item was refused before it was sent
@@ -296,23 +302,14 @@ func (w Writable[T]) write(ctx context.Context, wr *Writer, v T) (Outcome, error
 	}
 }
 
-// eligible returns nil when the data block of the controller carries the marker of
-// this layout, and nothing that the controller tells contradicts it.
+// eligible returns nil when the controller tells the length that the project has, and
+// the data block carries the marker of this layout. What is not known refuses, whatever
+// the reason: a controller that has no service for the length too.
 func (b Block) eligible(ctx context.Context, c *client.Client) error {
-	if err := b.Check(ctx, c); err != nil && !untold(err) {
+	if err := b.Check(ctx, c); err != nil {
 		return err
 	}
 	return b.CheckMarker(ctx, c)
-}
-
-// untold reports whether an error of Check is a controller that has no service for the
-// length: error 0x8104 and no other. That contradicts nothing. A CPU that has the
-// service says 0xD209 for a block that is not there. A server that says 0x8104 for
-// that too is found out by the marker, which cannot be read then.
-func untold(err error) bool {
-	const notImplemented = 0x8104
-	refusal, ok := errors.AsType[*wire.S7Error](err)
-	return ok && refusal.ParamCode == notImplemented && !errors.Is(err, client.ErrProtocolFailure)
 }
 
 // CheckMarker reads the layout marker at the end of the data block and compares it

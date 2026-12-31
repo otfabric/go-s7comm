@@ -5,7 +5,7 @@
 //
 // It was made from:
 //
-//	blocks.db, SHA-256 f79ed774fac7f827595cd2c85d42c672e7a01dfd8d8061e7a09d518521a6fc74
+//	Drive.xml, SHA-256 41621c65c1dcab468f186e3a8d5e6309906182ef6eb8a833ca9fc17d065ca49c
 //	types.udt, SHA-256 391bfbc432d244a1bdcd959e13c97c5d3d461fe635459b373d34ffba66fd37d0
 //	manifest.json, a manifest: worked out by hand for the tests
 package writes

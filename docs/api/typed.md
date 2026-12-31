@@ -18,7 +18,7 @@ A ReadOnly has no way to write. A Writable is there only for the values that som
 	w := typed.NewWriter(c, authorize) // your function, called for each write
 	outcome, err := plc.DriveSetpointWritable.Write(ctx, w, 25.5)
 
-Every write compares the marker first. That shows that the layout fits. It is your function that says whether a write may be made, and the program of the PLC with its interlocks that keeps the process safe. Nothing here is a safety function.
+Every write compares the length of the data block and the marker first, and what is not known refuses. That shows that the layout fits. It is your function that says whether a write may be made, and the program of the PLC with its interlocks that keeps the process safe. Nothing here is a safety function.
 
 This package is experimental: its API may change in a minor release. Its writes were tried with simulators and not with a controller.
 
@@ -47,8 +47,8 @@ var (
 	ErrMarker = errors.New("typed: not the layout marker of the project")
 	// ErrNotAuthorized: the function of the Writer refused the write, or there is none.
 	ErrNotAuthorized = errors.New("typed: the write is not authorized")
-	// ErrUnresolved: nobody knows whether an earlier write of the value was carried
-	// out. See Writer.Resolve.
+	// ErrUnresolved: nobody knows whether an earlier write of the value with this
+	// Writer was carried out. See Writer.Resolve.
 	ErrUnresolved = errors.New("typed: the outcome of an earlier write is unknown")
 )
 ```
@@ -303,11 +303,11 @@ Each call does this, in this order, and stops at the first thing that fails, wit
 
  1. It encodes v. NaN, infinity, and what is no value of the type match ErrValue.
  2. It asks the function of the Writer: ErrNotAuthorized.
- 3. It compares the length of the data block, as Block.Check does: ErrBlock, or ErrUnverified. Only a controller that says that it has no such service goes on to 4. The right length alone permits nothing.
+ 3. It compares the length of the data block, as Block.Check does: ErrBlock, or ErrUnverified when the controller does not tell it, for whatever reason. The right length alone permits nothing.
  4. It compares the layout marker in the data block: ErrMarker, or ErrUnverified when it cannot be read.
  5. It sends one request with this value alone.
 
-Nothing is sent twice. After OutcomeUnknown every other write of the value with this Writer is refused with ErrUnresolved, until Writer.Resolve.
+Nothing is sent twice. After OutcomeUnknown every other write of the value with this Writer is refused with ErrUnresolved, until Writer.Resolve. That is a memory of this one Writer and no more: see NewWriter.
 
 What changes the data block between 4 and 5 is not seen. And no part of this says that the write is safe: that is for the program of the PLC and its interlocks.
 
@@ -328,6 +328,8 @@ func NewWriter(c *client.Client, authorize func(context.Context, Operation) erro
 ```
 
 NewWriter returns a Writer for a client. It calls authorize for every write, before anything is sent, and an error from it refuses the write. This is where a program decides whether this value may be written now: that the layout fits, which this package checks, does not say that. With a nil authorize nothing can be written.
+
+A Writer remembers the values with an unknown outcome, and it alone does. Another Writer, also one for the same client, knows nothing of them and writes. So does the same program after a restart. Make one Writer for each controller and keep it as long as the program runs. A program that must remember for longer has to do that itself.
 
 authorize runs on the goroutine of the write and holds up no other one. The checks of the data block come after it, so it can take its time, for example to ask somebody.
 

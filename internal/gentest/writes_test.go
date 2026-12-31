@@ -105,7 +105,7 @@ func revision(t *testing.T) (*project.Project, *project.Manifest) {
 		}
 		return project.Input{Name: name, Data: b}
 	}
-	p, err := project.Read(file("types.udt"), file("blocks.db", "Setpoint : Real;", "X : Real;", "Ramp : Real;", "Setpoint : Real;", "X : Real;", "Ramp : Real;"))
+	p, err := project.Read(file("types.udt"), file("Drive.xml", `Name="Setpoint"`, `Name="X"`, `Name="Ramp"`, `Name="Setpoint"`, `Name="X"`, `Name="Ramp"`))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -53,7 +53,8 @@ type Options struct {
 	// Writable are the values that the code can also write, each with its full name,
 	// such as Motor.Speed, Motor.Limits.High or Motor.Axis[1].Position. Nothing is
 	// there by itself, and there is no pattern. One that cannot be written is an
-	// error with the reason, ErrNotWritable. See the package documentation.
+	// error with the reason, ErrNotWritable. That is every one of a source file (.db).
+	// See the package documentation.
 	Writable []string
 	// Size is the most bytes that the code can have; DefaultSize when it is 0.
 	Size int

@@ -18,7 +18,7 @@ A program then says
 
 It works offline, and the same sources and options give the same code, byte for byte. Every offset in the code is the one that project.Layout has; none is worked out here. What has no known place gets no name that could be read, and Code.Omitted and a comment at the end of the file say what that is and why.
 
-Every name can be read and not written. Options.Writable lists the values that get a second name, to write with. Each needs offsets that are verified, no restriction in the project on it or on anything it lies in, and a marker of the layout at the end of its data block, whose start values come from Marker. What does not have all of this is an error. That a value is there says nothing about whether a write is permitted or safe: see package typed.
+Every name can be read and not written. Options.Writable lists the values that get a second name, to write with. Each needs offsets that are verified, no restriction in the project on it or on anything it lies in, the word of an export in XML that its data block is no part of a safety program, and a marker of the layout at the end of its data block, whose start values come from Marker. What does not have all of this is an error. That a value is there says nothing about whether a write is permitted or safe: see package typed.
 
 The code says how the offsets of a data block are known, and carries the digest of its mapping. It cannot say what a controller runs.
 
@@ -129,7 +129,8 @@ type Options struct {
 	// Writable are the values that the code can also write, each with its full name,
 	// such as Motor.Speed, Motor.Limits.High or Motor.Axis[1].Position. Nothing is
 	// there by itself, and there is no pattern. One that cannot be written is an
-	// error with the reason, ErrNotWritable. See the package documentation.
+	// error with the reason, ErrNotWritable. That is every one of a source file (.db).
+	// See the package documentation.
 	Writable []string
 	// Size is the most bytes that the code can have; DefaultSize when it is 0.
 	Size int

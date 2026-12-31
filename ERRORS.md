@@ -240,7 +240,7 @@ What is well formed and not understood is no error. It is in `Project.Issues`, a
 | `typed.ErrUnverified` | `Block.Check`, `Block.CheckMarker` and `Write`: not known. The controller did not tell (the error also matches that of the client), or its answer can mean both: see [API.md](API.md#gen-and-typed). Not a match, and not a mismatch |
 | `typed.ErrMarker` | `Block.CheckMarker` and `Write`: the data block of the controller has no layout marker, that of another layout, or one of another version |
 | `typed.ErrNotAuthorized` | `Write`: the function of the `Writer` refused it (its error matches too), or there is none. Nothing was sent |
-| `typed.ErrUnresolved` | `Write`: an earlier write of this value had an unknown outcome, and nobody called `Writer.Resolve` |
+| `typed.ErrUnresolved` | `Write`: an earlier write of this value with this `Writer` had an unknown outcome, and nobody called `Writer.Resolve`. Another `Writer` does not know of it |
 
 `typed.Writable.Write` returns an `Outcome` with every error: `refused`, `unknown` or `not-sent`. Only `unknown` matches `client.ErrOutcomeUnknown`. After it, do not write again before you know what happened. The table is in [API.md](API.md#writes-from-generated-code).
 

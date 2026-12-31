@@ -4,6 +4,7 @@ package gen_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -82,7 +83,7 @@ func numbers(t testing.TB, p *project.Project) *project.Manifest {
 	t.Helper()
 	blocks := map[string]map[string]int{}
 	for i, b := range p.Blocks {
-		blocks[b.Name] = map[string]int{"number": i + 1}
+		blocks[b.Name] = map[string]int{"number": cmp.Or(b.Number, i+1)}
 	}
 	data, err := json.Marshal(map[string]any{"format": project.ManifestFormat, "source": "a test", "family": "S7-1500", "blocks": blocks})
 	if err != nil {
@@ -117,7 +118,7 @@ func keptProjects(t testing.TB) []kept {
 		{"plant", files(t, "testdata/plant", "*.db", "*.udt", "*.xml"), m("plant/manifest.json"), nil},
 		{"truth", files(t, truthDir, "*.db", "*.udt", "*.scl"), m("truth.json"), nil},
 		{"truth300", files(t, filepath.Join(truthDir, "s7-300"), "*.db", "*.udt"), m("truth300.json"), nil},
-		{"writes", files(t, "testdata/writes", "*.db", "*.udt"), m("writes/manifest.json"), driveWritable},
+		{"writes", files(t, "testdata/writes", "*.xml", "*.udt"), m("writes/manifest.json"), driveWritable},
 	}
 }
 
@@ -525,7 +526,7 @@ func FuzzGenerate(f *testing.F) {
 		}
 		blocks := map[string]map[string]int{}
 		for i, b := range p.Blocks {
-			blocks[b.Name] = map[string]int{"number": i + 1}
+			blocks[b.Name] = map[string]int{"number": cmp.Or(b.Number, i+1)}
 		}
 		var m *project.Manifest
 		if b, err := json.Marshal(map[string]any{"format": project.ManifestFormat, "source": "a", "family": "S7-1500", "blocks": blocks}); err == nil {

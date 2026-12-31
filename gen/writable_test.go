@@ -24,7 +24,7 @@ var driveWritable = []string{
 
 func drive(t testing.TB) (sources []project.Input, m *project.Manifest) {
 	t.Helper()
-	return files(t, "testdata/writes", "*.db", "*.udt"), manifest(t, "manifest.json", files(t, "testdata/writes", "manifest.json")[0].Data)
+	return files(t, "testdata/writes", "*.xml", "*.udt"), manifest(t, "manifest.json", files(t, "testdata/writes", "manifest.json")[0].Data)
 }
 
 // change returns the sources with one text replaced, which has to be there once.
@@ -41,7 +41,7 @@ func change(t testing.TB, in []project.Input, from, to string) []project.Input {
 	return out
 }
 
-var word = regexp.MustCompile(`(LayoutMarker\[(\d)\] := )[^;]*;`)
+var word = regexp.MustCompile(`(<Subelement Path="(\d)"><StartValue>)[^<]*`)
 
 // mark enters a marker in the sources.
 func mark(t testing.TB, in []project.Input, words [5]uint32) []project.Input {
@@ -51,7 +51,7 @@ func mark(t testing.TB, in []project.Input, words [5]uint32) []project.Input {
 		out[i].Data = word.ReplaceAllFunc(out[i].Data, func(line []byte) []byte {
 			part := word.FindSubmatch(line)
 			n++
-			return fmt.Appendf(nil, "%s16#%08X;", part[1], words[part[2][0]-'0'])
+			return fmt.Appendf(nil, "%s16#%08X", part[1], words[part[2][0]-'0'])
 		})
 	}
 	if n != 5 {
@@ -151,11 +151,11 @@ func TestNotWritable(t *testing.T) {
 // the marker is the one of the layout, so that it is not the reason.
 func TestRestrictions(t *testing.T) {
 	const (
-		value = `Drive.Axis[1].Tool.Number`
-		block = "{ S7_Optimized_Access := 'FALSE' }\nVERSION : 0.1\nNON_RETAIN"
+		value    = `Drive.Axis[1].Tool.Number`
+		language = "<ProgrammingLanguage>DB</ProgrammingLanguage>"
 	)
 	for name, test := range map[string]struct{ from, to, want string }{
-		"nothing":                        {"Ramp : Real", "Ramp : Real", ""},
+		"nothing":                        {`Name="Ramp"`, `Name="Ramp"`, ""},
 		"allowed in words":               {"Number : USInt", "Number { ExternalWritable := 'True'; UserReadOnly := 'False'} : USInt", ""},
 		"of a neighbour":                 {"Locked : Bool", "Locked { ExternalWritable := 'False'} : Bool", ""},
 		"the value":                      {"Number : USInt", "Number { ExternalWritable := 'False'} : USInt", "ExternalWritable"},
@@ -166,25 +166,18 @@ func TestRestrictions(t *testing.T) {
 		"the value, read only for code":  {"Number : USInt", "Number { CodeReadOnly := 'True'} : USInt", "CodeReadOnly"},
 		"the value, what is no word":     {"Number : USInt", "Number { ExternalWritable := 'maybe'} : USInt", "maybe"},
 		"the structure around it":        {`Tool : "UT_Tool"`, `Tool { ExternalWritable := 'False'} : "UT_Tool"`, "Drive.Axis[1].Tool: "},
-		"the array around that":          {`Axis : Array`, `Axis { ExternalWritable := 'False'} : Array`, "Drive.Axis: "},
+		"the array around that":          {`&quot;UT_Joint&quot;" />`, `&quot;UT_Joint&quot;"><AttributeList><BooleanAttribute Name="ExternalWritable">false</BooleanAttribute></AttributeList></Member>`, "Drive.Axis: "},
 		"the type":                       {"TYPE \"UT_Tool\"\n", "TYPE \"UT_Tool\"\n{ ExternalWritable := 'False' }\n", "UT_Tool"},
 		"the type of a type":             {"TYPE \"UT_Joint\"\n", "TYPE \"UT_Joint\"\n{ UserReadOnly := 'True' }\n", "UT_Joint"},
-		"the data block":                 {block, "{ S7_Optimized_Access := 'FALSE'; IsWriteProtectedInAS := 'True' }\nNON_RETAIN", "IsWriteProtectedInAS"},
-		"the data block, only loaded":    {block, "{ S7_Optimized_Access := 'FALSE'; IsOnlyStoredInLoadMemory := 'True' }\nNON_RETAIN", "IsOnlyStoredInLoadMemory"},
-		"the data block, READ_ONLY":      {"NON_RETAIN", "NON_RETAIN\nREAD_ONLY", "READ_ONLY"},
-		"the data block, UNLINKED":       {"NON_RETAIN", "NON_RETAIN\nUNLINKED", "UNLINKED"},
-		"the data block, protected":      {"NON_RETAIN", "NON_RETAIN\nKNOW_HOW_PROTECT", ""},
+		"the data block":                 {language, language + "<IsWriteProtectedInAS>true</IsWriteProtectedInAS>", "IsWriteProtectedInAS"},
+		"the data block, only loaded":    {language, language + "<IsOnlyStoredInLoadMemory>true</IsOnlyStoredInLoadMemory>", "IsOnlyStoredInLoadMemory"},
+		"the data block, protected":      {language, language + "<IsKnowHowProtected>true</IsKnowHowProtected>", "no offsets"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sources, m := drive(t)
 			p := read(t, change(t, sources, test.from, test.to))
 			code, err := gen.Generate(p, m, gen.Options{Writable: []string{value}})
 			switch {
-			case name == "the data block, protected":
-				// It has no layout then, which is a reason before the keyword.
-				if code != nil || !errors.Is(err, gen.ErrNotWritable) {
-					t.Errorf("%v", err)
-				}
 			case test.want == "":
 				if err != nil {
 					t.Errorf("refused: %v", err)
@@ -196,14 +189,16 @@ func TestRestrictions(t *testing.T) {
 	}
 }
 
-// The same for an export in XML, which has more places for a restriction, and the
-// language of a data block: one of a safety program is not written.
+// The other places that an export in XML has for a restriction.
 func TestRestrictionsXML(t *testing.T) {
 	const (
 		no = `<AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>`
 		up = `<AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">true</BooleanAttribute></AttributeList>`
 	)
 	export := func(block, structure, value, element, words string) []project.Input {
+		if !strings.Contains(block, "<ProgrammingLanguage>") {
+			block += "<ProgrammingLanguage>DB</ProgrammingLanguage>"
+		}
 		return []project.Input{{Name: "A.xml", Data: []byte(`<Document><Engineering version="V18" /><SW.Blocks.GlobalDB ID="0"><AttributeList><Interface>` +
 			`<Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5"><Section Name="Static">` +
 			`<Member Name="s" Datatype="Struct">` + structure + `<Member Name="a" Datatype="Int">` + value + `</Member></Member>` +
@@ -221,19 +216,71 @@ func TestRestrictionsXML(t *testing.T) {
 		words += fmt.Sprintf(`<Subelement Path="%d"><StartValue>16#%08X</StartValue></Subelement>`, i, w)
 	}
 	for name, test := range map[string]struct{ block, structure, value, element, want string }{
-		"nothing":            {"", "", "", "", ""},
-		"allowed in words":   {"<IsWriteProtectedInAS>false</IsWriteProtectedInAS><ProgrammingLanguage>DB</ProgrammingLanguage>", up, up, "", ""},
-		"the value":          {"", "", no, "", "ExternalWritable"},
-		"the structure":      {"", no, "", "", "ExternalWritable"},
-		"one element":        {"", "", "", `<Subelement Path="1">` + no + `</Subelement>`, "not understood"},
-		"the data block":     {"<IsWriteProtectedInAS>true</IsWriteProtectedInAS>", "", "", "", "IsWriteProtectedInAS"},
-		"in load memory":     {"<IsOnlyStoredInLoadMemory>true</IsOnlyStoredInLoadMemory>", "", "", "", "IsOnlyStoredInLoadMemory"},
-		"a safety program":   {"<ProgrammingLanguage>F_DB</ProgrammingLanguage>", "", "", "", "F_DB"},
-		"an unknown program": {"<ProgrammingLanguage>x</ProgrammingLanguage>", "", "", "", "ProgrammingLanguage"},
+		"nothing":          {"", "", "", "", ""},
+		"allowed in words": {"<IsWriteProtectedInAS>false</IsWriteProtectedInAS><ProgrammingLanguage>DB</ProgrammingLanguage>", up, up, "", ""},
+		"the value":        {"", "", no, "", "ExternalWritable"},
+		"the structure":    {"", no, "", "", "ExternalWritable"},
+		"one element":      {"", "", "", `<Subelement Path="1">` + no + `</Subelement>`, "not understood"},
+		"the data block":   {"<IsWriteProtectedInAS>true</IsWriteProtectedInAS>", "", "", "", "IsWriteProtectedInAS"},
+		"in load memory":   {"<IsOnlyStoredInLoadMemory>true</IsOnlyStoredInLoadMemory>", "", "", "", "IsOnlyStoredInLoadMemory"},
 	} {
 		code, err := gen.Generate(read(t, export(test.block, test.structure, test.value, test.element, words)), m, gen.Options{Writable: []string{"A.s.a"}})
 		if (test.want == "") != (err == nil) || err != nil && (code != nil || !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want)) {
 			t.Errorf("%s: %v, want %q", name, err, test.want)
+		}
+	}
+}
+
+// A data block can be written only when the project says that it is no part of a safety
+// program. What says nothing is refused, and so is every language that is not DB.
+func TestSafety(t *testing.T) {
+	sources, m := drive(t)
+	const language = "<ProgrammingLanguage>DB</ProgrammingLanguage>"
+	list := gen.Options{Writable: []string{"Drive.Setpoint"}}
+	for name, test := range map[string]struct{ to, want string }{
+		"a standard block":     {language, ""},
+		"a safety block":       {"<ProgrammingLanguage>F_DB</ProgrammingLanguage>", "F_DB"},
+		"another language":     {"<ProgrammingLanguage>Motion_DB</ProgrammingLanguage>", "Motion_DB"},
+		"another way to write": {"<ProgrammingLanguage>db</ProgrammingLanguage>", "only DB is known"},
+		"an empty one":         {"<ProgrammingLanguage></ProgrammingLanguage>", "nothing says"},
+		"none":                 {"", "nothing says that it is no part of a safety program"},
+		"one of each":          {language + "<ProgrammingLanguage>F_DB</ProgrammingLanguage>", "F_DB"},
+	} {
+		p, err := project.Read(change(t, sources, language, test.to)...)
+		if err != nil { // two of them are no export
+			if name != "one of each" {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		code, err := gen.Generate(p, m, list)
+		if (test.want == "") != (err == nil) || err != nil && (code != nil || !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want)) {
+			t.Errorf("%s: %v, want %q", name, err, test.want)
+		}
+	}
+
+	// The same data block as a source file: verified, with the right marker, and with
+	// no word about safety. It can be read and not written.
+	source := func(keyword string) []project.Input {
+		words, err := gen.Marker(read(t, sources), m, "Drive")
+		if err != nil {
+			t.Fatal(err)
+		}
+		starts := ""
+		for i, w := range words {
+			starts += fmt.Sprintf("LayoutMarker[%d] := 16#%08X;\n", i, w)
+		}
+		return append(files(t, "testdata/writes", "*.udt"), project.Input{Name: "blocks.db", Data: []byte(`DATA_BLOCK "Drive" { S7_Optimized_Access := 'FALSE' } ` + keyword + ` STRUCT
+Setpoint : Real; Ramp : Real; Enable : Bool; Reset : Bool; Status : Struct Running : Bool; Hours : DInt; Last : Struct Fault : Int; END_STRUCT; END_STRUCT;
+Axis : Array[1..2] of "UT_Joint"; Grid : Array[0..1, -1..1] of Int; Hold : Time; Name : String[6]; LayoutMarker : Array[0..4] of DWord; END_STRUCT; BEGIN ` + starts + ` END_DATA_BLOCK`)})
+	}
+	for keyword, want := range map[string]string{"": "nothing says that it is no part of a safety program", "READ_ONLY": "READ_ONLY", "UNLINKED": "UNLINKED", "KNOW_HOW_PROTECT": "no offsets"} {
+		p := read(t, source(keyword))
+		if code, err := gen.Generate(p, m, list); code != nil || !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), want) {
+			t.Errorf("a source file %s: %v, want %q", keyword, err, want)
+		}
+		if keyword == "" && generate(t, p, m, gen.Options{}).Values[0].State != project.StateVerified {
+			t.Error("the source file has no verified layout, so this shows nothing")
 		}
 	}
 }
@@ -258,13 +305,14 @@ func TestNotUnderstood(t *testing.T) {
 // Two revisions of the data block with one length: two members of one type changed
 // places. The marker has to be renewed before there is code.
 func TestRevision(t *testing.T) {
+	const setpoint, ramp = `<Member Name="Setpoint" Datatype="Real" />`, `<Member Name="Ramp" Datatype="Real" />`
 	sources, m := drive(t)
 	list := gen.Options{Writable: []string{"Drive.Setpoint"}}
 	old, err := gen.Marker(read(t, sources), m, "Drive")
 	if err != nil {
 		t.Fatal(err)
 	}
-	swapped := change(t, sources, "Setpoint : Real;\n      Ramp : Real;", "Ramp : Real;\n      Setpoint : Real;")
+	swapped := change(t, sources, setpoint+"\n    "+ramp, ramp+"\n    "+setpoint)
 	b := files(t, "testdata/writes", "manifest.json")[0].Data
 	b = bytes.Replace(b, []byte(`"Setpoint": "0.0",`), []byte(`"Setpoint": "4.0",`), 1)
 	b = bytes.Replace(b, []byte(`"Ramp": "4.0",`), []byte(`"Ramp": "0.0",`), 1)
@@ -311,7 +359,7 @@ func TestMarker(t *testing.T) {
 		"as a DW":          {first, "DW#" + strings.ToLower(first), ""},
 		"in decimal":       {first, fmt.Sprint(words[1]), ""},
 		"a bit":            {first, fmt.Sprintf("16#%08X", words[1]^1), "Its start values have to be 16#53374D01, " + first},
-		"no value":         {"   LayoutMarker[1] := " + first + ";\n", "", "Its start values have to be"},
+		"no value":         {`<Subelement Path="1"><StartValue>` + first + `</StartValue></Subelement>`, "", "Its start values have to be"},
 		"no number":        {first, "DW#17#1", "Its start values have to be"},
 		"another version":  {"16#53374D01", "16#53374D02", "Its start values have to be"},
 	} {
@@ -356,7 +404,7 @@ func TestMarker(t *testing.T) {
 		}
 	}
 	b := bytes.Replace(files(t, "testdata/writes", "manifest.json")[0].Data, []byte(`"number": 20,`), nil, 1)
-	if _, err := gen.Marker(read(t, sources), manifest(t, "m.json", b), "Drive"); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "no number") {
+	if _, err := gen.Marker(read(t, change(t, sources, "<Number>20</Number>", "")), manifest(t, "m.json", b), "Drive"); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "no number") {
 		t.Errorf("no number: %v", err)
 	}
 	if _, err := gen.Marker(read(t, sources), m, "Nothing"); err == nil {

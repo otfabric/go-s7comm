@@ -287,32 +287,42 @@ func TestWriteEvidence(t *testing.T) {
 	}
 }
 
-// A controller that has no service for the length contradicts nothing. It is the marker
-// that permits the write, and here too nothing else does.
+// A controller that does not tell the length gets no write, also when the marker is the
+// right one: nobody has seen what that answer means.
 func TestWriteWithoutLength(t *testing.T) {
 	p := silent(t, false)
-	wr := typed.NewWriter(p.c, always)
-	if err := valveBlock().Check(t.Context(), p.c); !errors.Is(err, typed.ErrUnverified) {
-		t.Fatalf("the controller told a length: %v", err)
+	if err := valveBlock().CheckMarker(t.Context(), p.c); err != nil {
+		t.Fatalf("the marker is not the right one: %v", err)
 	}
-	written(t, p, wr, set, 1, 0, []byte{0x3F, 0x80, 0, 0}, 0xFF)
+	if err := valveBlock().Check(t.Context(), p.c); !errors.Is(err, typed.ErrUnverified) || !strings.Contains(err.Error(), "0x8104") {
+		t.Fatalf("the controller has the service: %v", err)
+	}
+	wr := typed.NewWriter(p.c, always)
+	refused(t, "no service for the length", p, wr, set, 1, typed.ErrUnverified)
 	p.put(t, 42, make([]byte, 20))
-	refused(t, "no marker", p, wr, set, 2, typed.ErrMarker)
-	b := valveBlock()
-	b.Number = 99
-	gone := typed.WritableMember[float32](typed.Whole[valveDB](b), "0.0", "Set")
-	refused(t, "a marker that cannot be read", p, wr, gone, 1, typed.ErrUnverified)
+	refused(t, "and no marker", p, wr, set, 1, typed.ErrUnverified)
+	// It is asked for each write: when it tells the length, and the marker is there,
+	// the write is sent.
+	p.put(t, 42, markerBytes(valveDigest))
+	p.tell(t, 20, 20, 62)
+	written(t, p, wr, set, 1, 0, []byte{0x3F, 0x80, 0, 0}, 0xFF)
 }
 
-// The checks are made for each write: a project that is loaded in between is seen.
-func TestWriteChecksEachTime(t *testing.T) {
+// The length is right, and the marker cannot be read: the memory is shorter than what
+// the controller tells.
+func TestWriteMarkerUnreadable(t *testing.T) {
 	p := sim(t, false)
-	wr := typed.NewWriter(p.c, always)
-	written(t, p, wr, set, 1, 0, []byte{0x3F, 0x80, 0, 0}, 0xFF)
-	p.put(t, 42, markerBytes(strings.Repeat("1", 64)))
-	refused(t, "after a load", p, wr, set, 2, typed.ErrMarker)
-	p.put(t, 42, markerBytes(valveDigest))
-	written(t, p, wr, set, 2, 0, []byte{0x40, 0, 0, 0}, 0xFF)
+	b := valveBlock()
+	b.Number = 21
+	if err := p.srv.RegisterDB(21, make([]byte, 50), server.AreaOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	p.tell(t, 21, 21, 62)
+	if err := b.Check(t.Context(), p.c); err != nil {
+		t.Fatal(err)
+	}
+	short := typed.WritableMember[float32](typed.Whole[valveDB](b), "0.0", "Set")
+	refused(t, "a marker that cannot be read", p, typed.NewWriter(p.c, always), short, 1, typed.ErrUnverified)
 }
 
 func TestWriteValue(t *testing.T) {
@@ -416,6 +426,32 @@ func TestWriteUnknown(t *testing.T) {
 	written(t, p, wr, set, 2, 0, []byte{0x40, 0, 0, 0}, 0xFF)
 }
 
+// What ErrUnresolved does not do: only the Writer that sent the write knows of it.
+// Another one, for the same client, writes. The documents say so, and this is here so
+// that nobody takes it for something that is prevented.
+func TestNewWriterForgets(t *testing.T) {
+	p := sim(t, false)
+	first, other := typed.NewWriter(p.c, always), typed.NewWriter(p.c, always)
+	p.tap.lose.Store(true)
+	if outcome, err := set.Write(t.Context(), first, 1); outcome != typed.OutcomeUnknown {
+		t.Fatalf("%s, %v", outcome, err)
+	}
+	p.tap.lose.Store(false)
+	if err := p.c.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, "the Writer that sent it", p, first, set, 1, typed.ErrUnresolved)
+	for name, wr := range map[string]*typed.Writer{"one that was there": other, "a new one": typed.NewWriter(p.c, always)} {
+		if len(wr.Unresolved()) != 0 {
+			t.Errorf("%s: %v", name, wr.Unresolved())
+		}
+		if outcome, err := set.Write(t.Context(), wr, 1); outcome != typed.OutcomeAcknowledged || err != nil {
+			t.Errorf("%s knows of it now: change what the documents say. %s, %v", name, outcome, err)
+		}
+	}
+	refused(t, "the Writer that sent it, after those", p, first, set, 1, typed.ErrUnresolved)
+}
+
 // Two writes at once: the second waits, and sees that the first has no outcome.
 func TestWriteUnknownAtOnce(t *testing.T) {
 	p := sim(t, false)
@@ -447,15 +483,19 @@ func TestWriteUnknownAtOnce(t *testing.T) {
 // A value that needs two requests is not written: the second can be refused after the
 // first was carried out.
 func TestWriteSmallPDU(t *testing.T) {
-	p := silent(t, false, client.WithMaxPDU(35))
+	p := sim(t, false, client.WithMaxPDU(35))
 	if n := p.c.PDUSize(); n != 35 {
 		t.Fatalf("a PDU of %d bytes", n)
 	}
-	wr := typed.NewWriter(p.c, always)
+	wr, sent := typed.NewWriter(p.c, always), p.tap.all.Load()
 	refused(t, "8 bytes", p, wr, long, 1.5, typed.ErrMapping)
-	written(t, p, wr, set, 1, 0, []byte{0x3F, 0x80, 0, 0}, 0xFF)
-	p = silent(t, false, client.WithMaxPDU(36))
-	written(t, p, typed.NewWriter(p.c, always), long, 1.5, 22, []byte{0x3F, 0xF8, 0, 0, 0, 0, 0, 0}, 0xFF)
+	if n := p.tap.all.Load() - sent; n != 0 {
+		t.Errorf("%d requests", n)
+	}
+	// With place for the value it is the length that such a PDU has no place for.
+	refused(t, "4 bytes", p, wr, set, 1, typed.ErrUnverified)
+	p = sim(t, false, client.WithMaxPDU(36))
+	refused(t, "8 bytes with place", p, typed.NewWriter(p.c, always), long, 1.5, typed.ErrUnverified)
 }
 
 func TestWriteGivenUp(t *testing.T) {

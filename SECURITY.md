@@ -84,6 +84,7 @@ Package `typed` writes only values that were listed when the code was generated,
 
 - The marker is no signature. Everybody can compute it, and who can write to the data block can write the marker.
 - S7comm has no authentication here. Who reaches the controller can write to it without this library. Keep the network closed.
+- After an unknown outcome only the `Writer` that sent the write refuses the value. A new one, or a restart, forgets it.
 - The function of the `Writer` is the place for your rules: who, when, and between which limits. A function that always returns nil has none.
 - Nothing of this is a safety function. Interlocks belong in the PLC program.
 
