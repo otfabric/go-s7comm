@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/otfabric/go-s7comm/model"
@@ -27,8 +28,24 @@ var (
 	// ErrOptions: there is no project, or an option is not valid.
 	ErrOptions = errors.New("twin: options")
 	// ErrStillRunning: functions of the program that the twin called had not returned when
-	// the context of [Twin.Close] ended.
+	// the context of [Twin.Close] ended, or when their task was started again.
 	ErrStillRunning = errors.New("twin: still running")
+	// ErrClosed: the twin is closed.
+	ErrClosed = errors.New("twin: closed")
+	// ErrScenario: a scenario is not well formed, or does not fit the project.
+	ErrScenario = errors.New("twin: scenario")
+	// ErrTask: a task cannot be added.
+	ErrTask = errors.New("twin: task")
+	// ErrValue: the twin has no value of that name, or the value does not fit it.
+	ErrValue = errors.New("twin: value")
+	// ErrPanic: the function of a step panicked or ended its goroutine.
+	ErrPanic = errors.New("twin: a step did not return")
+	// ErrBudget: a step took longer than Options.Budget, or than the context of
+	// [Twin.Advance].
+	ErrBudget = errors.New("twin: a step over its time")
+	// ErrBusy: the clock is moved by another call of [Twin.Advance], or a call would wait
+	// for itself.
+	ErrBusy = errors.New("twin: busy")
 )
 
 // Options say how a twin is made. The zero value is a controller that is made of the
@@ -44,7 +61,8 @@ type Options struct {
 	Areas AreaSizes
 	// CodePage returns the byte of a character in a CHAR or STRING. No export names the
 	// code page. Without this function a start value with a character outside ASCII is not
-	// understood.
+	// understood, and a step can neither get nor set one. Only [New] calls it, for the
+	// characters of the start values and for all up to U+FFFF.
 	CodePage func(rune) (byte, bool)
 	// ZeroUnknown makes the bytes of a start value zero that is not understood, and lists
 	// it in [Report].Unused. Without it there is no twin.
@@ -53,11 +71,25 @@ type Options struct {
 	// say how many there are, also when no recording shows that a CPU of its family does.
 	// Then an event says so. See the package documentation.
 	BlockLengths bool
+	// Scenario is behaviour without Go code; nil is none.
+	Scenario *Scenario
+	// Simulated lets time pass in [Twin.Advance] only. Without it the time is that since
+	// [New].
+	Simulated bool
+	// Budget is how long a step can take in real time; 0 is [DefaultBudget]. In simulated
+	// time the context of Advance bounds it.
+	Budget time.Duration
 	// Events gets what happens in the twin, one event at a time and in order, on a
-	// goroutine of its own. It must not wait for [Twin.Close].
+	// goroutine of its own. The twin never waits for it: when it is slow, Limits.Events
+	// events wait, and more are dropped and counted ([Twin.EventsDropped]). It may call
+	// every method of the twin. A panic in it ends that call only.
 	Events func(Event)
 	Limits Limits
 }
+
+// DefaultBudget is the time that a step has in real time. It is there to go on without a
+// step that hangs.
+const DefaultBudget = 10 * time.Second
 
 // AreaSizes are the sizes of the areas I, Q and M in bytes, and the number of timers and
 // counters. One that is 0 reaches to the end of the last PLC tag in the area, and without
@@ -76,13 +108,26 @@ type Limits struct {
 	// ReportBytes bounds the names, paths and texts in the report, or in an
 	// [IncompleteError]; 64 MiB. A path can be long, and a data block has many.
 	ReportBytes int
+
+	Tasks      int // 1000; the signals of a scenario are one
+	StepValues int // values that one step sets, and signals of a scenario; 100,000
+	StepBytes  int // of the values that one step sets; 16 MiB
+	// ScenarioBytes bounds the values of a scenario as the controller has them: those that
+	// it sets once, every constant and every point; 16 MiB. A short text can be for a long
+	// WString.
+	ScenarioBytes int
+	// Steps bounds the steps that are due in one call of [Twin.Advance]; 10,000,000. Each
+	// signal of a scenario counts as one in each cycle.
+	Steps  int
+	Events int // that wait for Options.Events; 1024
 }
 
 func (l Limits) filled() Limits {
 	for _, f := range []struct {
 		field *int
 		usual int
-	}{{&l.Blocks, 10_000}, {&l.BlockBytes, 16 << 20}, {&l.AreaBytes, 1 << 20}, {&l.Unused, 100_000}, {&l.ReportBytes, 64 << 20}} {
+	}{{&l.Blocks, 10_000}, {&l.BlockBytes, 16 << 20}, {&l.AreaBytes, 1 << 20}, {&l.Unused, 100_000}, {&l.ReportBytes, 64 << 20},
+		{&l.Tasks, 1000}, {&l.StepValues, 100_000}, {&l.StepBytes, 16 << 20}, {&l.ScenarioBytes, 16 << 20}, {&l.Steps, 10_000_000}, {&l.Events, 1024}} {
 		if *f.field <= 0 {
 			*f.field = f.usual
 		}
@@ -159,31 +204,30 @@ func (e *IncompleteError) Error() string {
 // Unwrap returns [ErrIncomplete].
 func (e *IncompleteError) Unwrap() error { return ErrIncomplete }
 
-// Event is something that happened in the twin.
-type Event struct {
-	Kind EventKind
-	Text string // what it is about
-}
-
-// EventKind says what happened.
-type EventKind int
-
-// BehaviourAssumed is a behaviour that an option turned on, and that no recording shows for
-// the CPU family of the twin.
-const BehaviourAssumed EventKind = 1
-
-func (k EventKind) String() string {
-	if k == BehaviourAssumed {
-		return "BehaviourAssumed"
-	}
-	return fmt.Sprintf("EventKind(%d)", int(k))
-}
-
-// Twin is a simulated controller. Its methods may be called by several goroutines.
+// Twin is a simulated controller. Its methods may be called by several goroutines, and by
+// the functions of the program that it calls.
 type Twin struct {
-	srv    *server.Server
-	report Report
-	told   chan struct{} // closed when Options.Events has returned
+	*store
+	report    Report
+	limits    Limits
+	simulated bool
+	budget    time.Duration
+	began     time.Time          // in real time
+	ctx       context.Context    // ends with Close
+	cancel    context.CancelFunc // of ctx
+	wake      chan struct{}      // another task has a next step
+
+	// mu guards all that follows, the tasks and the steps. The server's lock is taken
+	// with mu held, and no other. No function of the program runs with mu held.
+	mu       sync.Mutex
+	now      time.Duration // in simulated time
+	moving   bool          // Advance runs
+	tasks    []*Task       // in the order in which they were added
+	waits    *worker       // for a step; nil when there is none
+	active   int           // goroutines of the twin
+	closed   bool
+	closers  map[uint64]bool // those of these goroutines that are in Close
+	observer observer
 }
 
 // New makes a simulated controller from a project and, when there is one, its manifest,
@@ -197,6 +241,12 @@ type Twin struct {
 func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 	if p == nil {
 		return nil, fmt.Errorf("%w: no project", ErrOptions)
+	}
+	if o.Budget < 0 {
+		return nil, fmt.Errorf("%w: a Budget of %v", ErrOptions, o.Budget)
+	}
+	if o.Budget == 0 {
+		o.Budget = DefaultBudget
 	}
 	c := &content{limits: o.Limits.filled()}
 	c.left = c.limits.ReportBytes
@@ -228,16 +278,28 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 	if err := c.fill(s, o.Identity, lengths || o.BlockLengths); err != nil {
 		return nil, err
 	}
-	t := &Twin{srv: s, report: c.report, told: make(chan struct{})}
-	if lengths || !o.BlockLengths || o.Events == nil {
-		close(t.told)
-		return t, nil
+	t := &Twin{store: newStore(s, p, c, o.CodePage), report: c.report, limits: c.limits, simulated: o.Simulated, budget: o.Budget, began: time.Now(), wake: make(chan struct{}, 1), closers: map[uint64]bool{}}
+	t.observer = observer{fn: o.Events, most: c.limits.Events}
+	t.ctx, t.cancel = context.WithCancel(context.Background())
+	if o.Scenario != nil {
+		if err := o.Scenario.play(t); err != nil {
+			t.cancel()
+			return nil, errors.Join(err, s.Close())
+		}
 	}
-	of := "a CPU of a family that is not given"
-	if family != "" {
-		of = "an " + string(family)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !lengths && o.BlockLengths {
+		of := "a CPU of a family that is not given"
+		if family != "" {
+			of = "an " + string(family)
+		}
+		t.happenedLocked(Event{Kind: BehaviourAssumed, Text: "it tells the length of its data blocks, lists them and says how many there are; no recording shows that " + of + " does"})
 	}
-	go t.tell(o.Events, Event{BehaviourAssumed, "it tells the length of its data blocks, lists them and says how many there are; no recording shows that " + of + " does"})
+	if !t.simulated {
+		t.active++
+		go t.drive()
+	}
 	return t, nil
 }
 
@@ -270,13 +332,6 @@ func (c *content) give(s *server.Server, identity model.DeviceInfo, lengths bool
 	return errors.Join(err, s.SetBlocks(blocks))
 }
 
-// tell calls a function of the program with an event. A panic in it ends the call only.
-func (t *Twin) tell(events func(Event), e Event) {
-	defer close(t.told)
-	defer func() { _ = recover() }()
-	events(e)
-}
-
 // Server returns the server of the controller: serve clients with [server.Server.Serve] or
 // [server.Server.ListenAndServe], and read and set bytes with [server.Server.Read] and
 // [server.Server.Write].
@@ -288,45 +343,151 @@ func (t *Twin) Report() Report {
 	return Report{slices.Clone(t.report.Omitted), slices.Clone(t.report.Limited), slices.Clone(t.report.Unused)}
 }
 
-// Close first ends the server with its listeners and connections. ctx does not bound that
-// part: it is over soon, unless a listener or a connection of the program hangs in its
-// own Close, and then it takes [server.Config].CloseTimeout. After that Close waits until
-// every function of the program that the twin called has returned, or ctx has ended. So it
-// can return later than ctx ends, by at most that timeout.
+// Now returns the time since [New]: where [Twin.Advance] has moved the clock to, or in real
+// time what has passed.
+func (t *Twin) Now() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.nowLocked()
+}
+
+func (t *Twin) nowLocked() time.Duration {
+	if t.simulated {
+		return t.now
+	}
+	return time.Since(t.began)
+}
+
+// Close ends the twin. No step begins any more, the context of each step that runs ends,
+// and from here on nothing that a step sets is applied, whether it returns or not, and no
+// other event happens. Then it ends the server with its listeners and connections. ctx does
+// not bound that part: it is over soon, unless a listener or a connection of the program
+// hangs in its own Close, and then it takes [server.Config].CloseTimeout. After that Close
+// waits until every function of the program that the twin called has returned, or ctx has
+// ended. So it can return later than ctx ends, by at most that timeout.
 //
-// It returns nil when no goroutine of the twin is left. Otherwise the error matches
-// [ErrStillRunning] and says what still runs: Go has no way to stop a function that does
-// not return.
+// It returns nil when no goroutine, timer or connection of the twin is left. Otherwise the
+// error matches [ErrStillRunning] and names what still runs: Go has no way to stop a
+// function that does not return, so a step has to watch [Step.Context].
+// [Twin.AbandonedCallbacks] counts them.
 //
-// Close can be called again, to wait longer. A function that the twin called, such as
-// Options.Events or a hook of Options.Server, must not wait for it.
+// Close can be called again, to wait longer. The function of a step may call it, and so may
+// Options.Events: it does not wait for the function that calls it, nor for others that are in
+// Close at that moment. A goroutine that such a
+// function started is not known as a part of it, and a hook of Options.Server is not either:
+// when those wait for Close, that ends with ctx.
 func (t *Twin) Close(ctx context.Context) error {
+	id := goroutine()
+	inside := t.shut(id)
+	if inside {
+		defer t.leave(id)
+	}
 	err := t.srv.Close()
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {
-		still := t.running()
-		if still == "" {
+		still, done := t.running(inside)
+		if done {
 			return err
 		}
+		ended := ctx.Done()
+		if still == "" {
+			ended = nil // only code of this package runs, which ends at once
+		}
 		select {
-		case <-ctx.Done():
+		case <-ended:
 			return errors.Join(err, fmt.Errorf("%w: %s: %w", ErrStillRunning, still, ctx.Err()))
 		case <-tick.C:
 		}
 	}
 }
 
-// running says which functions of the program have not returned.
-func (t *Twin) running() string {
-	var still []string
-	select {
-	case <-t.told:
-	default:
-		still = append(still, "Options.Events")
+// shut ends everything but the server. It returns true when the goroutine
+// with this id runs a function that the twin called.
+func (t *Twin) shut(id uint64) (inside bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closed = true
+	t.cancel()
+	inside = t.observer.calling && t.observer.id == id
+	for _, k := range t.tasks {
+		k.on = false
+		if s := k.step; s != nil {
+			s.endLocked(nil)
+			s.leaveLocked()
+			inside = inside || s.in != nil && s.in.id == id
+		}
 	}
-	if n := t.srv.AbandonedCallbacks(); n > 0 {
-		still = append(still, fmt.Sprintf("%d calls of a function of Options.Server or of the Close of a listener or connection", n))
+	if inside {
+		t.closers[id] = true
 	}
-	return strings.Join(still, " and ")
+	return inside
+}
+
+// leave is the end of Close on a goroutine.
+func (t *Twin) leave(id uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.closers, id)
+}
+
+// ended is the end of a goroutine of the twin.
+func (t *Twin) ended() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.active--
+}
+
+// running says which functions of the program have not returned, and whether no goroutine is
+// left. A Close inside one of them does not wait for those that are in Close as well: they
+// would wait for each other. A Close outside waits for all.
+func (t *Twin) running(inside bool) (still string, done bool) {
+	const most = 20
+	abandoned := t.srv.AbandonedCallbacks()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var list []string
+	more := 0
+	for _, k := range t.tasks {
+		if k.step == nil || k.step.in == nil || inside && t.closers[k.step.in.id] {
+			continue
+		}
+		if len(list) == most {
+			more++
+			continue
+		}
+		list = append(list, fmt.Sprintf("the step of task %.80q", k.name))
+	}
+	if more > 0 {
+		list = append(list, fmt.Sprintf("the steps of %d other tasks", more))
+	}
+	if t.observer.calling && (!inside || !t.closers[t.observer.id]) {
+		list = append(list, "Options.Events")
+	}
+	if abandoned > 0 {
+		list = append(list, fmt.Sprintf("%d calls of a function of Options.Server or of the Close of a listener or connection", abandoned))
+	}
+	left := t.active
+	if inside {
+		left -= len(t.closers)
+	}
+	return strings.Join(list, " and "), abandoned == 0 && left == 0
+}
+
+// AbandonedCallbacks returns how many functions of the program still run whose result
+// changes nothing any more: steps that were given up or stopped, and after [Twin.Close]
+// every function that has not returned, with those of [server.Server.AbandonedCallbacks].
+func (t *Twin) AbandonedCallbacks() int {
+	n := t.srv.AbandonedCallbacks()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, k := range t.tasks {
+		if k.step != nil && k.step.over && k.step.in != nil {
+			n++
+		}
+	}
+	if t.closed && t.observer.calling {
+		n++
+	}
+	return n
 }

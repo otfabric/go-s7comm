@@ -30,9 +30,21 @@
 //
 // The simulated controller does what is recorded of the CPU family in the manifest, and
 // nothing by likeness with another one. Only S7-300 CPUs are recorded telling the length of
-// a data block, listing them and counting them. The writes of generated code need that length, so they work with a twin of
-// that family, and with another one only when [Options].BlockLengths says so. A write that
-// works with a twin is no evidence that a real controller accepts it.
+// a data block, listing them and counting them. The writes of generated code need that
+// length, so they work with a twin of that family, and with another one only when
+// [Options].BlockLengths says so. A write that works with a twin is no evidence that a real
+// controller accepts it.
+//
+// # Behaviour
+//
+// Values change when a client writes, in the steps of a task ([Twin.Every]), and by the
+// signals of a scenario ([ParseScenario]). A step is a Go function that reads and sets
+// values by the names of the project. What it sets is applied as a whole when it returns,
+// or not at all. A client that needs two requests for one read can have a part from before
+// a step and a part from after it: S7comm has nothing that says otherwise.
+//
+// Time is that of the clock on the wall, or simulated ([Options].Simulated): then it moves
+// in [Twin.Advance] only, and a scenario has the same values and events in each run.
 //
 // What the package cannot do, and what is not known, is in LIMITATIONS.md.
 //

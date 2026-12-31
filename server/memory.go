@@ -158,6 +158,45 @@ func (m *memory) write(area Area, db, start int, data []byte) error {
 	return nil
 }
 
+// Span is bytes to write at a place of an area, for [Server.WriteSpans].
+type Span struct {
+	Area  Area
+	DB    int // the number for AreaDB, and ignored otherwise
+	Start int
+	Data  []byte
+	// Mask has the bits of Data that are written, and is as long as Data. The others keep
+	// the value that they have. A nil Mask writes all of them.
+	Mask []byte
+}
+
+// writeSpans finds every span before it writes the first, under one lock.
+func (m *memory) writeSpans(spans []Span) error {
+	at := make([]*region, len(spans))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, s := range spans {
+		r, err := m.span(s.Area, s.DB, s.Start, len(s.Data))
+		if err == nil && s.Mask != nil && len(s.Mask) != len(s.Data) {
+			err = fmt.Errorf("%w: a mask of %d bytes for %d", ErrOutOfRange, len(s.Mask), len(s.Data))
+		}
+		if err != nil {
+			return fmt.Errorf("span %d: %w", i, err)
+		}
+		at[i] = r
+	}
+	for i, s := range spans {
+		to := at[i].data[s.Start:]
+		if s.Mask == nil {
+			copy(to, s.Data)
+			continue
+		}
+		for k, bits := range s.Mask {
+			to[k] = to[k]&^bits | s.Data[k]&bits
+		}
+	}
+	return nil
+}
+
 func describe(k areaKey) string {
 	if k.area == AreaDB {
 		return fmt.Sprintf("DB%d", k.db)

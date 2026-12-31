@@ -68,6 +68,12 @@ var (
 
 The kinds of errors of Read, for errors.Is. A \*Error says where.
 
+```go
+var ErrName = errors.New("no value of that name")
+```
+
+ErrName: no value has the name.
+
 ## Types
 
 ### type Access
@@ -443,6 +449,35 @@ type NamedValue struct {
 ```
 
 NamedValue is one name of a NamedType.
+
+### type Names
+
+```go
+type Names struct {
+	// by the folded name of the block
+
+	// it grows with the lists of members that a name led through
+
+}
+```
+
+Names finds values of data blocks by their full names. Its methods may be called by several goroutines.
+
+#### func NamesOf
+
+```go
+func NamesOf(layouts ...*Layout) *Names
+```
+
+NamesOf returns the names of the values that these layouts have a place for. The layouts are of one project.
+
+#### func (Names) Find
+
+```go
+func (n *Names) Find(name string) (*Layout, Placed, error)
+```
+
+Find returns the value with a full name, such as Motor.Axis\[1].Speed or "Motor data".Speed, and the layout that has it. Upper and lower case are the same, as in TIA Portal. Placed.Path is the path in the data block; Start and From are empty. The error matches ErrName, also for a name of a data block, a structure or an array, which are more than one value.
 
 ### type Offset
 

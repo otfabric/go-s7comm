@@ -403,6 +403,18 @@ func (s *Server) Write(area Area, db, start int, data []byte) error {
 	return s.mem.write(area, db, start, data)
 }
 
+// WriteSpans writes several spans from the host side as one step, in their order: no
+// request and no Read has a part of them. ReadOnly does not apply. All spans are checked
+// before one byte is written, so with an error nothing is changed; the error matches
+// ErrUnknownArea or ErrOutOfRange and has the index of the span.
+//
+// The lock is the one of Write and of a Write Var job. It is held for as long as it takes
+// to check and copy the spans, and no code of the application runs meanwhile, so
+// WriteSpans may be called from every hook. With Config.OnWrite a Write Var job applies its
+// items one by one, and WriteSpans can come between two of them. The slices of the spans
+// are read until WriteSpans returns, and not kept.
+func (s *Server) WriteSpans(spans ...Span) error { return s.mem.writeSpans(spans) }
+
 // ListenAndServe listens on the TCP address and serves until ctx ends or Close.
 func (s *Server) ListenAndServe(ctx context.Context, address string) error {
 	var lc net.ListenConfig

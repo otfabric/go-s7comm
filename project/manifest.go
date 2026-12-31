@@ -287,7 +287,7 @@ func (b *ManifestBlock) offsets(p *Project, of *DataBlock) (map[string]GivenOffs
 		if err != nil || r.peek().kind != tokEOF {
 			return nil, &Error{Pos: o.Pos, Err: ErrManifest, Text: fmt.Sprintf("%q is not the path of a member", cut(o.Path))}
 		}
-		if _, ok := p.find(ix, of.typ(), steps); !ok {
+		if _, _, ok := p.find(ix, of.typ(), steps); !ok {
 			return nil, &Error{Pos: o.Pos, Err: ErrManifest, Text: fmt.Sprintf("%q has no %s", of.Name, cut(path))}
 		}
 		if _, ok := out[fold(path)]; ok {

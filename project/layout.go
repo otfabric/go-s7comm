@@ -184,8 +184,9 @@ func (pl *placer) layout(b *DataBlock, given ManifestBlock) (*Layout, error) {
 	if given.Size != 0 && given.Size != l.Size {
 		return nil, given.fail(ErrConflict, "%q has %d bytes in the manifest and %d by the rules", b.Name, given.Size, l.Size)
 	}
+	ix := index{}
 	for _, o := range offsets {
-		if at := p.locate(b, l.in, o.steps); at != o.Offset {
+		if at := p.locate(ix, b, l.in, o.steps); at != o.Offset {
 			return nil, &Error{Pos: o.Pos, Err: ErrConflict, Text: fmt.Sprintf("%q %s is at %s in the manifest and at %s by the rules", b.Name, cut(o.Path), o.Offset, at)}
 		}
 	}
@@ -510,7 +511,7 @@ func (l *placedList) steps(t *Type) []Offset {
 
 // locate returns the place of what the steps lead to. The steps are known to lead
 // to something: Project.find.
-func (p *Project) locate(b *DataBlock, in *placedList, steps []step) Offset {
+func (p *Project) locate(ix index, b *DataBlock, in *placedList, steps []step) Offset {
 	t, at := b.typ(), Offset(0)
 	for _, s := range steps {
 		if s.name == "" {
@@ -521,15 +522,11 @@ func (p *Project) locate(b *DataBlock, in *placedList, steps []step) Offset {
 			continue
 		}
 		ms := p.membersOf(&t)
-		for i := range ms {
-			if fold(ms[i].Name) == fold(s.name) {
-				var from Offset
-				from, in = in.member(i)
-				at += from
-				t = ms[i].Type
-				break
-			}
-		}
+		i := ix.member(ms, s.name)
+		var from Offset
+		from, in = in.member(i)
+		at += from
+		t = ms[i].Type
 	}
 	return at
 }

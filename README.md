@@ -319,7 +319,7 @@ It answers Setup Communication, Read Var and Write Var (S7ANY items) with the it
 
 ## Simulated controller from a project
 
-Package `twin` fills that server from an export of the engineering project: the data blocks with their start values, and the areas that the PLC tags use. A program can be tested with it before there is a PLC.
+Package `twin` fills that server from an export of the engineering project: the data blocks with their start values, and the areas that the PLC tags use. A program can be tested with it before there is a PLC. Values change in steps, which are Go functions, or by a scenario in JSON, in real time or on a clock that the test moves.
 
 ```go
 t, err := twin.New(p, manifest, twin.Options{}) // refuses a start value that it does not understand
