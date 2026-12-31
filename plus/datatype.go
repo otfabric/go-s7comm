@@ -18,7 +18,7 @@ var dataTypes = map[DataType]string{
 	23: "Block_FB", 24: "Block_FC", 25: "Block_DB", 26: "Block_SDB", 28: "Counter", 29: "Timer",
 	30: "IEC_COUNTER", 31: "IEC_TIMER", 40: "Bool",
 	48: "LReal", 49: "ULInt", 50: "LInt", 51: "LWord", 52: "USInt", 53: "UInt", 54: "UDInt", 55: "SInt",
-	61: "WChar", 62: "WString", 63: "Variant", 64: "LTime", 65: "LTime_Of_Day", 66: "Date_And_LTime", 67: "DTL",
+	61: "WChar", 62: "WString", 63: "Variant", 64: "LTime", 65: "LTime_Of_Day", 66: "LDT", 67: "DTL",
 	68: "IEC_LTIMER", 69: "IEC_SCOUNTER", 70: "IEC_DCOUNTER", 71: "IEC_LCOUNTER",
 	72: "IEC_UCOUNTER", 73: "IEC_USCOUNTER", 74: "IEC_UDCOUNTER", 75: "IEC_ULCOUNTER",
 	96: "Remote", 128: "AOM_IDENT", 129: "EVENT_ANY", 130: "EVENT_ATT", 134: "EVENT_HWINT",

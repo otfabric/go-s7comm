@@ -39,6 +39,20 @@ jobs:
       go-versions: '["1.26", "1.27"]'
     secrets: inherit
 
+  # The example that binds names of a TIA Portal project, a module that is not released.
+  # The shared workflow leaves examples out of its tests unless told otherwise.
+  plus-example:
+    name: plus example
+    uses: otfabric/.github/.github/workflows/go-ci.yml@v3.8.0
+    with:
+      module-dir: plus/examples/project
+      test-exclude-regex: "^$"
+      run-policy: false
+      run-govulncheck: true
+      coverage-min: "90"
+      go-versions: '["1.26", "1.27"]'
+    secrets: inherit
+
   # TEST-011: the kept generated code is what package gen writes.
   generate-check:
     name: Generated code

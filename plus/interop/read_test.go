@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-s7comm/plus"
+	"github.com/otfabric/go-s7comm/plus/internal/testserver"
 )
 
 // variables returns the variables with these names, in a data block.
@@ -100,8 +101,8 @@ func TestReadReplayed(t *testing.T) {
 // each number has a value of the same type, and it is that of the other one.
 func TestReadAfterChange(t *testing.T) {
 	p, s, server := browse(t)
-	docker(t, "kill", "--signal=USR1", server.container)
-	for start := time.Now(); !strings.Contains(server.log(t), "changed"); time.Sleep(50 * time.Millisecond) {
+	testserver.Docker(t, "kill", "--signal=USR1", server.Container)
+	for start := time.Now(); !strings.Contains(server.Log(t), "changed"); time.Sleep(50 * time.Millisecond) {
 		if time.Since(start) > 30*time.Second {
 			t.Fatal("the server does not change")
 		}

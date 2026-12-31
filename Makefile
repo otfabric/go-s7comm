@@ -3,7 +3,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet clean test-interop interop plus plus-coverage plus-interop docs-check generate generate-check openness-schemas openness-generate openness-check
+.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet clean test-interop interop plus plus-coverage plus-example plus-interop docs-check generate generate-check openness-schemas openness-generate openness-check
 
 # Parent otfabric/go.work may pin older modules; isolate toolchain commands.
 export GOWORK := off
@@ -68,7 +68,7 @@ coverage-pkg-check: coverage ## Fail when a package is below COVER_PKG_MIN
 	@$(PKG_COVERAGE) coverage.out
 
 # The nested module, which go commands in the root leave out.
-plus: plus-coverage ## Lint, vulnerabilities, vet, tests and coverage of the nested module plus
+plus: plus-coverage plus-example ## Lint, vulnerabilities, vet, tests and coverage of the nested module plus, and its example
 	@echo "Checking module plus"
 	@cd plus && staticcheck -tags=$(INTEROP_TAGS) ./... && golangci-lint run ./... && govulncheck ./...
 	@cd plus && go vet -tags=$(INTEROP_TAGS) ./...
@@ -79,12 +79,21 @@ plus-coverage: ## Tests of module plus with the race detector; fail below COVER_
 	@cd plus && $(PKG_COVERAGE) coverage.out
 	@cd plus && go tool cover -func=coverage.out | awk -v m="$(COVER_MIN)" '/^total:/ { sub("%", "", $$3); printf "plus: coverage %.1f%%\n", $$3; exit ($$3+0 < m+0) }'
 
+# A module of its own, so that neither release takes it along: it needs package project
+# of the root module, which module plus does not.
+PLUS_EXAMPLE := plus/examples/project
+
+plus-example: ## Lint, vulnerabilities, vet and tests of the example with a TIA Portal project
+	@echo "Checking $(PLUS_EXAMPLE)"
+	@cd $(PLUS_EXAMPLE) && go mod tidy -diff && go vet -tags=$(INTEROP_TAGS) ./... && staticcheck -tags=$(INTEROP_TAGS) ./... && golangci-lint run ./... && govulncheck ./...
+	@cd $(PLUS_EXAMPLE) && go test -count=1 -race ./...
+
 cover: coverage ## Open coverage report in browser
 	@echo "Opening coverage report"
 	@go tool cover -html=coverage.out
 
 # Directories of the modules, for the targets below that run in each.
-MODULES := . plus
+MODULES := . plus $(PLUS_EXAMPLE)
 
 fuzz-targets: ## List every Fuzz target as "package target module-directory", one per line
 	@for m in $(MODULES); do (cd $$m && for pkg in $$(go list ./...); do \
@@ -183,5 +192,6 @@ interop: test-interop ## Alias for test-interop
 
 # S7PLUS_INTEROP_REQUIRE_DOCKER=1: without Docker the suite fails instead of
 # skipping (TEST-007). It uses free ports and containers of its own.
-plus-interop: ## Run the interop suite of module plus against s7commplus-python (Docker)
+plus-interop: ## Run the interop suites of module plus and of its example against s7commplus-python (Docker)
 	@cd plus && S7PLUS_INTEROP_REQUIRE_DOCKER=1 go test -tags=$(INTEROP_TAGS) -count=1 -race -v ./interop
+	@cd $(PLUS_EXAMPLE) && S7PLUS_INTEROP_REQUIRE_DOCKER=1 go test -tags=$(INTEROP_TAGS) -count=1 -race -v .

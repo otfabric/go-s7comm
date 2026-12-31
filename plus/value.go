@@ -267,7 +267,7 @@ func dateAndTime(b []byte) (time.Time, bool) {
 	return t, t.Month() == time.Month(n[1]) && n[3] < 24 && n[4] < 60 && n[5] < 60 && last <= 9
 }
 
-// dateAndLongTime reads a Date_And_LTime: nanoseconds since 1970.
+// dateAndLongTime reads a LDT: nanoseconds since 1970.
 func dateAndLongTime(b []byte) (time.Time, bool) {
 	n := int64(longWord(b))
 	return time.Unix(0, n).UTC(), n >= 0

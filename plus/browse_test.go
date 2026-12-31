@@ -151,7 +151,7 @@ func TestBrowseRecordings(t *testing.T) {
 	}{
 		{"scalars and arrays", "vBool : Bool; vByte : Byte; vWord : Word; vDWord : DWord; vLWord : LWord; vSInt : SInt; vUSInt : USInt; vInt : Int; vUInt : UInt; " +
 			"vDInt : DInt; vUDInt : UDInt; vLInt : LInt; vULInt : ULInt; vReal : Real; vLReal : LReal; vS5Time : S5Time; vTime : Time; vLTime : LTime; " +
-			"vDate : Date; vTod : Time_Of_Day; vLTod : LTime_Of_Day; vDt : Date_And_Time; vLdt : Date_And_LTime; vDtl : DTL (!); vChar : Char; vWChar : WChar; " +
+			"vDate : Date; vTod : Time_Of_Day; vLTod : LTime_Of_Day; vDt : Date_And_Time; vLdt : LDT; vDtl : DTL (!); vChar : Char; vWChar : WChar; " +
 			"vString : String[254]; vString10 : String[10]; vWString : WString[254]; vWString10 : WString[10]; vStruct : Struct (!); " +
 			"aBool : Array[0..9] of Bool; aInt : Array[-2..2] of Int; aInt2d : Array[0..1, 0..2] of Int; aString : Array[0..1] of String[8]; " +
 			"aBool2d : Array[0..2, 0..4] of Bool; aAfter2d : Int",

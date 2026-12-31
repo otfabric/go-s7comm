@@ -1,0 +1,30 @@
+// Written by hand for the tests, for the block that the test server replays. Its
+// members FlagArr, FlagWordArr and FlagMatrix are in the recording of a CPU, and in
+// no public source: which type they have there is not known, only their members.
+TYPE "UT_Flag"
+VERSION : 0.1
+   STRUCT
+      Flag : Bool;
+      Code : Word;
+   END_STRUCT;
+
+END_TYPE
+
+DATA_BLOCK "GT_Array_Opt"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      FlagArr : Array[0..2] of Struct
+         Flag : Bool;
+      END_STRUCT;
+      FlagWordArr : Array[0..2] of "UT_Flag";
+      FlagMatrix : Array[0..1, 0..2] of Struct
+         Flag : Bool;
+         Tag : Byte;
+      END_STRUCT;
+   END_VAR
+
+BEGIN
+
+END_DATA_BLOCK
