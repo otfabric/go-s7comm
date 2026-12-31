@@ -120,12 +120,21 @@ func (r *reader) typeOf(t *Type, pos Position) error {
 	if err := r.constantsOf(t, pos); err != nil {
 		return err
 	}
+	if r.unclear(t) {
+		name := cut(t.Name)
+		t.Kind = KindMissing
+		return r.issue(pos, ReasonMissingType, name+": the controller and the project have a type of this name")
+	}
 	switch t.Kind {
 	case KindStruct:
 		return r.typesOf(t.Members)
 	case KindMissing, KindSystem:
 		if u := r.p.Type(t.Name); u != nil {
 			t.Kind, t.Name = KindUser, u.Name
+			return nil
+		}
+		if n := r.p.NamedType(t.Name); n != nil {
+			t.Kind, t.Name, t.Of = KindElementary, n.Name, n.Base
 			return nil
 		}
 		reason := ReasonMissingType
@@ -135,6 +144,24 @@ func (r *reader) typeOf(t *Type, pos Position) error {
 		return r.issue(pos, reason, cut(t.Name))
 	}
 	return nil
+}
+
+// unclear reports whether t can be a type of the controller or one of the project. That
+// of the project is written with quotation marks and the other one without; when both
+// have the name, a source that leaves them out says neither. That holds as well for a type
+// of the project that was left out. The elementary types are
+// words of the language, and always themselves.
+func (r *reader) unclear(t *Type) bool {
+	k := t.known()
+	if k == nil || k.kind == KindElementary && k.base == "" {
+		return false
+	}
+	for _, name := range []string{k.name, k.also} {
+		if name != "" && (r.p.Type(name) != nil || r.p.NamedType(name) != nil || r.lost[fold(name)]) {
+			return true
+		}
+	}
+	return false
 }
 
 // constantsOf puts in the values of the constants in array limits and lengths.
@@ -169,10 +196,21 @@ func (r *reader) constantsOf(t *Type, pos Position) error {
 	return nil
 }
 
-// number returns the value of a number, or of a constant that is one.
+// number returns the value of a number, or of a constant or a named value (Type#Name)
+// that is one.
 func (p *Project) number(text string) (int, bool) {
+	// What is a number is one, and not the constant that somebody gave that name.
+	if n, err := strconv.ParseInt(text, 10, 32); err == nil {
+		return int(n), true
+	}
 	if c := p.Constant(strings.Trim(text, "\"")); c != nil {
 		text = c.Value
+	} else if typ, name, ok := strings.Cut(text, "#"); ok {
+		if n := p.NamedType(strings.Trim(typ, "\"")); n != nil {
+			if i, ok := n.values[fold(strings.Trim(name, "\""))]; ok {
+				text = n.Values[i].Value
+			}
+		}
 	}
 	n, err := strconv.ParseInt(text, 10, 32)
 	return int(n), err == nil

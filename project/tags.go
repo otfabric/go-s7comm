@@ -166,7 +166,7 @@ func (r *reader) tag(g *Tag) error {
 		area = AreaCounter
 	}
 	if area != "" && g.Type.Kind == KindSystem { // here it is a value of its own
-		g.Type.Kind = KindElementary
+		g.Type.Kind, g.Type.Name = KindElementary, map[Area]string{AreaTimer: "Timer", AreaCounter: "Counter"}[area]
 	} else if err := r.typeOf(&g.Type, g.Pos); err != nil {
 		return err
 	}

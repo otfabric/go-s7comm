@@ -80,7 +80,7 @@ type Layout struct {
 type Placed struct {
 	Variable
 	Offset Offset
-	Size   int // in bytes; 1 for a Bool, which is one bit of the byte
+	Size   int // in bytes; 1 for a Bool, which is one bit of the byte. A type of the controller, such as IEC_TIMER, is one value
 }
 
 // Layout computes where the values of a data block lie, and compares that with
@@ -179,8 +179,7 @@ func (l *Layout) Variables() iter.Seq[Placed] {
 			return
 		}
 		w := walker{p: l.p, b: l.b, pl: l.pl, yield: func(v Variable, at Offset) bool {
-			size, _, _ := elementaryBits(&v.Type)
-			return yield(Placed{Variable: v, Offset: at, Size: int(align(size, 8) / 8)})
+			return yield(Placed{Variable: v, Offset: at, Size: v.Type.Size()})
 		}}
 		w.block()
 	}
@@ -201,57 +200,6 @@ func (l *Layout) Required() iter.Seq2[string, Offset] {
 		default:
 			l.pl.requiredMembers("", l.b.Members, 0, yield)
 		}
-	}
-}
-
-// sizes of the types with a value of their own in bytes, without strings.
-var sizes = map[string]Offset{
-	"Byte": 1, "Char": 1, "SInt": 1, "USInt": 1,
-	"Word": 2, "Int": 2, "UInt": 2, "WChar": 2, "Date": 2, "S5Time": 2,
-	"DWord": 4, "DInt": 4, "UDInt": 4, "Real": 4, "Time": 4, "Time_Of_Day": 4,
-	"LWord": 8, "LInt": 8, "ULInt": 8, "LReal": 8, "LTime": 8, "LTime_Of_Day": 8, "LDT": 8, "Date_And_Time": 8,
-	"DTL": 12,
-}
-
-// lacking has the types that a family does not have, from "Overview of the valid
-// data types" of the TIA Portal Information System V20.
-var lacking = map[Family]map[string]bool{
-	FamilyS7300: oldLacks, FamilyS7400: oldLacks,
-	FamilyS71200: {
-		"LWord": true, "LInt": true, "ULInt": true, "S5Time": true, "LTime": true, "LTime_Of_Day": true, "Date_And_Time": true, "LDT": true,
-		"HW_DPMASTER": true, "HW_MODULE": true, "PIP": true, "CONN_R_ID": true,
-	},
-	FamilyS71500: {},
-}
-
-var oldLacks = func() map[string]bool {
-	m := map[string]bool{
-		"LWord": true, "SInt": true, "USInt": true, "UInt": true, "UDInt": true, "LInt": true, "ULInt": true, "LReal": true,
-		"LTime": true, "LTime_Of_Day": true, "LDT": true, "DTL": true, "WChar": true, "WString": true,
-	}
-	for name := range hardware {
-		m[name] = true
-	}
-	return m
-}()
-
-// elementaryBits returns the size of a value in bits, and what its start is a
-// multiple of. SInt and USInt are placed like Byte: Siemens names only Byte and
-// Char, and the measured blocks have it so.
-func elementaryBits(t *Type) (size, to Offset, ok bool) {
-	if t.Kind != KindElementary {
-		return 0, 0, false
-	}
-	switch base := t.Base(); base {
-	case "Bool":
-		return 1, 1, true
-	case "String":
-		return Offset(t.Length+2) * 8, 16, t.Length > 0
-	case "WString":
-		return Offset(2*t.Length+4) * 8, 16, t.Length > 0
-	default:
-		size = sizes[base] * 8
-		return size, min(size, 16), true
 	}
 }
 
@@ -291,6 +239,9 @@ func (pl *placer) block(b *DataBlock) (Offset, bool) {
 		return l.size, l.ok
 	}
 	size, _, ok := pl.typ(b.Of, b.Pos)
+	if b.Of.Kind == KindSystem && len(b.Of.Dimensions) == 0 {
+		size = Offset(b.Of.Size()) * 8 // as with a type of the sources, no byte after it
+	}
 	return size, ok
 }
 
@@ -385,17 +336,18 @@ func (pl *placer) element(t *Type, pos Position) (size, to Offset, ok bool) {
 		pl.note(pos, ReasonMissingType, cut(t.Name))
 		return 0, 0, false
 	}
-	if lacking[pl.family][t.Name] {
+	if pl.family.lacks(t) {
 		pl.note(pos, ReasonFamily, t.Name+" does not exist on the "+string(pl.family))
 		return 0, 0, false
 	}
-	size, to, ok = elementaryBits(t)
-	if !ok {
-		reason := ReasonConstant // the length of a string
-		if t.Kind == KindSystem {
-			reason = ReasonSystemType
+	if t.Kind == KindSystem {
+		if size = systemBits(t); size == 0 {
+			pl.note(pos, ReasonSystemType, cut(t.Name))
 		}
-		pl.note(pos, reason, cut(t.Name))
+		return size, 16, size != 0
+	}
+	if size, to, ok = elementaryBits(t); !ok {
+		pl.note(pos, ReasonConstant, cut(t.Name)) // the length of a string
 	}
 	return size, to, ok
 }
@@ -416,7 +368,11 @@ func (pl *placer) strides(t *Type) []Offset {
 		return make([]Offset, len(t.Dimensions))
 	}
 	size, to, ok := elementaryBits(t)
-	if !ok {
+	switch {
+	case ok:
+	case t.Kind == KindSystem:
+		size, to = systemBits(t), 16
+	default:
 		size, to = align(pl.lists[&pl.p.membersOf(t)[0]].size, 16), 16
 	}
 	return strides(t.Dimensions, size, to)
@@ -518,6 +474,9 @@ func (pl *placer) appendType(b []byte, t *Type, done map[*Member]string) []byte 
 		b = fmt.Appendf(b, "%d..%d ", d.Low, d.High)
 	}
 	name := t.Name
+	if t.Of != "" {
+		name += ":" + t.Of
+	}
 	if t.Kind == KindStruct || t.Kind == KindUser {
 		name = "{" + pl.hashMembers(pl.p.membersOf(t), done) + "}"
 	}

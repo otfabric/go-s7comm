@@ -319,6 +319,9 @@ func (x *xmlReader) object(e xml.StartElement) error {
 	if err != nil {
 		return err
 	}
+	if strings.HasPrefix(e.Name.Local, "SW.Types.") {
+		x.lose(name)
+	}
 	return x.issueAt(pos, "", ReasonLeftOut, cut(e.Name.Local)+" "+strconv.Quote(cut(name)))
 }
 

@@ -480,6 +480,7 @@ func FuzzRead(f *testing.F) {
 	for _, name := range []string{"sources/40_arrays.db", "sources/50_structs.db", "sources/20_strings.db", "sources/60_fb_counter.scl"} {
 		f.Add(input(f, truthDir, name).Data, input(f, truthDir, "sources/00_udts.udt").Data)
 	}
+	f.Add([]byte(colors), []byte("DATA_BLOCK B STRUCT a : nvtColor; b : Array[0..nvtColor#GREEN] of IEC_TIMER; END_STRUCT; END_DATA_BLOCK"))
 	for src := range syntaxErrors {
 		f.Add([]byte(src), []byte{})
 	}

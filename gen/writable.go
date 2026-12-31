@@ -62,7 +62,7 @@ func unverified(l *project.Layout) string {
 
 // unmarked says why a data block does not end with a member for the marker.
 func unmarked(b *project.DataBlock, l *project.Layout) string {
-	if n := len(b.Members); n < 2 || b.Members[n-1].Name != marker.Name || plctype.Text(b.Members[n-1].Type) != marker.Type {
+	if n := len(b.Members); n < 2 || b.Members[n-1].Name != marker.Name || b.Members[n-1].Type.Of != "" || plctype.Text(b.Members[n-1].Type) != marker.Type {
 		return fmt.Sprintf("its last member is not %s : %s", marker.Name, marker.Type)
 	}
 	if l.Size >= project.MaxBlockBytes {
@@ -221,6 +221,9 @@ func (g *generator) unexplained(b *project.DataBlock) string {
 	add = func(ms []project.Member) {
 		for i := range ms {
 			t := &ms[i].Type
+			if t.Of != "" {
+				in[fold(t.Name)] = true
+			}
 			if t.Kind != project.KindUser {
 				add(t.Members)
 				continue

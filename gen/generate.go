@@ -256,7 +256,7 @@ func (g *generator) block(b *block) error {
 		return nil
 	}
 	if t.why != "" {
-		return fmt.Errorf("%w: %s: %s", errMeasure, quoted(name), t.why)
+		return g.omit(name, t.why)
 	}
 	if l.Number == 0 {
 		return g.omit(name, "no number: the sources do not have it, or give it to several data blocks; a manifest can give it")
@@ -330,8 +330,11 @@ func (g *generator) typ(t *project.Type, id, name, of string) (structure, error)
 		s, err = g.structure(t.Members, id, name, of)
 	default:
 		e, ok := plctype.Lookup(*t)
-		if s = (structure{name: e.Go, count: 1}); !ok {
-			s.why = "the type " + quoted(t.Name) + " is not known"
+		if s = (structure{name: e.Go, count: 1}); ok {
+			break
+		}
+		if s.why = "the type " + quoted(t.Name) + " is not known"; t.Size() > 0 {
+			s.why = "Siemens does not document what is where in the " + strconv.Itoa(t.Size()) + " bytes of the type " + t.Name
 		}
 	}
 	if err != nil || s.why != "" {

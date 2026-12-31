@@ -32,7 +32,7 @@ func Read(inputs ...Input) (*Project, error) {
 type limits struct{ bytes, parts int }
 
 func readWithin(most limits, inputs []Input) (*Project, error) {
-	r := &reader{p: &Project{types: map[string]int{}, blocks: map[string]int{}, numbers: map[int]int{}}, most: most, texts: map[string]string{}}
+	r := &reader{p: &Project{types: map[string]int{}, named: map[string]int{}, blocks: map[string]int{}, numbers: map[int]int{}}, most: most, texts: map[string]string{}}
 	total := 0
 	for i, in := range inputs {
 		r.pos = Position{Source: in.Name, Line: 1}
@@ -74,6 +74,7 @@ type reader struct {
 	said  int      // bytes of the paths of issues
 	parts int
 	texts map[string]string // of each block and type, by kind and folded name
+	lost  map[string]bool   // folded names of the types that were left out
 }
 
 func (r *reader) fail(kind error, format string, args ...any) error {
@@ -182,6 +183,11 @@ func (r *reader) source(text string) error {
 				return err
 			}
 		case t.word("TYPE"):
+			if ok, err := r.namedTypes(pos); err != nil {
+				return err
+			} else if ok {
+				continue
+			}
 			u, ok, err := r.userType(pos)
 			if err != nil {
 				return err
@@ -323,6 +329,33 @@ func (r *reader) dataBlock(pos Position) (b DataBlock, err error) {
 	return b, nil
 }
 
+// lose keeps the name of a type that is left out: the project has one, and nothing about
+// it is known.
+func (r *reader) lose(name string) {
+	if r.lost == nil {
+		r.lost = map[string]bool{}
+	}
+	r.lost[fold(name)] = true
+}
+
+// leaveType goes to the end of the TYPE that started at pos, and returns the names in it
+// that have a colon after them: those of its types are among them.
+func (r *reader) leaveType(pos Position) (names []string, err error) {
+	var last token
+	for t := r.take(); !t.word("END_TYPE"); t = r.take() {
+		if t.kind == tokEOF {
+			r.pos = pos
+			return nil, r.fail(ErrSyntax, "TYPE without END_TYPE")
+		}
+		if t.is(":") && (last.kind == tokName || last.kind == tokWord) {
+			names = append(names, last.text)
+		}
+		last = t
+	}
+	r.accept(";")
+	return names, nil
+}
+
 // userType reads a type. ok is false for one that is no structure, which is left
 // out.
 func (r *reader) userType(pos Position) (u UserType, ok bool, err error) {
@@ -343,13 +376,10 @@ func (r *reader) userType(pos Position) (u UserType, ok bool, err error) {
 			return u, false, r.fail(ErrSyntax, "a type without a structure")
 		}
 		r.in = ""
-		for t := r.take(); !t.word("END_TYPE"); t = r.take() {
-			if t.kind == tokEOF {
-				r.pos = pos
-				return u, false, r.fail(ErrSyntax, "TYPE without END_TYPE")
-			}
+		r.lose(u.Name)
+		if _, err := r.leaveType(pos); err != nil {
+			return u, false, err
 		}
-		r.accept(";")
 		return u, false, r.issue(pos, ReasonLeftOut, "TYPE "+strconv.Quote(cut(u.Name))+", which is no structure")
 	}
 	r.take()
@@ -415,6 +445,7 @@ var knownAttributes = map[string]bool{
 	"externalaccessible": true, "externalvisible": true, "externalwritable": true,
 	"setpoint": true, "uservisible": true, "userreadonly": true, "userdeletable": true, "hmireadonly": true, "codereadonly": true, // of XML files
 	"offset": true, "paddedsize": true, "version": true,
+	"published": true, // of named value types
 }
 
 // attributes reads a list in braces.
@@ -449,7 +480,8 @@ func (r *reader) attributes() (out []Attribute, err error) {
 	return out, nil
 }
 
-// value returns the text up to one of the ends, which it leaves, without comments.
+// value returns the text up to one of the ends, which it leaves, without comments. No
+// value goes past the end of a TYPE: the next one would be read again and again.
 func (r *reader) value(ends ...string) (string, error) {
 	var parts []string
 	size := 0
@@ -470,6 +502,9 @@ func (r *reader) value(ends ...string) (string, error) {
 				}
 				return strings.Join(parts, " "), nil
 			}
+		}
+		if t.word("END_TYPE") {
+			return "", r.fail(ErrSyntax, "%q expected, found %s", ends[0], t.describe())
 		}
 		r.scanner, r.pos.Line = ahead, t.line
 		switch t.kind {
@@ -565,34 +600,6 @@ func (r *reader) members(end string, depth int, retain bool) (ms []Member, err e
 	return ms, r.unique(ms)
 }
 
-// elementary has the names of the types with a value of their own, as TIA Portal
-// shows them, by every name that it takes for them.
-var elementary = map[string]string{
-	"bool": "Bool", "byte": "Byte", "word": "Word", "dword": "DWord", "lword": "LWord",
-	"sint": "SInt", "int": "Int", "dint": "DInt", "lint": "LInt",
-	"usint": "USInt", "uint": "UInt", "udint": "UDInt", "ulint": "ULInt",
-	"real": "Real", "lreal": "LReal",
-	"char": "Char", "wchar": "WChar", "string": "String", "wstring": "WString",
-	"s5time": "S5Time", "time": "Time", "ltime": "LTime", "date": "Date", "dtl": "DTL",
-	"time_of_day": "Time_Of_Day", "tod": "Time_Of_Day", "ltime_of_day": "LTime_Of_Day", "ltod": "LTime_Of_Day",
-	"date_and_time": "Date_And_Time", "dt": "Date_And_Time", "date_and_ltime": "LDT", "ldt": "LDT",
-}
-
-// hardware has the types of hardware identifiers, organisation blocks and
-// connections whose values are those of an elementary type, and that type, from
-// "Hardware data types (derived data types)" of the TIA Portal Information System
-// V20. EVENT_ANY and those of it are not here: Siemens derives them from AOM_IDENT,
-// which is not documented.
-var hardware = map[string]string{
-	"HW_ANY": "UInt", "HW_DEVICE": "UInt", "HW_DPMASTER": "UInt", "HW_DPSLAVE": "UInt", "HW_IO": "UInt", "HW_IOSYSTEM": "UInt",
-	"HW_SUBMODULE": "UInt", "HW_MODULE": "UInt", "HW_INTERFACE": "UInt", "HW_IEPORT": "UInt", "HW_HSC": "UInt", "HW_PWM": "UInt",
-	"HW_PTO": "UInt", "PORT": "UInt", "RTM": "UInt", "PIP": "UInt",
-	"OB_ANY": "Int", "OB_DELAY": "Int", "OB_TOD": "Int", "OB_CYCLIC": "Int", "OB_ATT": "Int", "OB_PCYCLE": "Int",
-	"OB_HWINT": "Int", "OB_DIAG": "Int", "OB_TIMEERROR": "Int", "OB_STARTUP": "Int",
-	"CONN_ANY": "Word", "CONN_PRG": "Word", "CONN_OUC": "Word", "CONN_R_ID": "DWord",
-	"DB_ANY": "UInt", "DB_WWW": "UInt", "DB_DYN": "UInt",
-}
-
 // The longest strings, and the length of one without a length.
 const (
 	maxString     = 254
@@ -637,10 +644,8 @@ func (r *reader) typeName() (t Type, err error) {
 		return t, nil
 	}
 	t.Kind = KindSystem
-	if e, ok := elementary[fold(t.Name)]; ok {
-		t.Kind, t.Name = KindElementary, e
-	} else if h := strings.ToUpper(t.Name); hardware[h] != "" {
-		t.Kind, t.Name = KindElementary, h
+	if k := t.known(); k != nil {
+		t.Kind, t.Name = k.kind, k.name
 	}
 	if t.Kind == KindElementary && (t.Name == "String" || t.Name == "WString") {
 		t.Length = defaultString

@@ -30,16 +30,18 @@ Package `project` reads files and knows nothing else:
 - **Block numbers and tag addresses are in the XML only.** For source files a manifest gives the numbers.
 - **Offsets in an XML file are kept and not used.** An export with `WithReadOnly` has them. They are in the attribute `Offset` of a member as the file has it, and no layout becomes `verified` by them: no such export that may be redistributed was found, and what the number counts from for a member of a structure is not documented.
 - **Offsets are computed** for standard access by Siemens' documented rules, and are not facts about a controller until something confirms them (`Layout.State`).
-- **Rules without a measured case:** an array of several dimensions whose rows have an odd number of single bytes, and the length of a block that is declared of a type with an odd length. Both follow the documented text.
-- **Types without a known size** make the whole block `declared`: `EVENT_ANY` and its kind, OPC UA types, and system types such as `IEC_TIMER`.
+- **Rules without a measured case:** an array of several dimensions whose rows have an odd number of single bytes, and the length of a block that is declared of a type with an odd length, also of a system type such as `IEC_SCOUNTER`. Both follow the documented text.
+- **System types such as `IEC_TIMER` have a length and no inside.** Siemens documents how long 21 of them are and not what is where in them. Members after one have their place; its own values are not read and are not guessed. No measured data block with standard access has one, so the places after it rest on that page and the rule for structures. A manifest with the offsets of TIA Portal confirms them. No value of a data block with one is written by generated code: what is not understood refuses ([ADR 0004](docs/adr/0004-writes-from-generated-code.md), point 7).
+- **Types without a known size** make the whole block `declared`: `TON_TIME`, those of technology objects, pointers and parameter types. [docs/DATA-TYPES.md](docs/DATA-TYPES.md) has every type of STEP 7 V20 with what is done with it, or why not.
+- **Named value types** (`.nvt`, S7-1500) are read after the documented syntax; no file that TIA Portal wrote was at hand. Those in a `NAMESPACE` are left out, and so is a `TYPE` in which one declaration is not understood.
 - **Blocks of more than 64 KiB** get no layout.
 - **Start values are text.** They are not decoded or checked against their type.
-- **Function blocks are left out**, and instance data blocks with them: one in a source file has no members, one in an XML file is among the issues only. The same holds for blocks of a type of the controller, such as `IEC_TIMER`.
+- **Function blocks are left out**, and instance data blocks with them: one in a source file has no members, one in an XML file is among the issues only.
 - **Constants** as array limits or string lengths have a value only when a tag table of the project gives it as a whole number, such as 40. Otherwise such an array is not taken apart.
 - **Comments.** Of a comment in several languages the first that is not empty is kept. Comments of single array elements are left out. Their attributes, and those of a member of a type where the type is used, are not in the model; `Issues` has each one that restricts access.
 - **A block with know-how protection** gets no layout: an export shows its public interface only.
 - **A project is not a proof.** Nothing says that a controller runs what the files declare.
-- **Evidence.** The names, types and start values of 50 data blocks, and the 624 offsets of 29 of them with standard access, agree with [s7-ground-truth](testdata/project/README.md), whose sources its generator wrote. Three source files and 16 XML files of real projects, the latter of TIA Portal V16 and V18, are in the tests. The files of eight more public projects were read once and are not kept ([ADR 0001](docs/adr/0001-project-model.md)). They are of TIA Portal V15 to V21; the member format v2 of V14 SP1 is read by its description only. No export was made for this project.
+- **Evidence.** The names, types and start values of 50 data blocks, and the 663 offsets of 31 of them with standard access, agree with [s7-ground-truth](testdata/project/README.md), whose sources its generator wrote. Three source files and 16 XML files of real projects, the latter of TIA Portal V16 and V18, are in the tests. The files of eight more public projects were read once and are not kept ([ADR 0001](docs/adr/0001-project-model.md)). They are of TIA Portal V15 to V21; the member format v2 of V14 SP1 is read by its description only. No export was made for this project.
 
 ## Generated code
 
@@ -62,7 +64,7 @@ Packages `gen` and `typed`:
 - **Whole data blocks and their members have names, single elements and members of structures have none.** An array or a structure is read as a whole.
 - **PLC tags of a structure**, and addresses past the process image (`:P`), get no name.
 - **No batch.** Each `Read` is a call of its own; `Client.ReadItems` puts several places into one request. Each `Write` takes three requests, so it is for set points and commands, and not for fast control.
-- **Evidence of reads.** The 511 values of the 24 data blocks with a layout that the kept code has are read from Snap7's server, from python-snap7's and from our own. The servers hold bytes and know no types, so this shows places and decoding, and not what a CPU does. No controller took part.
+- **Evidence of reads.** The 533 values of the 25 data blocks with a layout that the kept code has are read from Snap7's server, from python-snap7's and from our own. The servers hold bytes and know no types, so this shows places and decoding, and not what a CPU does. No controller took part.
 
 ## Decision points: what has none
 

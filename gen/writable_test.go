@@ -557,7 +557,7 @@ func TestMarker(t *testing.T) {
 	number := func(p *project.Project) *project.Manifest { return numbers(t, p) }
 	for name, test := range map[string]struct{ block, want string }{
 		"computed":   {`STRUCT a : Int; LayoutMarker : Array[0..4] of DWord; END_STRUCT;`, "computed"},
-		"no offsets": {`STRUCT a : Int; b : IEC_TIMER; LayoutMarker : Array[0..4] of DWord; END_STRUCT;`, "no offsets"},
+		"no offsets": {`STRUCT a : Int; b : TON_TIME; LayoutMarker : Array[0..4] of DWord; END_STRUCT;`, "no offsets"},
 	} {
 		p := read(t, text("DATA_BLOCK A"+std+test.block+" END_DATA_BLOCK"))
 		if _, err := gen.Marker(p, number(p), "A"); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want) {
@@ -652,4 +652,35 @@ func FuzzWritable(f *testing.F) {
 			t.Fatalf("%q can be written, at byte %d", name, at)
 		}
 	})
+}
+
+// Something that is not understood in a named value type refuses a write to a data block
+// that uses the type, wherever the type is in its file, and changes the marker.
+func TestNamedTypeInWritable(t *testing.T) {
+	sources, m := drive(t)
+	use := func(typ, declared string) []project.Input {
+		in := change(t, sources, "Number : USInt;", "Number : "+typ+";")
+		return append(in, project.Input{Name: "n.nvt", Data: []byte("TYPE nvtA : Int ( A := 1 ); " + declared + " END_TYPE")})
+	}
+	const plain = `nvtF : USInt ( X := 1 );`
+	words, err := gen.Marker(read(t, use(`"nvtF"`, plain)), m, "Drive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := read(t, use(`"nvtF"`, `{ ReadOnlyForExternals := 'TRUE' } `+plain))
+	if len(p.Issues) != 1 || p.Issues[0].In != "nvtF" {
+		t.Fatalf("%v", p.Issues)
+	}
+	other, err := gen.Marker(p, m, "Drive")
+	if err != nil || other == words {
+		t.Errorf("the marker does not have what is not understood in the type: %v", err)
+	}
+	if _, err := gen.Generate(p, m, gen.Options{Package: "p", Writable: []string{"Drive.Setpoint"}}); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "not understood") {
+		t.Errorf("%v", err)
+	}
+	// It is no type for the marker.
+	p = read(t, append(change(t, sources, "Array[0..4] of DWord", "Array[0..4] of &quot;nvtD&quot;"), project.Input{Name: "n.nvt", Data: []byte("TYPE nvtD : DWord ( X := 1 ); END_TYPE")}))
+	if _, err := gen.Marker(p, m, "Drive"); err == nil || !strings.Contains(err.Error(), "its last member is not") {
+		t.Errorf("%v", err)
+	}
 }

@@ -65,7 +65,7 @@ func TestTruth(t *testing.T) {
 				blocks, values = blocks+1, values+b.Values
 			}
 		}
-		if blocks != 24 || values < 500 {
+		if blocks != 25 || values != 533 {
 			t.Errorf("%d values in %d data blocks compared", values, blocks)
 		}
 	}

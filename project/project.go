@@ -72,9 +72,12 @@ type Project struct {
 	Types   []UserType  `json:"types"`  // in the order of the sources
 	Blocks  []DataBlock `json:"blocks"` // in the order of the sources
 	Tables  []TagTable  `json:"tables"` // in the order of the sources
-	Issues  []Issue     `json:"issues"` // what was not understood or left out
+	// NamedTypes are the named value types of an S7-1500, in the order of the sources.
+	NamedTypes []NamedType `json:"namedTypes,omitempty"`
+	Issues     []Issue     `json:"issues"` // what was not understood or left out
 
 	types     map[string]int // by folded name
+	named     map[string]int
 	blocks    map[string]int
 	tags      map[string]*Tag
 	constants map[string]*Constant
@@ -186,19 +189,11 @@ const (
 type Type struct {
 	Kind       Kind        `json:"kind"`
 	Name       string      `json:"name,omitempty"`
+	Of         string      `json:"of,omitempty"`         // the type of the values, when Name is a NamedType
 	Length     int         `json:"length,omitempty"`     // of a String or WString, 254 when not declared; 0 when not known
 	LengthText string      `json:"lengthText,omitempty"` // the constant that has the length, when its value is not known
 	Dimensions []Dimension `json:"dimensions,omitempty"`
 	Members    []Member    `json:"members,omitempty"`
-}
-
-// Base returns the name of the type whose values a type has: UInt for HW_IO, and
-// the type itself for the others with a value of their own.
-func (t Type) Base() string {
-	if base, ok := hardware[t.Name]; ok {
-		return base
-	}
-	return t.Name
 }
 
 // Dimension has the limits of one index of an array. When a limit is not a

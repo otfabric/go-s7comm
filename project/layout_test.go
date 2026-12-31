@@ -52,18 +52,6 @@ func TestGroundTruthLayout(t *testing.T) {
 			}
 			continue
 		}
-		if strings.HasPrefix(want.Name, "GT_SysTypes") {
-			// Of types whose size Siemens does not document. All are named.
-			if l.State != project.StateDeclared || len(l.Notes) == 0 || l.Digest != "" {
-				t.Errorf("%s: %+v", want.Name, l)
-			}
-			for _, n := range l.Notes {
-				if n.Reason != project.ReasonSystemType || !slices.Contains([]string{"EVENT_ANY", "OPC_UA_ByteStringActualLength", "OPC_UA_LocalizedTextEncodingMask"}, n.Text) {
-					t.Errorf("%s: %s", want.Name, n)
-				}
-			}
-			continue
-		}
 		blocks++
 		if l.State != project.StateComputed || l.Size != want.Size || len(l.Digest) != 64 {
 			t.Errorf("%s: state %s, %d bytes, want %d; %v", want.Name, l.State, l.Size, want.Size, l.Notes)
@@ -97,7 +85,7 @@ func TestGroundTruthLayout(t *testing.T) {
 			t.Errorf("%s with a manifest: %+v", want.Name, l)
 		}
 	}
-	if blocks != 29 || values != 624 || optimized != 19 {
+	if blocks != 31 || values != 663 || optimized != 19 {
 		t.Errorf("%d blocks with %d values, %d optimized", blocks, values, optimized)
 	}
 }
@@ -152,7 +140,7 @@ func TestLayoutRules(t *testing.T) {
 }
 
 func TestLayoutNotes(t *testing.T) {
-	const types = "TYPE T STRUCT x:Int; y:IEC_TIMER; END_STRUCT END_TYPE TYPE E STRUCT END_STRUCT END_TYPE TYPE U STRUCT w:WString; END_STRUCT END_TYPE\n"
+	const types = "TYPE T STRUCT x:Int; y:TON_TIME; END_STRUCT END_TYPE TYPE E STRUCT END_STRUCT END_TYPE TYPE U STRUCT w:WString; END_STRUCT END_TYPE\n"
 	for name, c := range map[string]struct {
 		src    string
 		family project.Family
@@ -162,7 +150,7 @@ func TestLayoutNotes(t *testing.T) {
 		"not stated, S7-300":         {"DATA_BLOCK B STRUCT a:Int; END_STRUCT", project.FamilyS7300, nil},
 		"not stated, S7-400":         {"DATA_BLOCK B STRUCT a:Int; END_STRUCT", project.FamilyS7400, nil},
 		"optimized":                  {"DATA_BLOCK B {S7_Optimized_Access:='TRUE'} STRUCT a:Int; END_STRUCT", "", []string{`optimized "B" optimized access: the controller arranges the members`}},
-		"each type once, and all":    {"DATA_BLOCK B" + std + "STRUCT a:T; b:Array[0..9] of T; c:Struct d:N; END_STRUCT; END_STRUCT", "", []string{`system-type "T" y IEC_TIMER`, `system-type "B" c.d N`}},
+		"each type once, and all":    {"DATA_BLOCK B" + std + "STRUCT a:T; b:Array[0..9] of T; c:Struct d:N; END_STRUCT; END_STRUCT", "", []string{`system-type "T" y TON_TIME`, `system-type "B" c.d N`}},
 		"type that no source has":    {`DATA_BLOCK B` + std + `STRUCT a:"N"; END_STRUCT`, "", []string{`missing-type "B" a N`}},
 		"instance of a block":        {`DATA_BLOCK B` + std + `"FB"`, "", []string{`missing-type "B" FB`}},
 		"constants":                  {"DATA_BLOCK B" + std + "STRUCT a:Array[0..N] of Int; b:String[N]; END_STRUCT", "", []string{`constant "B" a Array[0..N]`, `constant "B" b String`}},
@@ -312,7 +300,7 @@ func TestManifestDoesNotFit(t *testing.T) {
 		t.Error("a layout of a block that is not there")
 	}
 	// A block whose offsets cannot be computed: what is given is still checked for its names.
-	q := read(t, text("DATA_BLOCK B"+std+"STRUCT a : IEC_TIMER; END_STRUCT; END_DATA_BLOCK"))
+	q := read(t, text("DATA_BLOCK B"+std+"STRUCT a : TON_TIME; END_STRUCT; END_DATA_BLOCK"))
 	if _, err := q.Layout("B", &project.Manifest{Blocks: []project.ManifestBlock{{Name: "B", Offsets: []project.GivenOffset{{Path: "b"}}}}}); !errors.Is(err, project.ErrManifest) {
 		t.Errorf("%v", err)
 	}
