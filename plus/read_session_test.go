@@ -139,7 +139,8 @@ func TestReadLongRequests(t *testing.T) {
 }
 
 // How many requests a CPU can cause that refuses all of them: one for each
-// request that has several variables, and one for each variable alone.
+// request that has several variables, one for each variable alone, and one for the
+// access level.
 func TestReadRequestsOfARefusingCPU(t *testing.T) {
 	p := ints(45)
 	s, program := p.browsed(t)
@@ -153,7 +154,7 @@ func TestReadRequestsOfARefusingCPU(t *testing.T) {
 			t.Error(r)
 		}
 	}
-	if log := p.requests(); len(log) != 3+45 {
+	if log := p.requests(); len(log) != 3+45+1 || log[48] != "level" {
 		t.Errorf("%d requests: %q", len(log), log)
 	}
 
@@ -309,7 +310,7 @@ func TestReadOutcomes(t *testing.T) {
 	if err != nil || strings.Count(outcomes(results), "code -61") != 3 {
 		t.Error(outcomes(results), err)
 	}
-	if log := p.requests(); !slices.Equal(log, []string{all}) {
+	if log := p.requests(); !slices.Equal(log, []string{all, "level"}) {
 		t.Errorf("requests: %q", log)
 	}
 	if refused := (*RefusedError)(nil); !errors.As(results[0].Err, &refused) || refused.Return&0xFFFF != 0xFFC3 || refused.Request != "GetMultiVariables" {
@@ -375,6 +376,7 @@ func TestReadStale(t *testing.T) {
 				}
 			}
 			// A Program that is made now has the right variables again.
+			p.change(func() { p.names[2], p.kinds[2] = "D2", typeOfBlock })
 			if program, err = s.Browse(t.Context()); err != nil {
 				t.Fatal(err)
 			}

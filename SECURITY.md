@@ -32,6 +32,17 @@ Classic S7comm runs over ISO-on-TCP (port 102) with no authentication and no enc
 - **Writes act on a running process**: `WriteArea`, `WriteDB`, `WriteBit` and `WriteDBBit` change PLC memory immediately. Validate addresses and values in your application, and test against a simulator rather than production equipment
 - `UploadBlock` and `ReadDiagBuffer` return program code and diagnostic history; treat the results as sensitive
 
+### S7commPlus: the connection, and access to the CPU
+
+In module `plus`, the security of the connection and access to the CPU are two things, and neither stands for the other:
+
+| | Question | Where | It does not say |
+|---|---|---|---|
+| Connection | Is the traffic protected by TLS, and was the certificate of the other end checked | `plus.Session.Info`, with `CertificateChecked` | What the CPU allows this client |
+| Access | Which access level does the CPU advertise for this session | `plus.Session.Access` | Who the CPU is, whether anybody is in between, or what it does allow in fact |
+
+The module does not log in, has no field for a password and does not try another way when a CPU wants a login. "Full access" in `plus.Session.Access` means that the CPU says it has no protection, and so asks nobody for a password.
+
 ### The Test Server
 
 Package `server` lets anyone who reaches its port read and write all of its memory, like the protocol itself, unless the application decides otherwise at its decision points (below). It is for tests: bind it to loopback or an isolated test network. `MaxConnections` (default 32), `HandshakeTimeout` (5 s) and `IdleTimeout` (off by default) bound what one peer can hold: a connection takes one of `MaxConnections` only once `Admit` allowed it, and the connections in their handshake are bounded apart (as many as `MaxConnections`, at least 4, at most `MaxHandshakesPerSource` of them from one source: an IPv4 address, or an IPv6 /64, which holds every address one host can take; by default an eighth of them, at least 1, so it takes 8 sources to fill them), each for at most `HandshakeTimeout`, `Admit` included; `IdleTimeout` also closes a connection that does not take its answers; set `IdleTimeout` on a shared network. Its request decoders and handler are fuzzed.

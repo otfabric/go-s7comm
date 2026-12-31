@@ -17,6 +17,13 @@
 // consistency check, and no guarantee that the program is the same: Session.Read
 // says what it misses. The values of one Read are not of one moment.
 //
+// Session.Access gives the access level that the CPU advertises. That is about
+// authorization in the CPU, and apart from the certificate and the connection, which
+// are in Session.Info. This package does not log in, and has no option for a
+// password. When Browse or Read get nothing because the CPU refuses, and its level
+// says that a login is needed, the error is ErrAuthenticationRequired. Nothing else
+// is tried then.
+//
 // There is no function for polling and no subscription. The example of
 // Session.Read with the name Poll has a loop to copy, and the README says how
 // many requests a round takes.
@@ -38,7 +45,8 @@
 // tested with a real CPU, and no recording of a whole TLS session was available.
 // Its decoders were tested with single recorded replies of CPUs, by the word of
 // the projects that published them: seven for browsing, whose kind of session is
-// not known, and nine for reading, four of them said to be over TLS. It
-// interoperates with a simulator, the test server of one of these projects,
-// which share their ancestry. The README says what each part rests on.
+// not known, and nine for reading, four of them said to be over TLS, and two with an
+// access level, both in sessions with a session key. It interoperates with a
+// simulator, the test server of one of these projects, which share their ancestry.
+// The README says what each part rests on.
 package plus

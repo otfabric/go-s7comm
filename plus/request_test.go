@@ -109,7 +109,7 @@ func TestLateReply(t *testing.T) {
 				}
 				n := c.expect(wire.FuncExplore)
 				next <- n
-				c.reply(n, programOf(""))
+				c.reply(n, programOf(dataBlock(1)))
 				project{}.serve(c)
 			})
 			cancelled(t, s, asked)
@@ -125,7 +125,7 @@ func TestLateReply(t *testing.T) {
 				return
 			}
 			p, err := s.Browse(t.Context())
-			if err != nil || len(p.Blocks) != 0 || s.Err() != nil {
+			if err != nil || len(p.Blocks) != 1 || s.Err() != nil {
 				t.Fatalf("%+v, %v; the session: %v", p, err, s.Err())
 			}
 			// Both counters have gone one further, as if there had been no cancel.
@@ -160,6 +160,9 @@ func TestLimitGoesDownAgain(t *testing.T) {
 				close(asked)
 				<-answer
 				c.reply(r, refused)
+				if !late {
+					c.reply(c.expect(wire.FuncGetVarSubStreamed), refused)
+				}
 				<-over
 				for range 2 {
 					c.send(append(unhex("7202ffff"), make([]byte, 0xFFFF)...))
@@ -199,7 +202,7 @@ func TestSequenceWraps(t *testing.T) {
 			got = append(got, r.sequence)
 			answer := refused
 			if r.function == wire.FuncExplore && binary.BigEndian.Uint32(r.payload) == wire.ProgramID {
-				answer = programOf("")
+				answer = programOf(dataBlock(1))
 			}
 			c.reply(r, answer)
 		}
@@ -210,12 +213,12 @@ func TestSequenceWraps(t *testing.T) {
 	s.turn <- struct{}{}
 	s.sequence = 0xFFFD
 	<-s.turn
-	if _, err := s.Browse(t.Context()); err != nil { // six requests
+	if _, err := s.Browse(t.Context()); err != nil { // eight requests
 		t.Error(err)
 	}
 	_ = s.Close()
 	<-done
-	if want := []uint16{0xFFFD, 0xFFFE, 0xFFFF, 0, 1, 2, 3}; !slices.Equal(got, want) {
+	if want := []uint16{0xFFFD, 0xFFFE, 0xFFFF, 0, 1, 2, 3, 4, 5}; !slices.Equal(got, want) {
 		t.Errorf("%x, want %x", got, want)
 	}
 }

@@ -365,8 +365,12 @@ func Value[T any](r Result) (T, error) {
 // the one that it runs. The README has the details.
 //
 // Read itself fails, with no results, when ctx or the session ends, and with
-// ErrLimit when there is too much to read. When ctx ends, it does what is
-// written for Browse.
+// ErrLimit when there is too much to read. It also fails when no value came, the
+// CPU refused at least one variable, and the CPU advertises AccessNone: Read asks
+// for the access level then, and the error is ErrAuthenticationRequired with the
+// first refusal. At any other level, known or not, each variable has its own
+// error, and Session.Access may help to understand them. When ctx ends, it does
+// what is written for Browse.
 func (s *Session) Read(ctx context.Context, variables ...*Variable) ([]Result, error) {
 	results, err := newReader(s, variables).read(ctx)
 	if err != nil {
@@ -417,6 +421,11 @@ func (r *reader) read(ctx context.Context) ([]Result, error) {
 		case r.goesOn(err): // the CPU refused the description, or it cannot be read
 			r.results[i] = Result{Err: fmt.Errorf("%w: %w", ErrStale, err)}
 		default:
+			return nil, err
+		}
+	}
+	if reason := noValue(r.results); reason != nil {
+		if err := r.needsLogin(ctx, reason); err != nil {
 			return nil, err
 		}
 	}

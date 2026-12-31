@@ -6,7 +6,7 @@ Sessions with S7-1200 and S7-1500 CPUs over S7commPlus, in Go. A module of its o
 go get github.com/otfabric/go-s7comm/plus
 ```
 
-**What it does today:** it opens a session over TLS, checks the certificate of the CPU, keeps the session and closes it. In a session it browses the names, types and settings of data blocks and tags, and reads values of data blocks by their names. It does not write, log in with a password, subscribe, or read tags. What is next is in [ADR 0002](../docs/adr/0002-s7commplus-profile.md).
+**What it does today:** it opens a session over TLS, checks the certificate of the CPU, keeps the session and closes it. In a session it browses the names, types and settings of data blocks and tags, reads values of data blocks by their names, and reports the access level that the CPU advertises. It does not write, [log in](#access), subscribe, or read tags. What is next is in [ADR 0002](../docs/adr/0002-s7commplus-profile.md).
 
 **It is experimental.** The API and the behaviour may change in any version, and none is released yet.
 
@@ -39,6 +39,41 @@ Exactly one of these must be set. Without one, `Dial` fails and sends nothing.
 
 A `CertificateError` has the certificate that was refused and its digest. Compare the digest with the certificate in the project before you pin it.
 
+`Session.Info` has the certificate, and `CertificateChecked`, which is false with `InsecureAcceptAnyCertificate`.
+
+### Access
+
+What a CPU allows is another question than who it is. The certificate says nothing about access, and the access level says nothing about the connection:
+
+```go
+access, err := session.Access(ctx)
+if err != nil {
+	return err
+}
+fmt.Println("certificate checked:", session.Info().CertificateChecked)
+fmt.Println("the CPU advertises:", access)
+```
+
+| `Access.Level` | Number | What Siemens says of the level with this number, without a password |
+|---|---|---|
+| `AccessFull` | 1 | No protection |
+| `AccessRead` | 2 | The hardware configuration and the blocks can be read |
+| `AccessHMI` | 3 | Only HMI access and the reading of diagnostic data |
+| `AccessNone` | 4 | Not even HMI access |
+| `AccessUnknown` | any other, 0 included | The number is in `Access.Number`. Take it for no permission: what it means is not documented |
+
+When the CPU refuses to say, or answers with something that is no level, there is an error that matches `ErrNoAccessLevel`, and no level. That is not `AccessUnknown`, for which there was an answer. The zero value of `Access` is no level either.
+
+**This module does not log in.** It has no parameter, field or option for a password, and when a CPU wants one it tries nothing else: no session key, no older form of login, no classic S7comm. When `Browse` gets no list, an empty one, or not one type, or `Read` not one value, because the CPU refused, they ask for the level. At `AccessNone` the error is `ErrAuthenticationRequired`, with the refusal in it. At any other level, or when the level is not known, the refusal stands alone: no code of a refusal is taken for a missing login. An item that is refused beside others that are not keeps its own error, at any level.
+
+**The level is what the CPU advertises, and no more:**
+
+- It is not verified. A CPU may refuse what its level seems to allow, and allow what it does not (`TestAccessLimitationNotVerified`).
+- It is that of one moment and of one session. Nothing tells when it changes (`TestAccessLimitationOfOneMoment`).
+- That these numbers are Siemens' numbers is known from other implementations only.
+
+Password authentication is deferred until there is enough evidence for it. It is not supported, and not excluded for good: [ACCESS.md](ACCESS.md) has what is known, and what would reopen it.
+
 ### Browsing
 
 ```go
@@ -61,6 +96,8 @@ for _, block := range program.Blocks {
 - **Blocks:** the objects of the program that the CPU lists, with their class, name and number. A data block also has its `Type`, with the members. Other blocks have their name only.
 - **Areas:** inputs, outputs, bit memory, counters and timers, with the tags as members.
 - **Members:** the name, the number in the type, the data type, the dimensions of an array, the declared length of a text, the type of a structure, and two fields with settings. An array is one member: its elements are not listed.
+
+A list without a block is an error, `ErrNoBlocks`: a CPU may have its reasons for not showing them.
 
 **Look at `Err`** of blocks, areas and members. It says what the CPU refused, or what this module does not understand. The fields that are filled in are as the CPU sent them. Where this module knows that something is missing, there is an `Err` and not just an empty field.
 
@@ -86,7 +123,7 @@ value, err := plus.Value[float32](results[0]) // each has a value or an error of
 
 `Program.Variable` finds a variable by its name: the data block, and the members with points between them. An element of an array has its indices in brackets, with a comma between them, as the program declares them: `Motor.matrix[1,-2]`. A name with a point or an opening bracket in it has to be in quotation marks. Upper and lower case count. A `Variable` does not change, and may be used again.
 
-`Session.Read` reads any number of them and gives a `Result` for each. What the CPU refuses, and what is not understood, has an error there and does not take the others with it. If a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone.
+`Session.Read` reads any number of them and gives a `Result` for each. What the CPU refuses, and what is not understood, has an error there and does not take the others with it. If a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. When nothing comes at all because the CPU refuses, there is one more request, for the [access level](#access).
 
 **The values are not of one moment.** A request has 20 variables at most, and more take several requests. The values of one request need not be of one moment either: a source says that a CPU works on it for more than one cycle.
 
@@ -171,6 +208,9 @@ TLS is the only kind of session here. When it cannot be opened, the program gets
 | `ErrSessionKey` | The CPU sent a frame of the form that is protected with a session key. This does not show what else it supports |
 | `ErrCertificate`, `CertificateError` | The certificate is not accepted |
 | `RefusedError` | The CPU refused a request; it has the return value |
+| `ErrAuthenticationRequired` | From `Browse` and `Read`: the CPU refused everything or listed nothing, and advertises `AccessNone`. This module does not log in |
+| `ErrNoAccessLevel` | From `Session.Access`: the CPU did not say which level it has |
+| `ErrNoBlocks` | From `Browse`: the CPU listed no block |
 | `ErrNoType` | In `Err` of a data block: the CPU names no type for it |
 | `ErrName`, `ErrUnsupported` | From `Program.Variable`: there is no such variable, or this module does not read it |
 | `ErrStale`, `ErrValue` | In a `Result`: the CPU does not describe the variable as it did for `Browse`; or what came is no value of its type |
@@ -189,7 +229,7 @@ These are different things, and none stands for another:
 |---|---|
 | Validation with a real controller | **none**, over TLS or otherwise |
 | Recording of a whole session over TLS | **none** that we know of |
-| Recorded single replies of CPUs, by the word of the projects that published them | seven for browsing, of one CPU, cut, TLS not known ([provenance](internal/wire/testdata/s7commplus-python/README.md)); nine for reading, of four CPUs, four of them said to be over TLS ([provenance](internal/wire/testdata/s7commplus-lean/README.md#recorded-replies-to-reads)) |
+| Recorded single replies of CPUs, by the word of the projects that published them | seven for browsing, of one CPU, cut, TLS not known ([provenance](internal/wire/testdata/s7commplus-python/README.md)); nine for reading, of four CPUs, four of them said to be over TLS ([provenance](internal/wire/testdata/s7commplus-lean/README.md#recorded-replies-to-reads)); two with an access level, of two CPUs, both in sessions with a session key ([provenance](ACCESS.md#the-access-level)) |
 | Interoperability with a simulator: the test server of s7commplus-python | tested; no independent evidence, because of the common origin |
 | What other projects say that they saw on CPUs, without the traffic | used, and named as such |
 | Source code of other implementations, and made-up cases of s7commplus-lean | used, and named as such |
@@ -206,6 +246,7 @@ The implementations are not independent of each other. s7commplus-python, s7comm
 | Creation of the session | What S7CommPlusDriver sends, without a client name and without a role. The test server accepts it, but does not look at what is in it |
 | Reply with the session, values, frames, reassembly | 2,286 of the 3,353 cases used here of the corpus of s7commplus-lean ([provenance](internal/wire/testdata/s7commplus-lean/README.md)); the test server |
 | Setup of the session, with the device name left empty | Source of the Python family, which says that CPUs refuse the name and that TIA Portal leaves it out as well. S7CommPlusDriver sends it. The test server accepts it |
+| Access level | One recorded request and two recorded replies, of sessions with a session key. That a session over TLS has the same: source of both lines. The test server accepts the request. [All of it](ACCESS.md) |
 | Closing the session | **The sources disagree.** See below |
 | System events | Source of both lines. S7CommPlusDriver calls its rule for which of them end a session a guess |
 
@@ -314,7 +355,7 @@ So is a recorded session, as a fixture for the tests, under these conditions:
 - **From a laboratory.** A CPU that controls nothing, with a project made for the recording, and nobody's production data in it. Do not record a plant for this.
 - **Authorized.** You may record the device, and whoever owns the recording agrees that it is published under a licence that this repository can use.
 - **Sanitized.** What is needed are the S7commPlus messages after TLS was removed, not the network traffic. Take out names, addresses, serial numbers and texts of the project, and say what was changed.
-- **Without secrets.** Do not send passwords, password hashes, private keys, certificates with their keys, TLS key logs or session keys, and nothing that is used in production, encrypted or not. Do not record a login. Decrypt on your side, and use a certificate and a project that you throw away afterwards.
+- **Without secrets.** Do not send passwords, password hashes, private keys, certificates with their keys, TLS key logs or session keys, and nothing that is used in production, encrypted or not. Do not record a login: such a recording needs an arrangement of its own with the maintainer first, because it holds what is needed to guess the password ([what it could be for](ACCESS.md#what-would-reopen-the-login)). Decrypt on your side, and use a certificate and a project that you throw away afterwards.
 
 Open an issue that describes the recording first, without attaching it. If a secret did get out, replace it: deleting the file does not take it back.
 
@@ -335,7 +376,7 @@ Open an issue that describes the recording first, without attaching it. If a sec
 | One value | 1 MiB in a reply. That is also what is asked for with one request |
 | All values of one `Read` | 16 MiB in the results. A date takes 24 octets there on a machine of 64 bits |
 | One request of `Read` | 20 variables, 900 octets |
-| Requests for values that one `Read` sends | 24,576. When a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. So a CPU that refuses 16,384 variables causes 17,204 requests: 820 with 20 variables, and one for each. 24,576 is with addresses so long that only two fit into a request |
+| Requests for values that one `Read` sends | 24,576. When a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. So a CPU that refuses 16,384 variables causes 17,204 requests: 820 with 20 variables, and one for each. 24,576 is with addresses so long that only two fit into a request. One more request, for the access level, follows when no value came |
 | Requests of the check in one `Read` | two for each block and one for each type on the way to a variable that gave a value |
 | Replies, types and members in one `Read` | as for one `Browse` |
 | Opening | `Config.OpenTimeout`, 10 s by default |

@@ -1,6 +1,6 @@
 # ADR 0002: S7commPlus, a first profile over TLS, in a module of its own
 
-- Status: Accepted (maintainer, 2026-12-30), as proposed. Question 5, a server under AGPL-3.0 in the harness, had no proposal and stays open: until it is answered none is used
+- Status: Accepted (maintainer, 2026-12-30), as proposed. Question 5, a server under AGPL-3.0 in the harness, had no proposal and stays open: until it is answered none is used. Slice 4 amended on 2026-12-31 by the maintainer (decision 4)
 - Date: 2026-12-30
 
 ## Context
@@ -45,6 +45,10 @@ Recorded traffic that anybody may use: a handful of captures of S7-1200 and S7-1
 2. **The session-key kind is not implemented, and not left for later.** It cannot be built without key material from Siemens software. That is not a gap in evidence that a recording could close.
 3. **The certificate of the CPU is checked.** The caller gives the certificate authority of the project, or pins a certificate. Accepting any certificate is a separate option with a name that says what it does, as for every protocol here (engineering ADR-0010).
 4. **A password is the user's own, and is given, never found.** Logging in to a protected CPU is part of the profile, after reading without one works. It is not read from a project file, not stored, not logged and not tried from a list. Its two forms are known only from the implementations above; it gets its own slice, and its own evidence.
+
+   **2026-12-31, decided by the maintainer: access-level reporting implemented; password authentication deferred pending sufficient evidence.** Module `plus` reports the access level that the CPU advertises for the session, and says when a login is needed. It has no password in any parameter, field or option, and nothing takes the place of the login: not classic S7comm, not a session key, not an older form. Password authentication is neither supported nor excluded for good. [What is known, and what would reopen it](../../plus/ACCESS.md#what-would-reopen-the-login): a login over TLS recorded from a CPU; what decides which of the two forms a CPU takes; what repeated failures lead to; a server that enforces the levels, or one of another origin.
+
+   The access level is about authorization in the CPU, and the certificate about who is at the other end of the connection (decision 3). Neither says anything about the other, and the API and the documents keep them apart.
 5. **Own code, in a module of its own:** `github.com/otfabric/go-s7comm/plus`, on go-cotp like the classic client, with no other dependency. The classic packages do not import it and do not change. A module of its own has its own version: the classic API can be frozen while this one is still at v0.
 6. **s7commplus-go is a peer, not a dependency.** It is two weeks old, it has the session-key kind with its keys inside, and this module takes no dependency without need ([AGENTS.md](../../AGENTS.md), rule 6). In the harness it is a client that was not written here.
 7. **Nothing is copied from sources under GPL or LGPL.** They are read for facts. The zlib dictionaries, which are for the contents of program blocks, are not taken: reading program blocks is outside the profile.
@@ -55,7 +59,7 @@ Recorded traffic that anybody may use: a handful of captures of S7-1200 and S7-1
    | 1 | Session: COTP connect to the S7commPlus TSAP, the start of TLS, the handshake, opening and closing the session, keep-alive, limits on every length | s7commplus-python's server; the corpus of s7commplus-lean for the decoders |
    | 2 | Browsing: the names, types and attributes that the CPU offers. Read only | the same; monindo's server as a second one if its licence is accepted (below) |
    | 3 | Typed reads by name, several in one request, with an outcome for each | the same, and the values of [s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth) as fixtures |
-   | 4 | Login with a password | the servers that have it |
+   | 4 | The access level that the CPU advertises, and an error when a login is needed. Login with a password: deferred on 2026-12-31 (decision 4) | two recorded replies of sessions with a session key; s7commplus-python's server, which reports a level and enforces none |
    | 5 | Polling of chosen names in the application; subscriptions of the protocol only if a server and a second client show the same thing | |
    | 6 | The names of a project ([ADR 0001](0001-project-model.md)) bound to what the CPU offers: generated code for optimized data blocks | twin of M3, and the servers above |
 
@@ -71,7 +75,7 @@ Recorded traffic that anybody may use: a handful of captures of S7-1200 and S7-1
 | 1 | TLS only, and the session-key kind refused for good | yes |
 | 2 | Own implementation, with s7commplus-go as a peer | yes |
 | 3 | A nested module `plus`, with its own version | yes. The other way is a package in this module, which then cannot reach v1 before S7commPlus is stable |
-| 4 | Login with a password in the profile (slice 4), although its form is known only from other implementations | yes, after slice 3 |
+| 4 | Login with a password in the profile (slice 4), although its form is known only from other implementations | yes, after slice 3. Deferred on 2026-12-31, see decision 4 |
 | 5 | An AGPL-3.0 server (monindo) as a container in the harness, run but not linked | to decide; the harness already runs Snap7 under LGPL the same way. Without it, the server side has one lineage |
 | 6 | Whether this work starts beside M1 and M2, or after M2 | beside them: slice 1 touches no classic code |
 
@@ -95,4 +99,5 @@ Recorded traffic that anybody may use: a handful of captures of S7-1200 and S7-1
 2. A test with a CPU or with PLCSIM Advanced. The project has neither.
 3. A second lineage on the server side with a licence that the harness can take (question 5).
 4. Whether S7CommPlusDriver builds and runs on Linux, amd64 and arm64: it ships OpenSSL as DLLs. Not checked.
-5. How the symbol checksum that a CPU sends is computed: the Python server sends 0 and says that it does not know.
+5. For a login with a password: [what would reopen it](../../plus/ACCESS.md#what-would-reopen-the-login).
+6. How the symbol checksum that a CPU sends is computed: the Python server sends 0 and says that it does not know.

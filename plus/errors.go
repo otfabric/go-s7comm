@@ -54,6 +54,21 @@ var (
 	// read it: there is no good evidence for how its value travels.
 	ErrUnsupported = errors.New("reading this variable is not supported")
 
+	// ErrAuthenticationRequired means that the CPU gave nothing, and advertises a
+	// level at which it gives no access without a login: AccessNone. This package
+	// does not log in, and tries no other way. The error is not derived from the
+	// code of a refusal, whose meaning is not documented: a CPU that refuses, and
+	// whose level is another one or not known, gives the RefusedError alone.
+	ErrAuthenticationRequired = errors.New("the CPU advertises no access without a login, and this package does not log in")
+
+	// ErrNoAccessLevel means that the CPU did not say which access level it has: it
+	// refused the request, or answered with something that is no level. That is not
+	// AccessUnknown, which is a level that the CPU did give.
+	ErrNoAccessLevel = errors.New("the CPU reports no access level")
+
+	// ErrNoBlocks means that the CPU listed no block at all. It does not say why.
+	ErrNoBlocks = errors.New("the CPU lists no block")
+
 	// ErrStale means that the CPU does not describe a variable, after its value
 	// was read, as it did for Browse, or does not describe it any more. The
 	// program was changed, most likely, and the value may be that of something

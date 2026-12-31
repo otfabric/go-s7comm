@@ -387,7 +387,8 @@ func TestBrowseFails(t *testing.T) {
 		"list of nothing":                 {project{explore: map[uint32]string{3: "00 00000000 05 00000000"}}.serve, ErrProtocol, false},
 		"list of another":                 {project{explore: map[uint32]string{3: "00 00000000 05" + dataBlock(1) + "00000000"}}.serve, ErrProtocol, false},
 		"list with another object beside": {project{explore: map[uint32]string{3: strings.Replace(programOf(""), "a2 00000000", "a2"+dataBlock(1)+"00000000", 1)}}.serve, ErrProtocol, false},
-		"list with a warning":             {project{explore: map[uint32]string{3: "05" + programOf("")[2:]}}.serve, nil, false},
+		"list with a warning":             {project{explore: map[uint32]string{3: "05" + programOf(dataBlock(1))[2:]}}.serve, nil, false},
+		"list without a block":            {project{explore: map[uint32]string{3: programOf("")}}.serve, ErrNoBlocks, false},
 		"types nested deeply":             {project{deep, first}.serve, ErrLimit, false},
 		"type that has itself":            {project{inItself, first}.serve, ErrLimit, false},
 		"connection lost":                 {func(p *cpu) { p.expect(wire.FuncExplore) }, ErrDisconnected, true},
@@ -396,7 +397,8 @@ func TestBrowseFails(t *testing.T) {
 			p.expect(wire.FuncGetMultiVariables)
 		}, ErrDisconnected, true},
 		"lost at a type": {func(p *cpu) {
-			p.reply(p.expect(wire.FuncExplore), programOf(""))
+			p.reply(p.expect(wire.FuncExplore), programOf(dataBlock(1)))
+			p.reply(p.expect(wire.FuncGetMultiVariables), typeID(1000))
 			p.expect(wire.FuncExplore)
 		}, ErrDisconnected, true},
 		"another reply": {func(p *cpu) {
@@ -526,7 +528,7 @@ func TestBrowseCancelled(t *testing.T) {
 		asked <- struct{}{}
 		<-answer
 		c.reply(r, programOf(dataBlock(1))) // too late
-		project{explore: map[uint32]string{wire.ProgramID: programOf("")}}.serve(c)
+		project{explore: map[uint32]string{wire.ProgramID: programOf(dataBlock(2))}}.serve(c)
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() { <-asked; cancel() }()
@@ -544,7 +546,7 @@ func TestBrowseCancelled(t *testing.T) {
 	}
 	close(answer)
 	p, err := s.Browse(t.Context())
-	if err != nil || len(p.Blocks) != 0 {
+	if err != nil || len(p.Blocks) != 1 || p.Blocks[0].Number != 2 {
 		t.Errorf("%+v, %v", p, err)
 	}
 }
@@ -711,7 +713,7 @@ func TestBrowseNotAType(t *testing.T) {
 func TestBrowseEmptyArea(t *testing.T) {
 	area := func(lists string) string { return "00 00000219 05 a1 90010000 837f 20 00 " + lists + " a2 00000000" }
 	for lists, good := range map[string]bool{"": true, "ab0000 ac0000": true, "ab0000": false, "ac0000": false} {
-		s := opened(t, pinned(), project{explore: map[uint32]string{wire.ProgramID: programOf(""), 0x90010000: area(lists)}}.serve)
+		s := opened(t, pinned(), project{explore: map[uint32]string{wire.ProgramID: programOf(dataBlock(1)), 0x90010000: area(lists)}}.serve)
 		p, err := s.Browse(t.Context())
 		if err != nil {
 			t.Fatal(err)

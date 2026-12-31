@@ -38,6 +38,8 @@ func TestRequests(t *testing.T) {
 			"00000003 00 01 01 00 00 02 8169 9359 01 00000000 00"},
 		{"Explore of everything", Explore(4, 0x3B3, 0x92000029, 0x80), "31 0000 04bb 0000 0004 000003b3 34" +
 			"92000029 00 01 01 00 00 00 8100 00000000 00"},
+		{"ReadAccessLevel", ReadAccessLevel(6, 0x3B3, 0x81), "31 0000 0586 0000 0006 000003b3 34" +
+			"000003b3 20 04 01 8e32" + qualifier + "0001 8101 00000000"},
 		{"ReadTypeID", ReadTypeID(5, 0x3B3, 0x8A0E0029, 2), "31 0000 054c 0000 0005 000003b3 34" +
 			"00000000 01 05 00 88d0b88029 02 9376 01" + qualifier + "02 00000000"},
 	}
@@ -227,7 +229,8 @@ func TestFunctionNames(t *testing.T) {
 	for f, want := range map[Function]string{
 		FuncCreateObject: "CreateObject", FuncDeleteObject: "DeleteObject", FuncSetMultiVariables: "SetMultiVariables",
 		FuncInitSSL: "InitSSL", FuncExplore: "Explore", FuncGetMultiVariables: "GetMultiVariables",
-		funcError: "Error", funcError2: "Error", 0x04CB: "function 0x04CB",
+		FuncGetVarSubStreamed: "GetVarSubStreamed",
+		funcError:             "Error", funcError2: "Error", 0x04CB: "function 0x04CB",
 	} {
 		if f.String() != want || f.IsError() != (want == "Error") {
 			t.Errorf("0x%04X: %s, error %v", uint16(f), f, f.IsError())

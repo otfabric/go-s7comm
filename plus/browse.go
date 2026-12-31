@@ -175,6 +175,12 @@ var areas = []struct {
 // when the program is larger than this package allows. It then returns no
 // Program.
 //
+// A list without any block is not a result: it fails with ErrNoBlocks. When the
+// CPU refuses the list, lists nothing, or refuses every type, Browse asks for the
+// access level too. At AccessNone the error is ErrAuthenticationRequired, with
+// what the CPU answered. At any other level, known or not, that answer stands
+// alone.
+//
 // It sends a request for each data block and each type, one after the other,
 // so a large program takes some thousands of round trips. A program that is
 // loaded into the CPU meanwhile may give a result that is partly old and partly
@@ -188,6 +194,11 @@ var areas = []struct {
 func (s *Session) Browse(ctx context.Context) (*Program, error) {
 	b := newBrowser(s)
 	p, err := b.program(ctx)
+	if reason := p.nothing(err); reason != nil {
+		if known := b.needsLogin(ctx, reason); known != nil {
+			err = known
+		}
+	}
 	if err != nil {
 		return nil, s.failed(ctx, "browse", err)
 	}
@@ -247,6 +258,9 @@ func (b *browser) program(ctx context.Context) (*Program, error) {
 	blocks, inside, err := blocksOf(objects)
 	if err != nil {
 		return nil, err
+	}
+	if len(blocks) == 0 {
+		return nil, ErrNoBlocks
 	}
 	p := &Program{Blocks: make([]Block, len(blocks)), Areas: make([]Area, len(areas))}
 	kinds := make([]uint32, len(blocks)) // the types of the blocks
