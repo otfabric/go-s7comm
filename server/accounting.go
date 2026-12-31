@@ -84,9 +84,15 @@ func (s *Server) closeApart(c io.Closer) {
 	s.startCloser()
 	go func() {
 		defer s.endCloser()
-		defer func() { _ = recover() }()
-		_ = c.Close()
+		closeHere(c)
 	}()
+}
+
+// closeHere closes c, an application's listener or connection, on the
+// caller's goroutine. A panic of its Close is recovered.
+func closeHere(c io.Closer) {
+	defer func() { _ = recover() }()
+	_ = c.Close()
 }
 
 // waitLibrary waits until no connection goroutine runs library code and

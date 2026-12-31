@@ -20,6 +20,10 @@ Minor release: Go code from a Siemens project (milestone M2.5). Every function o
 
 - **Package `project`: more in `Project.Issues`.** Attributes that restrict access and that a file gives for a member of a type where the type is used, or for one element of an array, were left out without a word. Each is now an issue. The model has them no more than before.
 
+### Fixed
+
+- **`server`: a panic in the `Close` of an application's listener could reach the caller of `Serve`.** `Server.Close` recovers it since v0.25.0, but `Serve` closes the listener too, and when it came first the panic was not recovered. Now it is in both places. Only a program that gives `Serve` a listener of its own whose `Close` panics can notice.
+
 ### Tests
 
 - 511 values of 24 data blocks of s7-ground-truth, read with generated code from Snap7's server, python-snap7's and our own, equal to the values of that set. No controller took part.

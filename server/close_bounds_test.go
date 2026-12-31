@@ -563,6 +563,40 @@ func TestAListenerCloseThatPanics(t *testing.T) {
 	})
 }
 
+// panickyFailingListener has no connections: Accept fails at once.
+type panickyFailingListener struct{ *panickyCloseListener }
+
+var errAccept = errors.New("accept failed")
+
+func (panickyFailingListener) Accept() (net.Conn, error) { return nil, errAccept }
+
+// Serve closes its listener too. When that Close panics, first or alone,
+// the panic is contained as in Close, and Serve returns its error.
+func TestAListenerCloseThatPanicsInServe(t *testing.T) {
+	for name, tc := range map[string]struct {
+		closed bool
+		want   error
+	}{
+		"after an error of Accept": {false, errAccept},
+		"of a closed server":       {true, ErrServerClosed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, err := New(Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = srv.Close() }()
+			if tc.closed {
+				_ = srv.Close()
+			}
+			ln := panickyFailingListener{&panickyCloseListener{pipeListener: newPipeListener()}}
+			if err := srv.Serve(t.Context(), ln); !errors.Is(err, tc.want) {
+				t.Errorf("Serve = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 // The lines about listeners: Close between two queued lines drops the
 // second, and counts it.
 func TestNoticesStopBetweenLines(t *testing.T) {
