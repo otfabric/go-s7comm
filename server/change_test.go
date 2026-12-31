@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -127,6 +128,7 @@ func TestReplaceUnderReads(t *testing.T) {
 					return
 				default:
 					_ = srv.Replace(dbs(i%5*10+8, byte(i), 1, 2))
+					runtime.Gosched() // the reader has its turn on one processor too
 				}
 			}
 		}()

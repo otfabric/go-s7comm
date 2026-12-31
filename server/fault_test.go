@@ -96,8 +96,9 @@ func TestFaults(t *testing.T) {
 					t.Errorf("the reason is %v", err)
 				}
 				must(t, srv.Close())
-				if len(ends) > 0 || srv.AbandonedCallbacks() > 0 {
-					t.Errorf("it ended again, %v; %d callbacks", <-ends, srv.AbandonedCallbacks())
+				waitAbandoned(t, srv) // Close does not wait for OnConnection, which may still be returning
+				if n := len(ends); n > 0 {
+					t.Errorf("it ended %d times more", n)
 				}
 			}
 		})
@@ -246,6 +247,10 @@ func TestFaultFunctionThatFails(t *testing.T) {
 	<-entered
 	readDB(t, other, 1, 0, 1)
 	must(t, srv.Close())
+	// The other connections may still be in the Close of their socket, which counts too.
+	for deadline := time.Now().Add(5 * time.Second); srv.AbandonedCallbacks() > 1 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	if n := srv.AbandonedCallbacks(); n != 1 {
 		t.Errorf("%d abandoned", n)
 	}
@@ -253,9 +258,7 @@ func TestFaultFunctionThatFails(t *testing.T) {
 		t.Error("the write succeeded")
 	}
 	close(release)
-	for srv.AbandonedCallbacks() > 0 {
-		time.Sleep(time.Millisecond)
-	}
+	waitAbandoned(t, srv)
 	if b := stored(t, srv); b[0] != 1 {
 		t.Errorf("memory % x: a write after Close", b)
 	}
