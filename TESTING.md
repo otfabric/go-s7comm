@@ -15,7 +15,8 @@
 | Interoperability | `make interop` | Docker, ports 1102, 2102 and 2103 free; without Docker it fails (`SNAP_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
 | Recorded traffic of real CPUs | part of `make test` | none; the captures are in `testdata/captures` | `ci.yml` (go-ci) |
 | Module [plus](plus/README.md): linters, tests, coverage | `make plus` | none | `ci.yml` (go-ci with `module-dir: plus`, and `make plus-coverage`); fuzzing and 386 in `extended.yml` |
-| Interoperability of module plus | `make plus-interop` | Docker; without it it fails (`S7PLUS_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
+| Its example with the names of a project, a module that is not released | `make plus-example`, part of `make plus` | none | `ci.yml` (go-ci with `module-dir: plus/examples/project`); 386 in `extended.yml` |
+| Interoperability of module plus and of that example | `make plus-interop` | Docker; without it it fails (`S7PLUS_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
 
 `make check` runs formatting, both linters, govulncheck, vet (including a compile of `interop/`), `test` and `coverage-pkg-check`, and the same for module plus (`plus`). It does not start Docker.
 

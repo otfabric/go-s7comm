@@ -87,6 +87,9 @@ jobs:
       - name: The same for module plus
         run: GOARCH=386 go test -count=1 ./...
         working-directory: plus
+      - name: The same for its example
+        run: GOARCH=386 go test -count=1 ./...
+        working-directory: plus/examples/project
 
   # Every benchmark runs once, so one that no longer builds or fails its own
   # checks is seen the next night. Timings are not compared here.

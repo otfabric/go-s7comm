@@ -76,7 +76,7 @@ When the CPU refuses to say, or answers with something that is no level, there i
 | `Browse`: some types refused, `AccessNone`; others came and are not understood | none | refused: `ErrAuthenticationRequired`, `RefusedError`; the others: `ErrProtocol` or `ErrLimit` | yes |
 | `Browse`: no block and no tag | `ErrEmptyProgram`; with it the first `RefusedError` and the first `ErrProtocol`, if any; `ErrAuthenticationRequired` at `AccessNone` | as above | yes |
 | `Browse`: the list of the blocks refused | `RefusedError`; `ErrAuthenticationRequired` at `AccessNone` | | no |
-| Refused, and `ctx` or the session ended during the request for the level | that of `ctx` or of the session, and the first `RefusedError` | what was found before it | yes, but none without the list of the blocks |
+| Refused, and `ctx` ended during the request for the level, or the session during it or before the call returned | that of `ctx` or of the session, and the first `RefusedError` | what was found before it | yes, but none without the list of the blocks |
 | Any of these at another level, or at one that is not known | as above, without `ErrAuthenticationRequired` | as above, without it | as above |
 | Refused, and something good beside it | none | `RefusedError`. The level is not asked for: `Session.Access` gives it | yes |
 
@@ -169,13 +169,13 @@ value, err := plus.Value[float32](results[0]) // each has a value or an error of
 | String | `string`, with the octets as they are, in the code page of the project |
 | WChar; WString | `rune`; `string` in UTF-8. A character above U+D7FF is refused, as Siemens allows none |
 | S5Time, Time, LTime, Time_Of_Day, LTime_Of_Day | `time.Duration` |
-| Date, Date_And_Time, Date_And_LTime | `time.Time`, in UTC: the CPU sends no time zone |
+| Date, Date_And_Time, LDT | `time.Time`, in UTC: the CPU sends no time zone |
 | Array of one dimension, as a whole | A slice, when the elements take up to four octets each and have a fixed width: Byte, Word, DWord, Int, UInt, SInt, USInt, Real, Char, WChar, Date, S5Time and the types of the system that are like them |
 
 These give `ErrUnsupported`:
 
 - **Tags of areas**: inputs, outputs, bit memory, counters and timers.
-- **As a whole**: a data block, a structure, a `DTL`, an array of more than one dimension, and arrays of Bool, String, WString, Date_And_Time, LReal, LWord, Date_And_LTime, and of the types that come as numbers of variable length (DInt, UDInt, LInt, ULInt, Time, LTime, Time_Of_Day, LTime_Of_Day). Read their members and elements by name.
+- **As a whole**: a data block, a structure, a `DTL`, an array of more than one dimension, and arrays of Bool, String, WString, Date_And_Time, LReal, LWord, LDT, and of the types that come as numbers of variable length (DInt, UDInt, LInt, ULInt, Time, LTime, Time_Of_Day, LTime_Of_Day). Read their members and elements by name.
 - **Types**: Pointer, Any, Variant, `Remote`, and parameters such as Timer, Counter or Block_DB.
 
 **No value is converted from another type.** The type of the value in the reply has to be the one that belongs to the data type, an array must have the declared number of elements, a text its declared length, and what is no value of the type, such as a Bool of 2 or a month 13, is an `ErrValue`.
@@ -228,6 +228,10 @@ The last row is for each round in which no value is good and something is refuse
 The reply for a type has all its members, also when one of them is polled. In the recorded replies that is 30 to 82 octets for a member, so about 30 to 80 KiB in each round for a block with 1,000 members.
 
 So take variables from few blocks, and small ones where the project can still be changed. **How often a CPU can be asked is not known here:** no source says it, and nothing was measured with a CPU. The example begins with one second. Look at how long a round takes, and choose an interval that is much longer. Whoever runs the plant decides whether a CPU in production may be polled at all.
+
+### By the names of a TIA Portal project
+
+[examples/project](examples/project/README.md) reads an export of TIA Portal, compares the names that you ask for with what `Browse` found, and reads them when the names, data types, limits and lengths fit. It is code to copy, in a module that is not released. That the names fit does not show that the CPU runs the project. There is no generated code for S7commPlus.
 
 ### Which CPUs
 
@@ -334,7 +338,7 @@ No row was validated with a real controller. The columns are different kinds of 
 | String | `String[20]` of a CPU 1512SP F-1 PN V1.8.4, which has no TLS | `[254]` | PLCSIM; ground truth; written as an array of USInt (b) | the same form |
 | WString | `WString[10]` of the same CPU | `[254]` | PLCSIM; ground truth; written as an array of UInt (b) | the same form |
 | Date_And_Time | no | no | PLCSIM; ground truth; written as an array of eight USInt (b) | the same form |
-| S5Time, Time, LTime, Date, Time_Of_Day, LTime_Of_Day, Date_And_LTime, WChar | no | no | PLCSIM; ground truth | the type of the value |
+| S5Time, Time, LTime, Date, Time_Of_Day, LTime_Of_Day, LDT, WChar | no | no | PLCSIM; ground truth | the type of the value |
 | The 39 types of the system, `AOM_IDENT` to `DB_DYN` | no | no | the type of the value, for each of them (c); ground truth for seven | the type of the value |
 | Whole array, elements of 1, 2 and 4 octets | `Array[0..99] of DWord` of a CPU 1214C V4.2; 1 and 2 octets only as String and WString, which travel in this form | no | no | yes |
 | Element of an array of one dimension | no | yes | the numbers in TIA Portal, for a CPU 1512C-1 PN V2.9 | yes |
@@ -435,6 +439,7 @@ What is asked for is known before a request is sent: `Read` fails with `ErrLimit
 |---|---|
 | `make plus` | Linters, vulnerabilities, tests with the race detector, coverage. Part of `make check` |
 | `make fuzz` | Every fuzz target of both modules |
+| `make plus-example` | The same for the example with a project. Part of `make plus` |
 | `make plus-interop` | Against the test server of s7commplus-python v0.11.0, in a container that is built from pinned parts. Needs Docker |
 
 Results: [INTEROPERABILITY.md](../INTEROPERABILITY.md#s7commplus-module-plus).

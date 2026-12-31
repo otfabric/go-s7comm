@@ -6,8 +6,8 @@ them the server does not start TLS.
 The server has a data block with every type that it can declare, and three
 other blocks. It cannot declare arrays or structures. It can replay them:
 S7PLUS_TYPES has a recorded reply with types, in hexadecimal, and S7PLUS_BLOCKS
-the numbers of data blocks with the types they have, such as 41=92000029. For
-some elements in them it is told where their values are.
+the numbers of data blocks with the types they have, such as 41=92000029, or
+41=92000029=Motor when the block is not to be named DB41. For some elements in them it is told where their values are.
 
 S7PLUS_LEVEL has the protection level that the server reports. Without it the server
 answers a request for the level with something else. It refuses nothing at any level.
@@ -68,9 +68,10 @@ SYMBOLS = {
 }
 DATA = struct.pack(">iBBhhhf", -70000, 0b10, 0b10000, -2, 12, 0x7FFE, -2.5).ljust(1024, b"\0")
 for block in filter(None, os.environ.get("S7PLUS_BLOCKS", "").split(",")):
-    number, rid = block.split("=")
-    server.register_symbolic_db(int(number), bytearray(DATA), int(rid, 16),
-                                bytes.fromhex(os.environ["S7PLUS_TYPES"]), SYMBOLS.get(int(number), {}))
+    number, rid, *name = block.split("=")
+    db = server.register_symbolic_db(int(number), bytearray(DATA), int(rid, 16),
+                                     bytes.fromhex(os.environ["S7PLUS_TYPES"]), SYMBOLS.get(int(number), {}))
+    db.name = name[0] if name else db.name
 if "S7PLUS_CERT" in os.environ:
     folder = pathlib.Path(tempfile.mkdtemp())
     (folder / "cert.pem").write_text(os.environ["S7PLUS_CERT"])

@@ -151,7 +151,7 @@ func TestBrowseRecordings(t *testing.T) {
 	}{
 		{"scalars and arrays", "vBool : Bool; vByte : Byte; vWord : Word; vDWord : DWord; vLWord : LWord; vSInt : SInt; vUSInt : USInt; vInt : Int; vUInt : UInt; " +
 			"vDInt : DInt; vUDInt : UDInt; vLInt : LInt; vULInt : ULInt; vReal : Real; vLReal : LReal; vS5Time : S5Time; vTime : Time; vLTime : LTime; " +
-			"vDate : Date; vTod : Time_Of_Day; vLTod : LTime_Of_Day; vDt : Date_And_Time; vLdt : Date_And_LTime; vDtl : DTL (!); vChar : Char; vWChar : WChar; " +
+			"vDate : Date; vTod : Time_Of_Day; vLTod : LTime_Of_Day; vDt : Date_And_Time; vLdt : LDT; vDtl : DTL (!); vChar : Char; vWChar : WChar; " +
 			"vString : String[254]; vString10 : String[10]; vWString : WString[254]; vWString10 : WString[10]; vStruct : Struct (!); " +
 			"aBool : Array[0..9] of Bool; aInt : Array[-2..2] of Int; aInt2d : Array[0..1, 0..2] of Int; aString : Array[0..1] of String[8]; " +
 			"aBool2d : Array[0..2, 0..4] of Bool; aAfter2d : Int",
@@ -867,6 +867,32 @@ func TestEndOr(t *testing.T) {
 	}
 	if got := s.endOr(ctx, refusal); got != s.Err() {
 		t.Errorf("the context ended, and err is another: %v", got)
+	}
+}
+
+// The session can end after the last answer and before the call returns. The error has
+// both then, whatever the answer was, and says nothing twice.
+func TestFailedKeepsTheAnswer(t *testing.T) {
+	p := ints(1)
+	s := opened(t, slow(), p.serve)
+	refusal := &RefusedError{Request: "first"}
+	answers := map[string]error{"refusal": refusal, "login": loginNeeded(refusal), "nothing": ErrEmptyProgram, "limit": ErrLimit, "protocol": ErrProtocol}
+	for name, answer := range answers {
+		if got := s.failed(t.Context(), "read", answer); got.Error() != "s7commplus: read: "+answer.Error() || !errors.Is(got, answer) {
+			t.Errorf("open, %s: %v", name, got)
+		}
+	}
+	_ = s.Close()
+	for name, answer := range answers {
+		got := s.failed(t.Context(), "read", answer)
+		if want := "s7commplus: read: " + s.Err().Error() + "; before that: " + answer.Error(); got.Error() != want || !errors.Is(got, answer) || !errors.Is(got, s.Err()) {
+			t.Errorf("ended, %s: %v; want %s", name, got, want)
+		}
+	}
+	for name, end := range map[string]error{"the end itself": s.Err(), "with the answer": fmt.Errorf("%w; before that: %w", s.Err(), refusal)} {
+		if got := s.failed(t.Context(), "read", end); got.Error() != "s7commplus: read: "+end.Error() {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }
 

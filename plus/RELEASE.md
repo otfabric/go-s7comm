@@ -18,6 +18,8 @@ The first version: a session over TLS, browsing in it, reading values by name, a
 - `ErrAuthenticationRequired`, from `Browse` and `Read`, when the CPU refused, gave no good type or value beside it, and advertises `AccessNone`. It is beside the `RefusedError` of each refused item, takes the place of no other error, and results come with it.
 - `Program.ListedBlocks` and `Program.ListedTags`: whether the CPU listed none, a part of what was asked for is refused or not understood, with each part, or all that it listed is there. `ErrEmptyProgram` from `Browse` when it lists no block and shows no tag.
 - An example of polling, `poll` in `example_poll_test.go`: rounds of `Read` at an interval, one at a time, with those that were left out counted. It is code to copy, and no function of the module. The README has what a round costs.
+- An example that reads by the names of a TIA Portal project, in `examples/project`: it compares the names, data types, limits and lengths with what `Browse` found, and says so when not enough is known to compare. It is a module of its own that is not released, and code to copy.
+- The names of the data types are those that package `project` of go-s7comm uses. The type that STEP 7 also calls Date_And_LTime is `LDT`.
 - The certificate of the CPU is checked, with a certificate authority or with pinned digests. `Config.InsecureAcceptAnyCertificate` switches that off, and `Info.CertificateChecked` says so.
 - Errors for what was observed when a session could not be opened: `ErrTLSNotOffered`, `ErrSessionKey`, `CertificateError`, `RefusedError` and others, with the stage in `OpenError`.
 

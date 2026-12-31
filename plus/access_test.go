@@ -694,6 +694,22 @@ func TestLevelRefusedAndGone(t *testing.T) {
 	t.Errorf("the session was never over in time, in %d tries", tries)
 }
 
+// The same for a whole call. Whenever the session ends, before or after the look at the
+// level, the error has the refusal of what was asked for.
+func TestRefusedAndGoneKeepsTheRefusal(t *testing.T) {
+	for _, level := range []string{refused, levelReply(4)} {
+		for range 40 {
+			s := opened(t, pinned(), func(c *cpu) {
+				c.reply(c.expect(wire.FuncExplore), refused)
+				c.reply(c.expect(wire.FuncGetVarSubStreamed), level)
+			})
+			if _, err := s.Browse(t.Context()); !isRefusal(err) || errors.Is(err, ErrAuthenticationRequired) && level == refused {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // Nothing but the requests of this package is sent to a CPU that needs a login:
 // no request for a challenge, and no other session.
 func TestNothingElseIsTriedWithoutAccess(t *testing.T) {

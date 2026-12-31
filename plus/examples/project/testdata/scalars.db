@@ -1,0 +1,31 @@
+// Written by hand for the tests: the data block that the test server declares
+// itself. The server has Bool0 before Bool1, and the other way round after a change.
+DATA_BLOCK "DB10"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      Bool0 : Bool;
+      Bool1 : Bool;
+      "Byte" : Byte;
+      "Char" : Char;
+      "Word" : Word;
+      "Int" : Int;
+      "DWord" : DWord;
+      "DInt" : DInt;
+      "Real" : Real;
+      "LReal" : LReal;
+      "USInt" : USInt;
+      "UInt" : UInt;
+      "UDInt" : UDInt;
+      "SInt" : SInt;
+      "ULInt" : ULInt;
+      "LInt" : LInt;
+      "LWord" : LWord;
+      "String" : String;
+      "WString" : WString;
+   END_VAR
+
+BEGIN
+
+END_DATA_BLOCK

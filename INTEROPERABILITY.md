@@ -140,6 +140,8 @@ This is interoperability with a simulator. It is no validation with a real contr
 | The access level that the server is told to report: 1, 3, 4, and two numbers that `plus` does not know, 0 and 70000. A server that is told none answers with something else | the same number, and `plus.AccessUnknown` for the last two; `plus.ErrNoAccessLevel`. The reply of the server ends without the four zero octets that end the recorded ones, and `plus` accepts both |
 | Two members get each other's number after `Browse` | their values are dropped, `plus.ErrStale`; the others are read |
 | Browsing arrays, structures and a user-defined type. The server cannot declare them: it replays types that were recorded from one CPU, a 1512C-1 PN; whether they came over TLS is not known ([provenance](plus/internal/wire/testdata/s7commplus-python/README.md)) | pass |
+| The [example with a project](plus/examples/project/README.md): the public source of a recorded data block, `GT_Array_Opt`, against that recording, replayed. 58 of 88 names fit, 18 are not in the recording, and 12 have a type that it lacks | pass; with one change in the source for each thing that is compared, refused |
+| The same example reading: elements of arrays; members of structures, against a source that we wrote; and values after two members changed places, once refused and after a new `Browse` right | pass |
 
 Run on 2026-12-31 on linux/arm64 with `make plus-interop`; `interop.yml` repeats it on linux/amd64 and linux/arm64 for every pull request.
 

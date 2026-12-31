@@ -14,13 +14,14 @@ import (
 	"testing"
 
 	"github.com/otfabric/go-s7comm/plus"
+	"github.com/otfabric/go-s7comm/plus/internal/testserver"
 )
 
 // browse returns the program of a new server, with the server and a session.
-func browse(t *testing.T, env ...string) (*plus.Program, *plus.Session, *server) {
+func browse(t *testing.T, env ...string) (*plus.Program, *plus.Session, *testserver.Server) {
 	t.Helper()
 	s := startServer(t, true, env...)
-	session, err := plus.Dial(t.Context(), s.address, plus.Config{PinnedSHA256: [][sha256.Size]byte{s.pin}})
+	session, err := plus.Dial(t.Context(), s.Address, plus.Config{PinnedSHA256: [][sha256.Size]byte{s.Pin}})
 	if err != nil {
 		t.Fatal(err)
 	}
