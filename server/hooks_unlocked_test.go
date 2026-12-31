@@ -172,7 +172,7 @@ func TestABlockedCheckReadHoldsOnlyItsJob(t *testing.T) {
 		}
 		return wire.RetCodeSuccess
 	}})
-	other := &session{srv: s.srv, pduSize: 480, log: s.log, id: 2}
+	other := &session{srv: s.srv, ctx: s.srv.hooks, pduSize: 480, log: s.log, id: 2}
 	done := make(chan []byte, 1)
 	go func() {
 		_, data := answer(t, s, readJob(any12(wire.TransportSizeByte, 1, 1, wire.AreaDB, 0)))
@@ -215,7 +215,7 @@ func TestABlockedOnRequestHoldsNoLock(t *testing.T) {
 			g.hold()
 		}
 	}})
-	other := &session{srv: s.srv, pduSize: 480, log: s.log, id: 2}
+	other := &session{srv: s.srv, ctx: s.srv.hooks, pduSize: 480, log: s.log, id: 2}
 	done := make(chan []byte, 1)
 	go func() {
 		_, data := answer(t, s, writeJob(

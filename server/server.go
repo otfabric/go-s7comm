@@ -123,7 +123,7 @@ type Config struct {
 	// goroutine, which holds a place among the connections in their
 	// handshake (not one of MaxConnections) while it runs, for at most
 	// HandshakeTimeout, with a context that HandshakeTimeout bounds and
-	// Close ends; Close does not wait for it (Server.AbandonedCallbacks).
+	// Close and Disconnect end; Close does not wait for it (Server.AbandonedCallbacks).
 	// A decision that
 	// panics, or that admits after that context ended, refuses: the
 	// connection is closed without a disconnect request. Unset, any TSAP is
@@ -147,7 +147,7 @@ type Config struct {
 	// one of them, not both (New fails).
 	CheckRead func(it Item) byte
 	// CheckReadContext is CheckRead with a context: ctx ends when the server
-	// is closed. Since v0.23.0.
+	// is closed, and when the application ends the connection (Disconnect). Since v0.23.0.
 	CheckReadContext func(ctx context.Context, it Item) byte
 	// OnWrite, when set, is asked for each write item the server would
 	// apply (a registered, writable area, within its bounds, data of the
@@ -157,7 +157,8 @@ type Config struct {
 	// item one byte, the bit in bit 0), a copy the hook may change: what it
 	// leaves there is applied (a host whose source took another value than
 	// the client sent). The client waits for the job's
-	// answer while it runs; ctx ends when the server is closed. The items of
+	// answer while it runs; ctx ends when the server is closed, and when the
+	// application ends the connection (Disconnect). The items of
 	// a job are asked in their order, each applied before the next is
 	// asked, so with OnWrite set a job does not change memory as one step.
 	// It may call Read and Write of the server, and Close: Close ends ctx
@@ -266,8 +267,13 @@ type Server struct {
 
 	mu        sync.Mutex
 	listeners map[net.Listener]struct{}
-	conns     map[net.Conn]struct{}
-	closed    bool
+	conns     map[net.Conn]context.Context // each with the era that it began in
+	// era is the context of the connections that begin now; it ends with Close and
+	// when the application ends them (disconnectLocked).
+	era         context.Context
+	endEra      context.CancelFunc
+	unreachable bool // SetReachable
+	closed      bool
 	// The connection goroutines, for Close (accounting.go): live counts
 	// those addConn registered that have not ended, busy those of them
 	// running library code rather than application code; closers counts
@@ -333,6 +339,8 @@ type Server struct {
 	// acceptPauses counts the waits of Serve for the queue of refusals
 	// (waitQueue).
 	acceptPauses atomic.Uint64
+	// faults is the function of SetFaults.
+	faults atomic.Pointer[func(FaultRequest) Fault]
 	// notes writes the Logger's lines about listeners (Serve).
 	notes *notices
 
@@ -355,7 +363,7 @@ func New(cfg Config) (*Server, error) {
 		cfg:              cfg,
 		mem:              newMemory(),
 		listeners:        make(map[net.Listener]struct{}),
-		conns:            make(map[net.Conn]struct{}),
+		conns:            make(map[net.Conn]context.Context),
 		sessions:         make(chan struct{}, cfg.MaxConnections),
 		pendingBy:        make(map[string]int),
 		refused:          newRefusals(),
@@ -363,6 +371,7 @@ func New(cfg Config) (*Server, error) {
 		pendingCap:       pendingCap,
 		pendingPerSource: sourceShare(cfg.MaxHandshakesPerSource, pendingCap),
 	}
+	s.era, s.endEra = context.WithCancel(hooks)
 	s.acctCond.L = &s.acctMu
 	s.placeCond.L = &s.mu
 	s.notes = newNotices(s.reportListening)
@@ -726,7 +735,7 @@ func (s *Server) addConn(c net.Conn) int {
 	}
 	s.pending++
 	s.unresolved++
-	s.conns[c] = struct{}{}
+	s.conns[c] = s.era
 	s.startGoroutine()
 	return connAdded
 }
@@ -887,10 +896,22 @@ func (s *Server) closeApp(c io.Closer) {
 // hands it to go-cotp: its Close runs as application code (closeApp).
 type appConn struct {
 	net.Conn
-	s *Server
+	s   *Server
+	cut bool // Write sends half (FaultCutAnswer); of the connection's goroutine
 }
 
-func (c appConn) Close() error {
+func (c *appConn) Write(b []byte) (int, error) {
+	if !c.cut {
+		return c.Conn.Write(b)
+	}
+	n, err := c.Conn.Write(b[:len(b)/2])
+	if err == nil {
+		err = ErrDisconnected
+	}
+	return n, err
+}
+
+func (c *appConn) Close() error {
 	c.s.closeApp(c.Conn)
 	return nil
 }
@@ -1086,7 +1107,8 @@ func (s *Server) removeConn(raw net.Conn, c *connection) {
 // lingering are guarded by the server's mu: what it holds (addConn,
 // admitSession, expire).
 type connection struct {
-	log       *slog.Logger // connLogger, set first on the goroutine
+	log       *slog.Logger    // connLogger, set first on the goroutine
+	era       context.Context // ends with Close and when the application ends the connection
 	peer      Peer
 	refusal   error
 	atLimit   bool // refused at MaxConnections (refusal is ErrConnectionLimit)
@@ -1140,7 +1162,8 @@ func (s *Server) serveConn(raw net.Conn, c *connection) {
 }
 
 func (s *Server) serveConnBody(raw net.Conn, c *connection) {
-	hctx, cancel := context.WithTimeout(s.hooks, s.cfg.HandshakeTimeout)
+	c.era = s.eraOf(raw)
+	hctx, cancel := context.WithTimeout(c.era, s.cfg.HandshakeTimeout)
 	defer cancel()
 	// At the deadline or at Close the handshake ends whatever runs on this
 	// goroutine: the connection is closed and its place given back.
@@ -1197,7 +1220,8 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 	}
 	// go-cotp closes the connection it is given when the handshake fails,
 	// and when the COTP connection is closed: through appConn.
-	conn, err := cotp.Accept(hctx, appConn{Conn: raw, s: s}, cotp.ServerConfig{
+	link := &appConn{Conn: raw, s: s}
+	conn, err := cotp.Accept(hctx, link, cotp.ServerConfig{
 		MaxTPDULength: defaultMaxTPDULen,
 		MaxTSDULength: s.cfg.MaxPDUSize,
 		OnConnect:     s.admitter(c),
@@ -1214,6 +1238,8 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 	if err != nil {
 		if c.refusal != nil {
 			err = c.refusal
+		} else if c.era.Err() != nil {
+			err = s.endReason(c.era, err)
 		}
 		// The error may hold the application's (Admit, the connection's):
 		// the library does not inspect it.
@@ -1229,7 +1255,7 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 	c.opened = true
 	log.Info("s7 connection open")
 	s.observeConn(c, ConnectionEvent{State: ConnOpened, Peer: c.peer})
-	sess := &session{srv: s, pduSize: s.cfg.MaxPDUSize, log: log, client: c.peer.Remote, id: c.peer.Conn}
+	sess := &session{srv: s, pduSize: s.cfg.MaxPDUSize, log: log, client: c.peer.Remote, id: c.peer.Conn, ctx: c.era}
 	for {
 		ctx, cancel := s.requestContext()
 		req, err := conn.ReadTSDU(ctx)
@@ -1240,17 +1266,34 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 			return
 		}
 		out, keep := sess.handle(req)
+		fault := sess.fault
+		if fault.Kind == FaultDisconnect && keep {
+			s.reportDisconnected(c)
+			return
+		}
 		if !keep {
 			log.Warn("s7 connection dropped: malformed PDU", "length", len(req))
 			s.observeConn(c, ConnectionEvent{State: ConnClosed, Peer: c.peer, Err: ErrMalformedPDU})
 			return
 		}
-		if out == nil {
+		if out == nil || fault.Kind == FaultLoseAnswer {
 			continue
 		}
+		if fault.Kind == FaultDelay {
+			wait(c.era, fault.Delay)
+		}
+		if c.era.Err() != nil { // while the request was served: what it says is over
+			s.reportDisconnected(c)
+			return
+		}
+		link.cut = fault.Kind == FaultCutAnswer
 		wctx, wcancel := s.requestContext()
 		err = conn.WriteTSDU(wctx, out)
 		wcancel()
+		if link.cut {
+			s.reportDisconnected(c)
+			return
+		}
 		if err != nil {
 			log.Info("s7 connection closed", "reason", err)
 			s.reportClosed(c, err)
@@ -1260,12 +1303,16 @@ func (s *Server) serveConnBody(raw net.Conn, c *connection) {
 }
 
 // reportClosed reports the end of an opened connection: ErrServerClosed after
-// Close, the transport's error otherwise.
+// Close, ErrDisconnected when the application ended it, the transport's error
+// otherwise.
 func (s *Server) reportClosed(c *connection, err error) {
-	if s.isClosed() {
-		err = ErrServerClosed
-	}
-	s.observeConn(c, ConnectionEvent{State: ConnClosed, Peer: c.peer, Err: err})
+	s.observeConn(c, ConnectionEvent{State: ConnClosed, Peer: c.peer, Err: s.endReason(c.era, err)})
+}
+
+// reportDisconnected reports the end of a connection that a fault ends.
+func (s *Server) reportDisconnected(c *connection) {
+	c.log.Info("s7 connection closed", "reason", ErrDisconnected)
+	s.reportClosed(c, ErrDisconnected)
 }
 
 func (s *Server) requestContext() (context.Context, context.CancelFunc) {

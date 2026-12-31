@@ -12,7 +12,7 @@ import (
 )
 
 func newQuietSession(srv *Server, pdu int) *session {
-	return &session{srv: srv, pduSize: pdu, log: slog.New(slog.DiscardHandler)}
+	return &session{srv: srv, ctx: srv.hooks, pduSize: pdu, log: slog.New(slog.DiscardHandler)}
 }
 
 func engineeringSession(t *testing.T) *session {

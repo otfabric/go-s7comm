@@ -120,7 +120,7 @@ type ConnectionEvent struct {
 	Peer  Peer
 	// Err is the reason of a refused or closed connection: ErrConnectionLimit,
 	// ErrNotAdmitted (joined to the error of Config.Admit), ErrDecisionFailed,
-	// ErrMalformedPDU, ErrCallbackExited, ErrServerClosed, or the error of
+	// ErrMalformedPDU, ErrCallbackExited, ErrServerClosed, ErrDisconnected, or the error of
 	// the transport or the COTP handshake (an ended IdleTimeout matches
 	// context.DeadlineExceeded). Nil for ConnOpened.
 	Err error
@@ -167,7 +167,8 @@ const (
 	// with Code wire.RetCodeHWFault.
 	OutcomeItemFailed
 	// OutcomeItemLate: CheckRead or OnWrite allowed after Close, or was not
-	// asked because Close had ended the hooks' context; the item is refused
+	// asked because Close had ended the hooks' context, and the same after the
+	// application ended the connection (Server.Disconnect); the item is refused
 	// with Code wire.RetCodeHWFault. Reported only until Close returns:
 	// after that it is counted (Server.ObservationsAfterClose).
 	OutcomeItemLate
@@ -175,6 +176,8 @@ const (
 	// list or a block that the server does not hold (SetSZL, SetBlocks),
 	// answered with parameter error 0xD402, 0xD209 or 0xD20E.
 	OutcomeNoData
+	// OutcomeItemFault: the function of Server.SetFaults refused an item with Code.
+	OutcomeItemFault
 )
 
 // String returns the name of the outcome.
@@ -200,6 +203,8 @@ func (o Outcome) String() string {
 		return "item-late"
 	case OutcomeNoData:
 		return "no-data"
+	case OutcomeItemFault:
+		return "item-fault"
 	}
 	return fmt.Sprintf("Outcome(%d)", uint8(o))
 }
@@ -384,26 +389,26 @@ func (s *session) decideWrite(index int, it Item, data []byte) byte {
 // with RetCodeHWFault, and so does an allow once Close has ended the hooks'
 // context; a hook is not asked at all after that.
 func (s *session) runCheckRead(it Item) (code byte, o Outcome) {
-	if s.srv.hooks.Err() != nil {
+	if s.ctx.Err() != nil {
 		return wire.RetCodeHWFault, OutcomeItemLate
 	}
 	defer s.recoverHook(&code, &o)
 	s.srv.enterApp()
 	defer s.srv.leaveApp()
 	if f := s.srv.cfg.CheckReadContext; f != nil {
-		return s.settle(f(s.srv.hooks, it))
+		return s.settle(f(s.ctx, it))
 	}
 	return s.settle(s.srv.cfg.CheckRead(it))
 }
 
 func (s *session) runOnWrite(it Item, data []byte) (code byte, o Outcome) {
-	if s.srv.hooks.Err() != nil {
+	if s.ctx.Err() != nil {
 		return wire.RetCodeHWFault, OutcomeItemLate
 	}
 	defer s.recoverHook(&code, &o)
 	s.srv.enterApp()
 	defer s.srv.leaveApp()
-	return s.settle(s.srv.cfg.OnWrite(s.srv.hooks, it, data))
+	return s.settle(s.srv.cfg.OnWrite(s.ctx, it, data))
 }
 
 // settle is the outcome of a hook's answer: an allow after Close refuses.
@@ -411,7 +416,7 @@ func (s *session) settle(code byte) (byte, Outcome) {
 	switch {
 	case code != wire.RetCodeSuccess:
 		return code, OutcomeItemDenied
-	case s.srv.hooks.Err() != nil:
+	case s.ctx.Err() != nil:
 		return wire.RetCodeHWFault, OutcomeItemLate
 	}
 	return code, OutcomeItemAllowed

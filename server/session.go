@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"encoding/binary"
 	"log/slog"
 	"math"
@@ -35,6 +36,12 @@ type session struct {
 	id      uint64
 	seq     uint64
 	ref     uint16
+	// ctx ends with Close and when the application ends the connection: nothing
+	// is applied then, and no hook is asked.
+	ctx context.Context
+	// fault is that of the PDU in hand (SetFaults).
+	fault      Fault
+	faultState any // of the function of SetFaults
 
 	// Answers of the engineering services in several packets.
 	open     [maxOpenAnswers]openAnswer
@@ -61,6 +68,9 @@ func (s *session) handle(req []byte) (out []byte, keep bool) {
 	}
 	param := req[wire.S7HeaderSize : wire.S7HeaderSize+paramLen]
 	data := req[wire.S7HeaderSize+paramLen:]
+	if s.disturb(rosctr, param, data); s.fault.Kind == FaultSilence || s.fault.Kind == FaultDisconnect {
+		return nil, true
+	}
 	if rosctr.IsUserdata() {
 		return s.userdata(ref, param, data), true
 	}
@@ -171,6 +181,8 @@ type target struct {
 // transport size it does not take; 0x05 "invalid address" for an item that
 // is not S7ANY, a zero count, more than one bit, a byte item that does not
 // start on a byte, or a span past the end of the area.
+//
+// The caller holds the memory lock.
 func (s *session) resolve(spec wire.VarSpec) (target, byte) {
 	if spec.Syntax != wire.SyntaxIDS7Any {
 		return target{}, wire.RetCodeAddressFault
@@ -259,8 +271,9 @@ func readResult(t target) wire.ReadVarResult {
 // lock: the items are resolved under the read lock (planRead); the facts of
 // refused items are reported and CheckRead is asked with no lock held
 // (decideReads); the bytes of the allowed items are copied under the read
-// lock again, as one step (copyReads). Areas are only added and never change
-// size, so a target resolved in the first step is still valid in the last.
+// lock again, as one step (copyReads). The areas are those of the first step also
+// when Server.Replace has given the server others meanwhile, so the answer has the
+// content of one moment.
 func (s *session) read(ref uint16, param []byte) ([]byte, error) {
 	specs, err := wire.ParseReadVarRequest(param)
 	if err != nil {
@@ -277,12 +290,12 @@ func (s *session) read(ref uint16, param []byte) ([]byte, error) {
 	} else {
 		plan = make([]readPlan, len(specs))
 	}
-	s.planRead(specs, ranges, plan)
+	regions := s.planRead(specs, ranges, plan)
 	if !s.decideReads(specs, ranges, plan) {
 		return s.tooLarge(ref, param)
 	}
 	results := make([]wire.ReadVarResult, len(specs))
-	s.copyReads(specs, ranges, plan, results)
+	s.copyReads(regions, specs, ranges, plan, results)
 	return wire.EncodeReadVarResponse(ref, results)
 }
 
@@ -296,19 +309,25 @@ type readPlan struct {
 	t     target // an S7ANY item's target
 	code  byte   // the item's code: a refusal, or wire.RetCodeSuccess
 	valid int    // a DBREAD item: its ranges before the first refused one (all when none is)
+	fault bool   // a fault refuses it, with code
 }
 
-// planRead resolves each item of a Read Var job under the memory read lock.
-func (s *session) planRead(specs []wire.VarSpec, ranges [][]wire.DBReadArea, plan []readPlan) {
+// planRead resolves each item of a Read Var job under the memory read lock, and
+// returns the areas of that moment.
+func (s *session) planRead(specs []wire.VarSpec, ranges [][]wire.DBReadArea, plan []readPlan) map[areaKey]*region {
 	s.srv.mem.mu.RLock()
 	defer s.srv.mem.mu.RUnlock()
 	for i, spec := range specs {
+		if plan[i].code, plan[i].fault = s.refuses(i); plan[i].fault {
+			continue
+		}
 		if spec.Syntax == wire.SyntaxIDDBRead {
 			plan[i].valid, plan[i].code = s.resolveRanges(ranges[i])
 			continue
 		}
 		plan[i].t, plan[i].code = s.resolve(spec)
 	}
+	return s.srv.mem.regions
 }
 
 // resolveRanges checks the ranges of a DBREAD item against memory: how many
@@ -338,6 +357,11 @@ func (s *session) decideReads(specs []wire.VarSpec, ranges [][]wire.DBReadArea, 
 	used := wire.AckDataHeaderSize + 2
 	for i, spec := range specs {
 		p := &plan[i]
+		if p.fault {
+			s.observeItem(OutcomeItemFault, wire.FuncReadVar, i, s.specItem(spec), p.code)
+			used += 4
+			continue
+		}
 		if spec.Syntax == wire.SyntaxIDDBRead {
 			n := s.decideRanges(i, ranges[i], p)
 			used += 4 + n
@@ -395,7 +419,7 @@ func (s *session) decideRanges(index int, ranges []wire.DBReadArea, p *readPlan)
 
 // copyReads builds the answer of each item under the memory read lock: the
 // bytes of the allowed items, read as one step, and the codes of the others.
-func (s *session) copyReads(specs []wire.VarSpec, ranges [][]wire.DBReadArea, plan []readPlan, results []wire.ReadVarResult) {
+func (s *session) copyReads(regions map[areaKey]*region, specs []wire.VarSpec, ranges [][]wire.DBReadArea, plan []readPlan, results []wire.ReadVarResult) {
 	s.srv.mem.mu.RLock()
 	defer s.srv.mem.mu.RUnlock()
 	for i, spec := range specs {
@@ -403,7 +427,7 @@ func (s *session) copyReads(specs []wire.VarSpec, ranges [][]wire.DBReadArea, pl
 		case plan[i].code != wire.RetCodeSuccess:
 			results[i] = wire.ReadVarResult{ReturnCode: plan[i].code}
 		case spec.Syntax == wire.SyntaxIDDBRead:
-			results[i] = s.dbRead(ranges[i])
+			results[i] = dbRead(regions, ranges[i])
 		default:
 			results[i] = readResult(plan[i].t)
 		}
@@ -414,10 +438,10 @@ func (s *session) copyReads(specs []wire.VarSpec, ranges [][]wire.DBReadArea, pl
 // OCTET STRING holding, per range, the return code 0xFF and the bytes read,
 // as a recorded S7-400 answers it (testdata/captures, 84 answers). The
 // caller holds the memory lock.
-func (s *session) dbRead(ranges []wire.DBReadArea) wire.ReadVarResult {
+func dbRead(regions map[areaKey]*region, ranges []wire.DBReadArea) wire.ReadVarResult {
 	var data []byte
 	for _, r := range ranges {
-		reg := s.srv.mem.regions[areaKey{area: AreaDB, db: r.DBNumber}]
+		reg := regions[areaKey{area: AreaDB, db: r.DBNumber}]
 		start := int(r.Start)
 		data = append(append(data, wire.RetCodeSuccess), reg.data[start:start+int(r.Length)]...)
 	}
@@ -440,13 +464,22 @@ func (s *session) write(ref uint16, param, data []byte) ([]byte, error) {
 		// The refused items are reported once the job is applied, with no
 		// lock held.
 		for i, code := range codes {
+			o := OutcomeItemRefused
+			if _, fault := s.refuses(i); fault {
+				o = OutcomeItemFault
+			}
 			if code != wire.RetCodeSuccess {
-				s.observeItem(OutcomeItemRefused, wire.FuncWriteVar, i, s.specItem(specs[i]), code)
+				s.observeItem(o, wire.FuncWriteVar, i, s.specItem(specs[i]), code)
 			}
 		}
 		return wire.EncodeWriteVarResponse(ref, codes)
 	}
 	for i, spec := range specs {
+		if code, fault := s.refuses(i); fault {
+			s.observeItem(OutcomeItemFault, wire.FuncWriteVar, i, s.specItem(spec), code)
+			codes[i] = code
+			continue
+		}
 		s.srv.mem.mu.RLock()
 		t, code := s.writable(spec, items[i])
 		s.srv.mem.mu.RUnlock()
@@ -458,13 +491,23 @@ func (s *session) write(ref uint16, param, data []byte) ([]byte, error) {
 		data := append([]byte(nil), items[i].Data...)
 		code = s.decideWrite(i, s.item(t), data)
 		if code == wire.RetCodeSuccess {
-			s.srv.mem.mu.Lock()
-			apply(t, data)
-			s.srv.mem.mu.Unlock()
+			code = s.applyOne(t, data)
 		}
 		codes[i] = code
 	}
 	return wire.EncodeWriteVarResponse(ref, codes)
+}
+
+// applyOne applies an item that OnWrite allowed, unless its area is not there any
+// more or the connection was ended meanwhile.
+func (s *session) applyOne(t target, data []byte) byte {
+	s.srv.mem.mu.Lock()
+	defer s.srv.mem.mu.Unlock()
+	if s.srv.mem.regions[areaKey{t.area, uint16(t.db)}] != t.reg || s.ctx.Err() != nil {
+		return wire.RetCodeHWFault
+	}
+	apply(t, data)
+	return wire.RetCodeSuccess
 }
 
 // applyAll applies the writable items of a job under the memory lock, as
@@ -473,7 +516,14 @@ func (s *session) applyAll(specs []wire.VarSpec, items []wire.WriteVarData, code
 	s.srv.mem.mu.Lock()
 	defer s.srv.mem.mu.Unlock()
 	for i, spec := range specs {
+		if code, fault := s.refuses(i); fault {
+			codes[i] = code
+			continue
+		}
 		t, code := s.writable(spec, items[i])
+		if code == wire.RetCodeSuccess && s.ctx.Err() != nil {
+			code = wire.RetCodeHWFault // the answer reaches nobody
+		}
 		if code == wire.RetCodeSuccess {
 			apply(t, items[i].Data)
 		}

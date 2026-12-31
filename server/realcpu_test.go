@@ -31,7 +31,7 @@ func realCPUSession(t *testing.T, pdu int) *session {
 			t.Fatal(err)
 		}
 	}
-	return &session{srv: srv, pduSize: pdu, log: slog.New(slog.DiscardHandler)}
+	return &session{srv: srv, ctx: srv.hooks, pduSize: pdu, log: slog.New(slog.DiscardHandler)}
 }
 
 // dbreadItem builds a DBREAD item (syntax 0xB0) of ranges {length, DB, start}.

@@ -192,18 +192,29 @@ func (s *Server) SetCPUState(state model.CPUState, at time.Time) error {
 // the order given: recorded CPUs do not sort theirs. A block twice, of an unknown type, with a number out of
 // range or an Info of another length is an error, and nothing changes.
 func (s *Server) SetBlocks(blocks []Block) error {
+	set, err := newBlockSet(blocks)
+	if err != nil {
+		return err
+	}
+	s.eng.mu.Lock()
+	defer s.eng.mu.Unlock()
+	s.eng.blocks = set
+	return nil
+}
+
+func newBlockSet(blocks []Block) (*blockSet, error) {
 	set := &blockSet{lists: map[byte][]byte{}, infos: make(map[blockKey][]byte, len(blocks))}
 	for _, b := range blocks {
 		k := blockKey{b.Type, b.Number}
 		switch {
 		case !slices.Contains(blockOrder, b.Type):
-			return fmt.Errorf("block type 0x%02X", b.Type)
+			return nil, fmt.Errorf("block type 0x%02X", b.Type)
 		case b.Number < 0 || b.Number > math.MaxUint16:
-			return fmt.Errorf("%s %d: number out of range", model.BlockType(b.Type), b.Number)
+			return nil, fmt.Errorf("%s %d: number out of range", model.BlockType(b.Type), b.Number)
 		case len(b.Info) != wire.BlockInfoSize:
-			return fmt.Errorf("%s %d: info of %d bytes, want %d", model.BlockType(b.Type), b.Number, len(b.Info), wire.BlockInfoSize)
+			return nil, fmt.Errorf("%s %d: info of %d bytes, want %d", model.BlockType(b.Type), b.Number, len(b.Info), wire.BlockInfoSize)
 		case set.infos[k] != nil:
-			return fmt.Errorf("%s %d twice", model.BlockType(b.Type), b.Number)
+			return nil, fmt.Errorf("%s %d twice", model.BlockType(b.Type), b.Number)
 		}
 		set.infos[k] = slices.Clone(b.Info)
 		set.lists[b.Type] = append(binary.BigEndian.AppendUint16(set.lists[b.Type], uint16(b.Number)), b.Info[4], b.Info[10])
@@ -212,10 +223,7 @@ func (s *Server) SetBlocks(blocks []Block) error {
 		// 65,536 blocks of one type do not fit the count; the list has them all.
 		set.counts = binary.BigEndian.AppendUint16(append(set.counts, 0x30, t), uint16(min(len(set.lists[t])/4, math.MaxUint16)))
 	}
-	s.eng.mu.Lock()
-	defer s.eng.mu.Unlock()
-	s.eng.blocks = set
-	return nil
+	return set, nil
 }
 
 // maxOpenAnswers is how many answers of several packets a connection can have
