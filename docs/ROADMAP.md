@@ -55,13 +55,13 @@ Classic releases do not wait for S7commPlus.
 
 ## Progress
 
-State of 2026-12-30. M1 is closed with v0.28.0, which also has M2.1 to M2.3.
+State of 2026-12-31. M1 is closed with v0.28.0, which also has M2.1 to M2.3.
 
 | Milestone | Merged | Open |
 |---|---|---|
 | M0 | Baseline, references, ADRs 0001 to 0003 | The repository of the harness is renamed to s7comm-interop, and the change is merged there. Its release v0.10.0 has the images under the new names, and this repository pins them. The image of our own server is published under the new name since v0.28.0, go-otfp uses the new name ([go-otfp PR 59](https://github.com/otfabric/go-otfp/pull/59)), and the engineering inventory has it. Closed |
 | M1 | 1.1 to 1.5. The clients of Snap7 and python-snap7 pass against our server with the published images of harness v0.10.0, on amd64 and arm64 | Closed. A client of a third lineage (the last part of 1.4) follows by itself |
-| M2 | 2.1, 2.2, 2.3; 2.4 in s7commctl, released with v0.15.0 on 2026-12-30; 2.5a, on `main` and not in a release yet | 2.5b, 2.5c, and start values as bytes, which M3 needs |
+| M2 | 2.1, 2.2, 2.3; 2.4 in s7commctl, released with v0.15.0 on 2026-12-30; 2.5a and 2.5b, with v0.29.0. Writes are experimental and were tried with simulators only | 2.5c, a test of writes with real controllers, and start values as bytes, which M3 needs |
 | M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture. Slice 1, the session over TLS, in module [plus](../plus/README.md), without a test on a CPU | Slice 2, browsing. It runs beside the classic work and waits for none of it |
 | M3 to M6 | | not started |
 

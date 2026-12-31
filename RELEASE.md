@@ -2,23 +2,23 @@
 
 ## v0.29.0
 
-**Status:** draft
+**Date:** 2026-12-31
 **Previous release:** v0.28.0
 
-Minor release: Go code from a Siemens project (milestone M2.5). Every function of v0.28.0 behaves as before, with one addition to what `project` reports, under Changed.
+Minor release: Go code from a Siemens project, to read with and, for single values, to write with (milestones M2.5a and M2.5b of [docs/ROADMAP.md](docs/ROADMAP.md)). Every function of v0.28.0 behaves as before, with two exceptions: package `project` reports more, under Changed, and `Serve` of the test server recovers a panic of its listener's `Close`, under Fixed.
+
+**Writes from generated code are experimental. They were tried with simulators and with no controller, and they are not for production.** They are no safety function and replace no interlock.
 
 ### Added
 
 - **Package `gen`** (experimental) writes Go code from a `project.Project`, offline: a structure for each data block and PLC data type, and a typed name for each data block with a layout and a number, each of its members, and each PLC tag with an address. The same sources give the same code. It keeps the names and types of the PLC, the SHA-256 of each source, the digest of each mapping and how the offsets are known.
 - **What cannot be read is listed with the reason,** in `Code.Omitted` and at the end of the file: data blocks with optimized access or know-how protection, types and limits that are not known, blocks without a number, tags without a usable address.
 - **Package `typed`** (experimental) is what generated code reads with. `ReadOnly.Read` returns a Go type; bytes that are no value of their type are errors with their names, beside all other values. `Block.Check` compares the length of a data block with that of the project, and tells a match, a mismatch (`ErrBlock`) and what is not known (`ErrUnverified`) apart.
-
 - **Writes from generated code** (experimental, tried with simulators only, not for production). `gen.Options.Writable` lists single values by name; nothing can be written by itself, and a value that the project restricts, at whatever level, is an error (`gen.ErrNotWritable`). The data block has to end with a marker of its layout and of the restrictions that the project has for writes to it, whose values `gen.Marker` computes and a person enters in TIA Portal. `typed.Writable.Write` asks a function of the program for permission, compares the length and that marker before each write, sends one request, and returns one of four outcomes. What is not known refuses: a controller that does not tell the length, and a data block from a source file (`.db`), which does not say whether it is part of a safety program; an export in XML does. After an unknown outcome that `Writer` refuses the value until `Writer.Resolve`; another one does not know of it. `typed.Block.CheckMarker` only reads. The rules, and what they cannot prevent, are in [ADR 0004](docs/adr/0004-writes-from-generated-code.md).
-- **Package `project`: an XML export drops no restriction without a word.** What the reader does not know in a data block, a type, a member, an array element or a use of a type is now among `Project.Issues`: elements, attributes, attributes without a value or there twice, and restrictions in a place that the model does not have, in every container from the block to the text of a comment. Exports with unknown attributes get more issues than before.
 
 ### Changed
 
-- **Package `project`: more in `Project.Issues`.** Attributes that restrict access and that a file gives for a member of a type where the type is used, or for one element of an array, were left out without a word. Each is now an issue. The model has them no more than before.
+- **Package `project`: an XML export drops nothing of a data block or type without a word.** What the reader does not know is now in `Project.Issues`: elements, attributes, attributes without a value or there twice, and restrictions in a place that the model does not have, such as those of one array element or of one use of a type. So an export can have more issues than before; the rest of the model is the same. A comment of a block or member with loose text between its elements is now an error. Of 919 public exports one has a new issue.
 
 ### Fixed
 
@@ -28,6 +28,7 @@ Minor release: Go code from a Siemens project (milestone M2.5). Every function o
 
 - 511 values of 24 data blocks of s7-ground-truth, read with generated code from Snap7's server, python-snap7's and our own, equal to the values of that set. No controller took part.
 - Writes with generated code to the same three servers, with every bit of the data block compared after each. No refused write sends a Write Var job. Two revisions of a project with data blocks of one length.
+- Revisions of a project that change a restriction and no offset: a program from before is refused.
 - Kept code of four projects; code of five exports of real projects compiles; `FuzzGenerate`, `FuzzWritable`.
 
 ---
