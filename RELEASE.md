@@ -2,10 +2,12 @@
 
 ## v0.30.0
 
-**Status:** draft
+**Date:** 2026-12-31
 **Previous release:** v0.29.0
 
-Minor release: every data type of STEP 7 V20 has a place in the project model, or a reason why it has none ([docs/DATA-TYPES.md](docs/DATA-TYPES.md)).
+Minor release: every data type of STEP 7 V20 has a place in the project model, or a reason why it has none ([docs/DATA-TYPES.md](docs/DATA-TYPES.md)), and what an XML export can say comes from Siemens' own schemas. The API has additions only. What changes is package `project`, which is experimental: see Changed before you generate code again. The client, the server and `typed` behave as before.
+
+**Writes from generated code stay experimental: they were tried with simulators and with no controller, and they are not for production.** What is new here is read, and is not written by generated code.
 
 ### Added
 
@@ -18,6 +20,7 @@ Minor release: every data type of STEP 7 V20 has a place in the project model, o
 
 - **Package `project` (experimental): a data block with one of these types goes from `declared` to `computed`.** Code that is generated again has its members. The digests of all other data blocks are the same.
 - **A type of the project with the name of one of the controller,** such as a user type `HW_IO` or `NREF`, that a source uses without quotation marks, is no longer taken for one of the two. It is among the issues, and the data block gets no offsets. TIA Portal writes the quotation marks.
+- **An array limit that is a number is that number,** also when a constant has it for a name. Before, `Array[0..N]` took the value of a constant with the name `0`, and the places after it were wrong.
 - A tag of a timer or counter has the type `Timer` or `Counter`, however the source writes it. Generated code left one out that was written `TIMER`.
 - **A manifest with a family** now refuses system types that the family does not have, for example `IEC_LTIMER` on an S7-1200.
 - **What an XML export can say about its members comes from Siemens' own schemas** (TIA Portal V20, interface format v5), as generated tables in place of lists kept by hand. An issue is new for: a value that the schema does not permit, a second start value of one member, an element of an array whose path is missing or has a second part (that ended the reading before), an attribute that has to be there and is not, and attributes for a whole section. No longer an issue: the numbers of comments (`UId`), and how a comment is written. `0` and `1` are read as `false` and `true`.
@@ -26,6 +29,7 @@ Minor release: every data type of STEP 7 V20 has a place in the project model, o
 
 - 533 values of 25 data blocks of s7-ground-truth, read with generated code from Snap7's server, python-snap7's and our own: `EVENT_ANY` and the two OPC UA types are new among them. No controller took part.
 - The start values of that set as bytes: 1,050 agree, and five are refused, all of them `StrEscapes`, the one value that differed on the controllers of its author. The decoder is internal and waits for the simulated controller ([ADR 0005](docs/adr/0005-digital-twin.md)), which is not in this release.
+- A document for everything that the generated grammar of XML exports permits: the reader uses it, reports it or refuses it. `xmllint` says the same of each with Siemens' schemas, in eight profiles. The recorded exports of real projects are read as before.
 
 ---
 
