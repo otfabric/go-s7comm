@@ -12,3 +12,6 @@ coverage.*
 /release/
 *.test
 coverage.out
+
+# Siemens' schemas, which are not to be published (make openness-schemas)
+/.openness-schemas/

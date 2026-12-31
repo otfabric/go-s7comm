@@ -454,6 +454,10 @@ var xmlErrors = map[string]string{
 	"no namespace":         doc(strings.Replace(xmlBlock(""), " xmlns=", " x=", 1)),
 	"other section":        doc(strings.Replace(xmlBlock(""), "Static", "Input", 1)),
 	"no section":           doc(strings.Replace(xmlBlock(""), `<Section Name="Static">`, `<Section Name="Static"></Section><Other>`, 1)),
+	"no section, closed":   doc(strings.Replace(xmlBlock(""), `<Section Name="Static">`, `<Other /><Section Name="Static">`, 1)),
+	"base class":           doc(xmlBlock(`<Sections><Section Name="None"><Member Name="z" Datatype="Int" /></Section></Sections><Member Name="a" Datatype="Int" />`)),
+	"section of a class":   doc(strings.Replace(xmlBlock(""), `<Section Name="Static">`, `<Section Name="Base"></Section><Section Name="Static">`, 1)),
+	"path with a letter":   doc(xmlBlock(`<Member Name="s" Datatype="Int"><Subelement Path="1;a" /></Member>`)),
 	"no member":            doc(xmlBlock(`<Other />`)),
 	"member without name":  doc(xmlBlock(`<Member Datatype="Int" />`)),
 	"member without type":  doc(xmlBlock(`<Member Name="a" />`)),
@@ -633,7 +637,11 @@ func TestDamagedXML(t *testing.T) {
 // would look like one that can.
 func TestRestrictionsLeftOut(t *testing.T) {
 	list := func(name, value string) string {
-		return `<AttributeList><BooleanAttribute Name="` + name + `">` + value + `</BooleanAttribute></AttributeList>`
+		kind := "BooleanAttribute"
+		if name == "Offset" {
+			kind = "IntegerAttribute"
+		}
+		return `<AttributeList><` + kind + ` Name="` + name + `">` + value + `</` + kind + `></AttributeList>`
 	}
 	read := func(t *testing.T, member string) *project.Project {
 		t.Helper()

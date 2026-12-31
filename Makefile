@@ -3,7 +3,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet clean test-interop interop plus plus-coverage plus-interop docs-check generate generate-check
+.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet clean test-interop interop plus plus-coverage plus-interop docs-check generate generate-check openness-schemas openness-generate openness-check
 
 # Parent otfabric/go.work may pin older modules; isolate toolchain commands.
 export GOWORK := off
@@ -141,6 +141,30 @@ generate: ## Write the kept generated code again with package gen
 
 generate-check: generate ## Fail when the kept generated code is not what package gen writes
 	@git diff --exit-code --stat -- $(GENERATED) || { echo "The kept code is out of date: run make generate and commit the result."; exit 1; }
+
+# Siemens' schemas of TIA Portal Openness, in the private repository
+# otfabric/tia-portal-openness-schema: their terms do not permit to publish them. Nothing
+# here needs them but these targets. A new commit is a change to review: run
+# openness-generate and look at what TestGrammarIsRead says.
+OPENNESS_REPO := https://github.com/otfabric/tia-portal-openness-schema
+OPENNESS_REF := 9700262a3bf9a3f1a2cf552df88dd8ddd09282d6
+OPENNESS_DIR ?= .openness-schemas
+OPENNESS_API = $(OPENNESS_DIR)/schemas
+OPENNESS_GEN = go run ./internal/cmd/opennessgen -schemas "$(OPENNESS_API)" -out project/zz_openness.go
+
+openness-schemas: ## Fetch the schemas of TIA Portal Openness at the pinned commit (needs access to the private repository)
+	@if [ -d "$(OPENNESS_DIR)/.git" ]; then git -C "$(OPENNESS_DIR)" fetch -q origin; else git clone -q "$(OPENNESS_REPO)" "$(OPENNESS_DIR)"; fi
+	@git -C "$(OPENNESS_DIR)" -c advice.detachedHead=false checkout -q "$(OPENNESS_REF)"
+
+openness-generate: ## Write the grammar of XML exports (project/zz_openness.go) from the schemas
+	@$(OPENNESS_GEN)
+
+openness-check: ## Check the schemas (commit, checksums), the generated grammar, and with xmllint that it says what they say
+	@test "$$(git -C "$(OPENNESS_DIR)" rev-parse HEAD)" = "$(OPENNESS_REF)" || { echo "$(OPENNESS_DIR) is not at $(OPENNESS_REF): run make openness-schemas"; exit 1; }
+	@test -z "$$(git -C "$(OPENNESS_DIR)" status --porcelain)" || { echo "$(OPENNESS_DIR) has local changes"; exit 1; }
+	@$(MAKE) -C "$(OPENNESS_DIR)" check
+	@$(OPENNESS_GEN) -check
+	@OPENNESS_SCHEMAS="$(abspath $(OPENNESS_API))" go test -count=1 -run '^TestGrammar' ./project
 
 clean: ## Remove generated coverage artifacts
 	@rm -f coverage.out coverage.html

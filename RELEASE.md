@@ -20,6 +20,7 @@ Minor release: every data type of STEP 7 V20 has a place in the project model, o
 - **A type of the project with the name of one of the controller,** such as a user type `HW_IO` or `NREF`, that a source uses without quotation marks, is no longer taken for one of the two. It is among the issues, and the data block gets no offsets. TIA Portal writes the quotation marks.
 - A tag of a timer or counter has the type `Timer` or `Counter`, however the source writes it. Generated code left one out that was written `TIMER`.
 - **A manifest with a family** now refuses system types that the family does not have, for example `IEC_LTIMER` on an S7-1200.
+- **What an XML export can say about its members comes from Siemens' own schemas** (TIA Portal V20, interface format v5), as generated tables in place of lists kept by hand. An issue is new for: a value that the schema does not permit, a second start value of one member, an element of an array whose path is missing or has a second part (that ended the reading before), an attribute that has to be there and is not, and attributes for a whole section. No longer an issue: the numbers of comments (`UId`), and how a comment is written. `0` and `1` are read as `false` and `true`.
 
 ### Tests
 
