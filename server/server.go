@@ -421,7 +421,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		ctx = context.Background()
 	}
 	if !s.track(ln) {
-		_ = ln.Close()
+		closeHere(ln)
 		return ErrServerClosed
 	}
 	defer s.untrack(ln)
@@ -664,7 +664,7 @@ func (s *Server) untrack(ln net.Listener) {
 	s.mu.Lock()
 	delete(s.listeners, ln)
 	s.mu.Unlock()
-	_ = ln.Close()
+	closeHere(ln)
 }
 
 // Outcomes of addConn.
