@@ -1,6 +1,6 @@
 # ADR 0005: A simulated controller from a Siemens project
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2026-12-31), with six refinements: what is known of each CPU family (5), start values that are not understood (3), the end of a twin (15 and 16), order in simulated time (8), restart (12), and what is atomic (7)
 - Date: 2026-12-31
 
 ## Context
@@ -21,19 +21,51 @@ go-ads has this for TwinCAT ([its ADR 0021](https://github.com/otfabric/go-ads/b
 
 1. **A new package `twin`, on the public API of `server`.** `twin.New(p, m, options)` takes a project and an optional manifest and gives a server that a program can go on with. The core gets no dependency.
 2. **It has what has a place:** each data block with a layout (`computed` or `verified`) and a number, and the areas I, Q, M, T and C as far as the tags of the project reach, or as large as an option says. A request for any other block gets the answer for an object that is not there. **What was left out is listed with the reason** (`Twin.Omitted`), as in generated code: optimized access, no number, a type without a length.
-3. **Start values as bytes.** The text of a start value is decoded by the forms that Siemens documents for its type, and compared with the 1,055 values of s7-ground-truth. 1,050 agree; five have `$$` before a hex digit, where S7-1200 and S7-1500 controllers of its author read something else than Siemens documents, and are refused. The code page of a `STRING` is a setting that no export names: characters outside ASCII are refused unless an option gives it. What is not understood is listed (`Twin.Unused`) with its reason, and its bytes are zero. There is no zero in silence. A type of the controller such as `IEC_TIMER` is there with its length, all zero, and listed.
+3. **Start values as bytes.** The text of a start value is decoded by the forms that Siemens documents for its type, and compared with the 1,055 values of s7-ground-truth. 1,050 agree; five have `$$` before a hex digit, where S7-1200 and S7-1500 controllers of its author read something else than Siemens documents, and are refused. The code page of a `STRING` is a setting that no export names: characters outside ASCII are refused unless an option gives it. What is not understood is listed with its reason: a form that is not known, a text whose code page is not given, a type of the controller such as `IEC_TIMER`, whose inside is not documented.
+
+   **Such a value stops it.** `twin.New` returns `ErrIncomplete` with the whole list and no twin. A program that wants to go on says so with `Options.ZeroUnknown`: then the bytes are zero, and `Twin.Unused` has the list. `s7commctl serve` has the same default, and `--zero-unknown` for the other, so a CI job sees that the export or this module has changed. A member for which the export gives no start value is not one of these: it has the documented default of its type.
 4. **It does not say which project a controller runs.** A program that works with the simulated controller has shown that it fits this export, and nothing about the plant.
-5. **Writes by clients are answered as `server` does,** and the restrictions of the project stay with the writer of generated code (ADR 0004). A data block that is `READ_ONLY` in the project refuses them with 0x03, as recorded CPUs do for a write that is not allowed. A write marker (ADR 0004) is in the block when the project has its start values, so generated writes can be tested from end to end. ADR 0004 (point 16) refuses a write when a controller does not tell the length of the data block, and only S7-300 controllers are recorded to tell it. So the simulated controller tells it for the families S7-300 and S7-400 and not for the others unless an option says so. A write that works with it is no evidence that a real controller accepts one.
+5. **Writes by clients are answered as `server` does,** and the restrictions of the project stay with the writer of generated code (ADR 0004). A data block that is `READ_ONLY` in the project refuses them with 0x03, as an S7-1200 was recorded doing. A write marker (ADR 0004) is in the block when the project has its start values, so generated writes can be tested from end to end.
+
+   **A family does what is recorded of it, and nothing by likeness.** Where families differ, the behaviour is in a table in the code, and each entry names its evidence. An entry without evidence is "not known", and then the simulated controller does what refuses more. An option can turn it on, for a test that needs it, and an event says that it is on.
+
+   | | S7-300 | S7-400 | S7-1200, S7-1500 |
+   |---|---|---|---|
+   | Tells the length of a data block, which ADR 0004 (point 16) needs for a write | yes: seven data blocks recorded | not known: off | not known: off |
+   | Refuses a write to a `READ_ONLY` data block with 0x03 | recorded for a timer and a counter, not for a data block: the same code | not known: the same code | recorded for an S7-1200; not known for an S7-1500: the same code |
+
+   So generated writes work with a simulated S7-300, and with the others only when a test asks for it. A write that works with the simulated controller is no evidence that a real one accepts it.
 
 ### Behaviour
 
-6. **Behaviour is Go code, called in a cycle.** `Every(period, func(*twin.Step) error)` reads and sets values by the names of the project. What a step sets is applied at its end, all of it or nothing, and one Read Var item never sees a part of it. `server` gets one new function for that: it checks several spans and then writes them all under its lock. A step that returns an error, panics or ends its goroutine applies nothing and stops its task until the program starts it again. A client can write while a step runs: what the step sets goes over it, and what it does not set stays.
-7. **Simple behaviour needs no Go.** A scenario in JSON gives values a form over time: constant, steps, ramp, sine, toggle, counter, and noise with a seed. The format is that of go-ads where the thing is the same.
-8. **Two kinds of time.** In simulated time a test moves the clock, and the same scenario gives the same values and events in every run. In real time it does not, and no document says so.
+6. **Behaviour is Go code, called in a cycle.** `Every(period, func(*twin.Step) error)` reads and sets values by the names of the project. What a step sets is applied at its end, all of it or nothing (7). `server` gets one new function for that: it checks several spans and then writes them all under its lock. A step that returns an error, panics or ends its goroutine applies nothing and stops its task until the program starts it again. A client can write while a step runs: what the step sets goes over it, and what it does not set stays.
+7. **What is atomic is the state of the simulation, and not what a client puts together.**
+
+   | | |
+   |---|---|
+   | One step | Applied as a whole. No request sees a part of it |
+   | One Read Var request | All its items are from one moment. `server` does that; nothing says that a CPU does |
+   | Two requests | **Nothing.** A step can come between them. A value that is longer than one PDU, and a structure that generated code reads in several requests, can have a part from before a step and a part from after it |
+   | A read, and a write that depends on it | Nothing. S7comm has no way to say "only if it still is" |
+
+   A program that needs more has to ask the PLC program for it, with a counter or a handshake in the data block. The guide says so, and an example has a step between two requests of one read, so that the case can be tested.
+8. **Simple behaviour needs no Go.** A scenario in JSON gives values a form over time: constant, steps, ramp, sine, toggle, counter, and noise with a seed. The format is that of go-ads where the thing is the same.
+9. **Two kinds of time.** In simulated time a test moves the clock, and the same scenario gives the same values and events in every run. In real time it does not, and no document says so.
+
+   What is due at the same moment happens in this order, one after another, each with what the one before it left:
+
+   1. what happens to the controller: another project, then a restart, then Stop or Run;
+   2. faults that end, then faults that begin;
+   3. the signals of the scenario;
+   4. the tasks.
+
+   Within each, the order is that of the scenario file, and then that in which the program added them. An event has the time and a number that counts up, so two events of one moment have an order too. A restart ends the moment: the clock is at zero, and what was due after it in the old time does not come.
+
+   **Requests of clients have no place in simulated time.** They come when they come. A run is the same every time when the test waits for its answers before it moves the clock, and not otherwise. "The nth request" is counted for each connection, so that one client does not change what happens to another.
 
 ### Faults
 
-9. By name, for a data block, a value, an area or the whole controller, and each one something that S7comm can do:
+10. By name, for a data block, a value, an area or the whole controller, and each one something that S7comm can do:
 
    | Fault | What the client sees |
    |---|---|
@@ -42,24 +74,34 @@ go-ads has this for TwinCAT ([its ADR 0021](https://github.com/otfabric/go-ads/b
    | **Done, and the answer lost** | A write that took effect, with an unknown outcome |
    | Connection lost | It ends, at once or in the middle of an answer |
    | Not reachable for a time | Connections are refused, and later served again |
-   | Restart | Every connection ends. Retentive values stay, the others have their start values |
-   | Another project | Other data blocks, lengths or markers at one moment: what ADR 0004 has to refuse |
+   | Restart | Every connection ends. What stays is in (12) |
+   | Another project | Other data blocks, lengths or markers at one moment: what ADR 0004 has to refuse. `server` cannot take away or resize a data block today; it learns to do that |
 
-10. A fault begins by a call, at a time, or at the nth request that it fits, and an event tells of each, so that a test can check that it really came.
-11. **CPU states.** Stop and Run change the SZL answers that `server` has. What a stopped CPU does with Read Var and Write Var is not recorded here, so nothing else changes.
+11. A fault begins by a call, at a time, or at the nth request that it fits, and an event tells of each, so that a test can check that it really came.
+12. **A restart is a model of this package.** Values that the project declares as retentive stay, and all others get their start values again. That is what the words mean in the project, and it is not a statement about a CPU: nothing here was compared with one. Not modelled, and listed so in the guide: the kinds of restart that the families have, memory reset, a download, the size of the retentive memory, and what a loss of power does to a write that is under way.
+    - Where an export does not say whether a value is retentive, it is not, and the report says that this was assumed.
+    - Which bytes of M, T and C are retentive is in the hardware configuration, which is not in these exports. An option names them; without it, none are.
+    - The events and names say "simulated restart".
+13. **CPU states.** Stop and Run change the SZL answers that `server` has. What a stopped CPU does with Read Var and Write Var is not recorded here, so nothing else changes.
 
 ### Command and image
 
-12. `s7commctl serve --project ... --manifest ... --scenario ... --check`, on loopback unless told otherwise. Who may connect is named by address, or `--insecure-allow-any-client` is given: classic S7comm has no authentication, and an address is a claim.
-13. An image `ghcr.io/otfabric/s7commctl` for linux/amd64 and linux/arm64: the binary of the release, no root, no shell, a read-only file system, a tag that is never moved. It is a product for users, apart from the image for the harness. Publishing it is a decision of its own.
+14. `s7commctl serve --project ... --manifest ... --scenario ...`, and `--check` for whoever has to wait until it is ready, as in adsctl. On loopback unless told otherwise. Who may connect is named by address, or `--insecure-allow-any-client` is given: classic S7comm has no authentication, and an address is a claim.
+    An image `ghcr.io/otfabric/s7commctl` for linux/amd64 and linux/arm64: the binary of the release, no root, no shell, a read-only file system, a tag that is never moved. It is a product for users, apart from the image for the harness. Publishing it is a decision of its own.
 
-### Limits
+### The end, and limits
 
-14. Every input has a limit with a default, an error of its own, and a test at it and one over it: the bytes of all data blocks, the size of a scenario, its signals and faults, tasks, the values that one step sets, waiting events. A twin has a `Close` that waits for its tasks and leaves nothing behind.
+15. **`Close(ctx)` ends what this package can end, and says what it could not.** Go has no way to stop a function that does not return, and no document promises one.
+    - It takes no new step, ends the context of each step that runs, and closes the listeners and connections through `server`, whose `Close` has a bound of its own. A step has to watch `Step.Context()`: that is the contract of a task.
+    - From that moment on nothing that a step sets is applied, whether it returns or not. Values, faults and events do not change any more.
+    - It waits until `ctx` ends. When all steps returned, no goroutine, timer or connection of the twin is left, and it returns nil. Otherwise it returns `ErrStillRunning` with the names of the tasks. Their goroutines stay until their functions return, and a count tells how many there are, as `Server.AbandonedCallbacks` does today.
+    - It can be called again, to wait longer. A step that calls it does not wait for itself.
+16. **A step over its budget is given up in the same way:** its context ends, nothing of it is applied, and its task stops with an event. The task cannot be started again before the function has returned, so a hanging one never runs twice.
+17. Every input has a limit with a default, an error of its own, and a test at it and one over it: the bytes of all data blocks, the size of a scenario, its signals and faults, tasks, the values that one step sets, waiting events.
 
 ## Not in it
 
-- Execution of PLC programs, physics, the timing of a CPU, or a claim to be one: the identity says that it is simulated.
+- **It is a simulator made from a project, and no PLC runtime.** It executes no PLC program and has no physics, no timing of a CPU and no claim to be one: the identity says that it is simulated, and the first paragraph of the guide says what it is not. It does not try to do what PLCSIM does.
 - Data blocks with optimized access. Classic S7comm does not reach them.
 - S7commPlus. It can use the same store when its workstream has a server side.
 - Passwords and protection levels. `server` has none, and a simulated one could be taken for the real thing.
@@ -69,17 +111,21 @@ go-ads has this for TwinCAT ([its ADR 0021](https://github.com/otfabric/go-ads/b
 
 - The bytes of s7-ground-truth from a project alone, read by the clients of Snap7 and python-snap7 and by generated code.
 - Generated writes from end to end, with every bit of the data block compared, and each refusal of ADR 0004 brought about by a fault.
-- No reader sees a part of a step; a step that fails at any point changes nothing.
-- A scenario in simulated time gives the same events in each of 100 runs.
+- No request sees a part of a step; a step that fails at any point changes nothing. A step between two requests of one long read is seen, as (7) says.
+- A scenario in simulated time gives the same events in each of 100 runs, with every kind of event due at one moment, and on a quarter of a processor too.
+- Each start value that is not understood stops `New`, and with `ZeroUnknown` is in the list.
+- Each entry of the table of families, with the recording that it names, and "not known" for the others.
+- `Close` with steps that end with their context, that end late, and that never do: nothing of them is applied, and the error names them. No goroutine is left once they return.
+- A restart, with values that are retentive, that are not, and for which the export does not say.
 - Each fault with our client: a write with an unknown outcome is never sent again. What independent clients do is recorded.
 
 ## Steps
 
 | # | Pull request |
 |---|---|
-| 3.1 | `twin` with data blocks, tags and start values |
-| 3.2 | Steps, scenarios, simulated time; the new function of `server` |
-| 3.3 | Faults, and a guide "Test without a PLC" |
+| 3.1 | `twin` with data blocks, tags and start values, strict by default, the table of families, `Close` |
+| 3.2 | Steps, scenarios, simulated time and its order; the new function of `server` |
+| 3.3 | Faults, restart, another project, and a guide "Test without a PLC" |
 | 3.4 | `s7commctl serve`, then the image |
 
 3.1 to 3.3 can be one release, and it goes before 3.4.

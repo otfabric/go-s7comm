@@ -63,7 +63,10 @@ State of 2026-12-31. M1 is closed with v0.28.0, which also has M2.1 to M2.3.
 | M1 | 1.1 to 1.5. The clients of Snap7 and python-snap7 pass against our server with the published images of harness v0.10.0, on amd64 and arm64 | Closed. A client of a third lineage (the last part of 1.4) follows by itself |
 | M2 | 2.1, 2.2, 2.3; 2.4 in s7commctl, released with v0.15.0 on 2026-12-30; 2.5a and 2.5b, with v0.29.0; 2.5c merged in s7commctl. Start values as bytes, internal until M3 uses them. Every type of STEP 7 V20 in [one list](DATA-TYPES.md) that the code is tested against. Writes are experimental and were tried with simulators only | Release of 2.5c in s7commctl; a test of writes with real controllers; SIMATIC SD (2.6) |
 | M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture. Slice 1, the session over TLS, in module [plus](../plus/README.md), without a test on a CPU | Slice 2, browsing. It runs beside the classic work and waits for none of it |
-| M3 to M6 | | not started |
+| M3 | [ADR 0005](adr/0005-digital-twin.md), accepted 2026-12-31 | All four steps |
+| M4 to M6 | | not started |
+
+**Planned for [the list of data types](DATA-TYPES.md):** the evidence for each type and CPU family, in one of five classes: documented by Siemens, seen on a controller, seen with an implementation that was written elsewhere, concluded from another type, and only the length known. Today the list says what is done with a type, and the reasons are in the text. A real `.nvt` file is still looked for; without one, named value types rest on the documented syntax.
 
 After 1.4, one project goes the whole way to generated Go (2.4 and 2.5) before the readers learn another construct of Siemens' exports.
 
@@ -129,15 +132,15 @@ A first check was made for this plan: a calculator written after Siemens' pages 
 
 ## M3: the twin
 
-[ADR 0005](adr/0005-digital-twin.md) has the decisions and waits for the maintainer. The text of start values is already turned into bytes, in an internal package, and agrees with 1,050 values of s7-ground-truth; five with `$$` before a hex digit are refused, because S7-1200 and S7-1500 controllers were reported to read them in another way than Siemens documents. A package of its own, on the public API of `server`, in the way of go-ads ADR 0021:
+[ADR 0005](adr/0005-digital-twin.md) has the decisions. The text of start values is already turned into bytes, in an internal package, and agrees with 1,050 values of s7-ground-truth; five with `$$` before a hex digit are refused, because S7-1200 and S7-1500 controllers were reported to read them in another way than Siemens documents. A package of its own, on the public API of `server`, in the way of go-ads ADR 0021:
 
-- one store for all areas, with names and types from the project; start values from the export where it has them, and a list of what had none;
-- behaviour as Go functions that run in steps, where a step applies all it sets or nothing; a scenario in JSON for constants, steps, ramps, counters and noise with a seed; a clock that a test moves;
-- faults by name: refused, late, never, done and the answer lost, connection lost, another project;
-- `s7commctl serve --project --scenario --check`, on loopback unless told otherwise, with the clients that may connect named;
+- one store for all areas, with names and types from the project; start values from the export, and a refusal, with the list, where one is not understood, unless the program accepts zeros;
+- behaviour as Go functions that run in steps, where a step applies all it sets or nothing; a scenario in JSON for constants, steps, ramps, counters and noise with a seed; a clock that a test moves, and an order for what is due at one moment;
+- faults by name: refused, late, never, done and the answer lost, connection lost, a restart, another project;
+- `s7commctl serve --project --scenario`, on loopback unless told otherwise, with the clients that may connect named;
 - an image `ghcr.io/otfabric/s7commctl` for linux/amd64 and linux/arm64: the binary of the release, no root, no shell, read-only files, a tag that is never moved, the digest in the notes. It is a product for users, and not the image of the harness.
 
-It runs no PLC program, has no firmware, no password that could be mistaken for protection, and does not claim the timing of a CPU.
+It is a simulator made from a project, and no PLC runtime: it runs no PLC program, has no firmware, no password that could be mistaken for protection, and does not claim the timing of a CPU.
 
 ## M4: snapshots and diagnosis
 
