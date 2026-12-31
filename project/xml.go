@@ -350,7 +350,7 @@ func (x *xmlReader) interfaceOf(what, section string, name *string, h *Header, m
 				case "Title":
 					return x.first("Text", &h.Title)
 				}
-				return x.leave()
+				return x.unknown(e)
 			})
 		case "AttributeList":
 			return x.each(func(e xml.StartElement) error {
@@ -370,7 +370,7 @@ func (x *xmlReader) interfaceOf(what, section string, name *string, h *Header, m
 				return x.attribute(what, e, name, h)
 			})
 		}
-		return x.leave()
+		return x.unknown(e)
 	})
 	if err != nil {
 		return err
@@ -382,14 +382,64 @@ func (x *xmlReader) interfaceOf(what, section string, name *string, h *Header, m
 	return x.unique(*ms)
 }
 
+// note is issue for what can be there any number of times without a member: it counts.
+func (x *xmlReader) note(reason Reason, text string) error {
+	if err := x.part(); err != nil {
+		return err
+	}
+	return x.issue(x.pos, reason, text)
+}
+
+// unknown leaves out an element that this package does not know, and says so: it can
+// have a restriction.
+func (x *xmlReader) unknown(e xml.StartElement) error {
+	if err := x.note(ReasonLeftOut, cut(e.Name.Local)); err != nil {
+		return err
+	}
+	return x.leave()
+}
+
+// others reports the XML attributes of an element that are not among those known.
+func (x *xmlReader) others(e xml.StartElement, known ...string) error {
+	for _, a := range e.Attr {
+		if a.Name.Local == "xmlns" || a.Name.Space == "xmlns" || a.Name.Local == "Informative" || slices.Contains(known, a.Name.Local) {
+			continue
+		}
+		if err := x.note(ReasonAttribute, cut(e.Name.Local)+" "+cut(a.Name.Local)+" := "+quote(cut(a.Value))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// headers are the attributes of a block or type that this package knows, with those
+// that TIA Portal adds to an export with the read-only ones. Every other one is among
+// the issues. Those that restrict something are for the reader of the model to judge.
+var headers = map[string]bool{
+	"Access": true, "AutoNumber": true, "DBAccessibleFromOPCUA": true, "DBAccessibleFromWebserver": true,
+	"IsFailsafeCompliant": true, "IsKnowHowProtected": true, "IsOnlyStoredInLoadMemory": true, "IsPLCDB": true,
+	"IsRetainMemResEnabled": true, "IsWriteProtectedInAS": true, "MemoryReserve": true, "Namespace": true,
+	"ProgrammingLanguage": true,
+
+	"CodeModifiedDate": true, "CompileDate": true, "CreationDate": true, "DownloadDate": true,
+	"InterfaceModifiedDate": true, "IsConsistent": true, "LoadMemoryLength": true, "ModifiedDate": true,
+	"ParameterModified": true, "StructureModified": true, "WorkMemoryLength": true,
+}
+
 // attribute reads an attribute of a block or type.
 func (x *xmlReader) attribute(what string, e xml.StartElement, name *string, h *Header) error {
 	if e.Name.Local == "Name" {
 		return x.name(what, name)
 	}
 	text, err := x.text()
-	if err != nil || text == "" {
+	if err != nil {
 		return err
+	}
+	if text == "" {
+		if strings.HasPrefix(e.Name.Local, "Header") || e.Name.Local == "Namespace" {
+			return nil
+		}
+		return x.note(ReasonAttribute, cut(e.Name.Local)+" has no value")
 	}
 	switch e.Name.Local {
 	case "HeaderAuthor":
@@ -402,6 +452,9 @@ func (x *xmlReader) attribute(what string, e xml.StartElement, name *string, h *
 		h.Version = text
 	default:
 		h.Attributes = append(h.Attributes, Attribute{Name: e.Name.Local, Value: text})
+		if !headers[e.Name.Local] || e.Name.Local == "Access" && text != "Published" {
+			return x.note(ReasonAttribute, cut(e.Name.Local)+" := "+quote(cut(text)))
+		}
 		return x.part()
 	}
 	return nil
@@ -413,9 +466,15 @@ func (x *xmlReader) sections(e xml.StartElement, section string) (ms []Member, e
 	if e.Name.Local != "Sections" || !ok || !slices.Contains(interfaces, version) {
 		return nil, x.fail(ErrSyntax, "an Interface of %q %s, and not Sections of %s%s", cut(e.Name.Space), cut(e.Name.Local), interfaceSpace, strings.Join(interfaces, ", "))
 	}
+	if err := x.others(e); err != nil {
+		return nil, err
+	}
 	return ms, x.each(func(e xml.StartElement) error {
 		if e.Name.Local != "Section" || attr(e, "Name") != section {
 			return x.fail(ErrSyntax, "%s %q, and not Section %q", cut(e.Name.Local), cut(attr(e, "Name")), section)
+		}
+		if err := x.others(e, "Name"); err != nil {
+			return err
 		}
 		return x.each(func(e xml.StartElement) error {
 			m, err := x.member(e, 1, false)
@@ -455,10 +514,7 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 		pos := x.pos
 		switch e.Name.Local {
 		case "AttributeList":
-			if err := x.each(func(e xml.StartElement) error { return x.memberAttribute(&m, e) }); err != nil || !inside {
-				return err
-			}
-			return x.leftOut(pos, m.Attributes)
+			return x.attributeList(&m, e)
 		case "Comment":
 			return x.first("MultiLanguageText", &m.Comment)
 		case "StartValue":
@@ -470,6 +526,9 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 			return x.addStart(pos, nil, text)
 		case "Subelement":
 			index, err := x.elementIndex(attr(e, "Path"))
+			if err == nil {
+				err = x.others(e, "Path")
+			}
 			if err != nil {
 				return err
 			}
@@ -478,12 +537,14 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 				case "StartValue":
 				case "AttributeList": // of one element
 					var of Member
-					if err := x.each(func(e xml.StartElement) error { return x.memberAttribute(&of, e) }); err != nil {
+					if err := x.attributeList(&of, e); err != nil {
 						return err
 					}
 					return x.leftOut(pos, of.Attributes)
-				default: // a comment
+				case "Comment":
 					return x.leave()
+				default:
+					return x.unknown(e)
 				}
 				text, err := x.startValue(e)
 				if err != nil {
@@ -499,18 +560,31 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 			m.Type.Members = append(m.Type.Members, of)
 			return err
 		case "Sections": // of another type
-			return x.within("Section", func(e xml.StartElement) error {
-				_, err := x.member(e, depth+1, true)
+			if err := x.others(e); err != nil {
 				return err
+			}
+			return x.each(func(e xml.StartElement) error {
+				if e.Name.Local != "Section" {
+					return x.unknown(e)
+				}
+				if err := x.others(e, "Name"); err != nil {
+					return err
+				}
+				return x.each(func(e xml.StartElement) error {
+					_, err := x.member(e, depth+1, true)
+					return err
+				})
 			})
 		case "AssignedProDiagFB":
 			return x.leave()
 		}
-		if err := x.issue(pos, ReasonLeftOut, cut(e.Name.Local)); err != nil {
-			return err
-		}
-		return x.leave()
+		return x.unknown(e)
 	})
+	if err == nil && inside {
+		// The type has the members, and not this use of it. So a restriction of the use
+		// has no place, also when it is an XML attribute of the member.
+		err = x.leftOut(m.Pos, m.Attributes)
+	}
 	if err != nil {
 		return m, err
 	}
@@ -591,8 +665,19 @@ func (x *xmlReader) leftOut(pos Position, as []Attribute) error {
 	return nil
 }
 
+// attributeList reads the AttributeList of a member, or of an element of one.
+func (x *xmlReader) attributeList(m *Member, e xml.StartElement) error {
+	if err := x.others(e); err != nil {
+		return err
+	}
+	return x.each(func(e xml.StartElement) error { return x.memberAttribute(m, e) })
+}
+
 // memberAttribute reads an entry of the AttributeList of a member.
 func (x *xmlReader) memberAttribute(m *Member, e xml.StartElement) error {
+	if err := x.others(e, "Name", "SystemDefined"); err != nil {
+		return err
+	}
 	name := attr(e, "Name")
 	if name == "At" { // offsets by the rules would be wrong
 		return x.fail(ErrSyntax, "a member of a data block that shares the place of another one")

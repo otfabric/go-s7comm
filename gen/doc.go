@@ -20,7 +20,7 @@
 // Every name can be read and not written. Options.Writable lists the values that get a
 // second name, to write with. Each needs offsets that are verified, no restriction in
 // the project on it or on anything it lies in, the word of an export in XML that its data
-// block is no part of a safety program, and a marker of the layout at the end of
+// block is no part of a safety program, and a marker of the layout and its restrictions at the end of
 // its data block, whose start values come from Marker. What does not have all of this is
 // an error. That a value is there says nothing about whether a write is permitted or
 // safe: see package typed.

@@ -157,19 +157,96 @@ func TestSameLengthRevision(t *testing.T) {
 	}
 }
 
+// The project forbids writes to a value, and nothing else changes: the length and every
+// place stay. Code from before still has a name to write that value with, and the
+// renewed marker is what stops it.
+func TestRestrictionRevision(t *testing.T) {
+	const dir, setpoint = "../../gen/testdata/writes/", `<Member Name="Setpoint" Datatype="Real" `
+	file := func(name string) project.Input {
+		b, err := os.ReadFile(dir + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return project.Input{Name: name, Data: b}
+	}
+	drive := file("Drive.xml")
+	if bytes.Count(drive.Data, []byte(setpoint)) != 1 {
+		t.Fatal("no Setpoint")
+	}
+	drive.Data = bytes.Replace(drive.Data, []byte(setpoint), []byte(setpoint+`ExternalWritable="false" `), 1)
+	p, err := project.Read(file("types.udt"), drive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := project.ReadManifest(file("manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := writes.Drive.Block()
+	if l, err := p.Layout("Drive", m); err != nil || l.Digest != old.Digest || l.Size != old.Size {
+		t.Fatalf("another layout: %+v, %v", l, err)
+	}
+	words, err := gen.Marker(p, m, "Drive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := DriveImage()[:markerAt]
+	for _, w := range words {
+		image = binary.BigEndian.AppendUint32(image, w)
+	}
+	srv, c := serveDrive(t, server.Config{}, bytes.Clone(image))
+	if err := old.Check(t.Context(), c); err != nil {
+		t.Fatalf("the length is not the same: %v", err)
+	}
+	wr := typed.NewWriter(c, func(context.Context, typed.Operation) error { return nil })
+	for name, write := range map[string]func() (typed.Outcome, error){
+		"the value":                func() (typed.Outcome, error) { return writes.DriveSetpointWritable.Write(t.Context(), wr, 1) },
+		"one without restrictions": func() (typed.Outcome, error) { return writes.DriveRampWritable.Write(t.Context(), wr, 1) },
+	} {
+		if o, err := write(); o != typed.OutcomeNotSent || !errors.Is(err, typed.ErrMarker) {
+			t.Errorf("%s: %s, %v", name, o, err)
+		}
+	}
+	if got, err := srv.Read(server.AreaDB, 20, 0, len(image)); err != nil || !bytes.Equal(got, image) {
+		t.Errorf("%x, %v", got, err)
+	}
+	// Reads do not need the marker.
+	if _, err := writes.DriveRamp.Read(t.Context(), c); err != nil {
+		t.Error(err)
+	}
+}
+
+// A client that may not read refuses a read without a result. The harness reported a
+// failure for it by a panic.
+func TestDriveReadWithoutResult(t *testing.T) {
+	c := client.New("127.0.0.1", client.WithAllowedJobs(wire.FuncWriteVar))
+	res, err := c.ReadDB(t.Context(), 20, 0, 4)
+	if res != nil || err == nil {
+		t.Fatalf("a result, so this shows nothing: %+v, %v", res, err)
+	}
+	f := &failures{TB: t}
+	if got := driveReadResult(f, res, err); got != nil || f.n != 1 {
+		t.Errorf("refused: %v, %d errors", got, f.n)
+	}
+	if got := driveReadResult(f, nil, nil); got != nil || f.n != 2 {
+		t.Errorf("neither a result nor an error: %v, %d errors", got, f.n)
+	}
+}
+
 // Exercise the comparison's error paths with synthetic results, without a
 // network connection or any mutation of a controller.
 func TestDriveAssertionFailures(t *testing.T) {
 	cause := errors.New("test refusal")
 	f := &failures{TB: t}
-	if got := driveReadResult(f, []byte{1}, nil); !bytes.Equal(got, []byte{1}) || f.n != 0 {
+	good := &client.ReadResult{Status: client.ReadStatusSuccess, Data: []byte{1}}
+	if got := driveReadResult(f, good, nil); !bytes.Equal(got, []byte{1}) || f.n != 0 {
 		t.Errorf("successful read: %v, %d errors", got, f.n)
 	}
 	checkDriveAuthorizations(f, 2, 2)
 	if f.n != 0 {
 		t.Errorf("matching authorization count: %d errors", f.n)
 	}
-	if got := driveReadResult(f, []byte{1}, cause); got != nil || f.n != 1 {
+	if got := driveReadResult(f, good, cause); got != nil || f.n != 1 {
 		t.Errorf("failed read: %v, %d errors", got, f.n)
 	}
 	checkDriveAuthorizations(f, 2, 1)

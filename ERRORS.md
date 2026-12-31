@@ -238,7 +238,7 @@ What is well formed and not understood is no error. It is in `Project.Issues`, a
 | `typed.ErrValue` | Some bytes are no value of their type. The error is a `typed.ValueErrors` with a `typed.ValueError` for each, which has its name, and it matches the error of `model/codec`; the result has every other value. From `Write`: the value is NaN or infinity, or does not fit its type exactly; nothing was sent |
 | `typed.ErrBlock` | `Block.Check` and `Write`: the controller tells another length for the data block than the project has |
 | `typed.ErrUnverified` | `Block.Check`, `Block.CheckMarker` and `Write`: not known. The controller did not tell (the error also matches that of the client), or its answer can mean both: see [API.md](API.md#gen-and-typed). Not a match, and not a mismatch |
-| `typed.ErrMarker` | `Block.CheckMarker` and `Write`: the data block of the controller has no layout marker, that of another layout, or one of another version |
+| `typed.ErrMarker` | `Block.CheckMarker` and `Write`: the data block of the controller has no layout marker, that of another layout, that of the same layout with other restrictions, or one of another version |
 | `typed.ErrNotAuthorized` | `Write`: the function of the `Writer` refused it (its error matches too), or there is none. Nothing was sent |
 | `typed.ErrUnresolved` | `Write`: an earlier write of this value with this `Writer` had an unknown outcome, and nobody called `Writer.Resolve`. Another `Writer` does not know of it |
 

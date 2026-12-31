@@ -23,11 +23,11 @@
     <Member Name="Name" Datatype="String[6]" />
     <Member Name="LayoutMarker" Datatype="Array[0..4] of DWord">
       <AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>
-      <Subelement Path="0"><StartValue>16#53374D01</StartValue></Subelement>
-      <Subelement Path="1"><StartValue>16#310C25D9</StartValue></Subelement>
-      <Subelement Path="2"><StartValue>16#ED898D74</StartValue></Subelement>
-      <Subelement Path="3"><StartValue>16#F49876CF</StartValue></Subelement>
-      <Subelement Path="4"><StartValue>16#39E3FD13</StartValue></Subelement>
+      <Subelement Path="0"><StartValue>16#53374D02</StartValue></Subelement>
+      <Subelement Path="1"><StartValue>16#23DD00D0</StartValue></Subelement>
+      <Subelement Path="2"><StartValue>16#80185BE8</StartValue></Subelement>
+      <Subelement Path="3"><StartValue>16#0343B162</StartValue></Subelement>
+      <Subelement Path="4"><StartValue>16#77C6AB80</StartValue></Subelement>
     </Member>
   </Section>
 </Sections></Interface>

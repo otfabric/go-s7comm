@@ -1095,7 +1095,7 @@ for _, i := range p.Issues {
 - **Attributes.** An XML file made with the setting `WithDefaults` has every attribute, and another one only those that differ. Values that are the default (`ExternalAccessible`, `ExternalVisible`, `ExternalWritable`, `UserVisible` and `UserDeletable` true, `SetPoint` and `UserReadOnly` false) are left out of the model, so that both give the same one. Names and values are those of the file: a source has `S7_SetPoint := 'True'` where an XML file has `SetPoint`, `true`.
 - **Constants.** A user constant of a tag table with a whole number for its value is put in where an array limit or a string length names it.
 - **`Variables`** takes arrays, structures and types apart, one value at a time, with its start value as text and where that comes from: the block, the declaration, the type, or nowhere. A start value for a whole array or structure is not taken apart: `StartFromUnclear`.
-- **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths whose value is not there, unknown attributes, start values without a variable, tags without a usable address, and the functions, function blocks, instance data blocks and organisation blocks that were left out. Look at it before you rely on a project.
+- **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths whose value is not there, unknown attributes and elements, restrictions that the model has no place for, start values without a variable, tags without a usable address, and the functions, function blocks, instance data blocks and organisation blocks that were left out. Look at it before you rely on a project.
 - **`Canonical`** gives the same bytes for the same sources in any order, with sorted keys and without line numbers, so that a change of a project is a diff that can be read.
 - **What it cannot say.** Start values are text and not decoded. See [LIMITATIONS.md](LIMITATIONS.md#project-files).
 - **Limits:** `MaxBytes`, `MaxParts`, `MaxDepth`, `MaxElements`, `MaxName`, `MaxText`, `MaxBlockBytes` ([SECURITY.md](SECURITY.md#project-files)).
@@ -1265,7 +1265,7 @@ func (b typed.Block) CheckMarker(ctx context.Context, c *client.Client) error //
 LayoutMarker : Array[0..4] of DWord;
 ```
 
-`gen.Marker` returns its five start values, and `gen.ErrNotWritable` has them when those in the project are not right. A person enters them in TIA Portal, and again after each change of the data block. They stand for the layout. Nothing in this module writes them.
+`gen.Marker` returns its five start values, and `gen.ErrNotWritable` has them when those in the project are not right. A person enters them in TIA Portal, and again after each change of the data block or of who may write to it. They stand for the layout and for the restrictions of the project on writes to it: a value that nobody may write any more changes the marker as a value in another place does, and stops the programs that were built before. Take them from the export in XML that the code is made from. Nothing in this module writes them.
 
 **Each write** does this, in this order, and stops with `not-sent` at the first thing that fails:
 
@@ -1287,7 +1287,7 @@ LayoutMarker : Array[0..4] of DWord;
 - **Do not send a write again after `unknown`** before you have found out what happened. This library does not. The `Writer` that sent it refuses the value with `typed.ErrUnresolved` until you call `Resolve` with its name.
 - **Only that `Writer` remembers.** Another one, also a new one for the same client, writes the value; so do a program that was started again and the functions of `client`. Make one `Writer` for each controller and keep it. If your program must remember across a restart, store before each write that there is one.
 - **Between the last check and the write there is time.** S7comm has no request that does both. A project that is loaded in that moment is not seen.
-- **A marker that nobody renewed is not seen either**, when the length stays the same: see [LIMITATIONS.md](LIMITATIONS.md#generated-code).
+- **A marker that nobody renewed is not seen either**, when the length stays the same, also after a change that only forbids writes: see [LIMITATIONS.md](LIMITATIONS.md#generated-code).
 
 ## Related docs
 

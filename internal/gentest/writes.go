@@ -18,9 +18,11 @@ import (
 
 const markerAt = 82 // the byte of Drive where the marker begins
 
-// driveMarker is written down here, and not worked out: 53374D01, and the first 16
-// bytes of printf 's7-marker/1\n440a…3eb5' | shasum -a 256.
-var driveMarker = [5]uint32{0x53374D01, 0x310C25D9, 0xED898D74, 0xF49876CF, 0x39E3FD13}
+// driveMarker is written down here, and not worked out: 53374D02, and the first 16
+// bytes of printf 's7-marker/2\n440a…3eb5\ne432…08d9' | shasum -a 256. The first digest
+// is that of the layout and the second that of the policy. Another program worked out
+// the second from its description in ADR 0004.
+var driveMarker = [5]uint32{0x53374D02, 0x23DD00D0, 0x80185BE8, 0x0343B162, 0x77C6AB80}
 
 // DriveImage is what a controller has in the data block Drive: every byte 0xA5, so that
 // one that changes is seen, and then the marker.
@@ -40,10 +42,7 @@ func WriteDrive(ctx context.Context, t testing.TB, c *client.Client) {
 	read := func() []byte {
 		t.Helper()
 		res, err := c.ReadDB(ctx, writes.Drive.Block().Number, 0, len(image))
-		if err == nil {
-			err = res.Err()
-		}
-		return driveReadResult(t, res.Data, err)
+		return driveReadResult(t, res, err)
 	}
 	if err := writes.Drive.Block().CheckMarker(ctx, c); err != nil {
 		t.Errorf("%v", err)
@@ -124,13 +123,18 @@ func WriteDrive(ctx context.Context, t testing.TB, c *client.Client) {
 
 // These checks report failures independently of the connection, so that the
 // test harness itself can be tested using synthetic outcomes.
-func driveReadResult(t testing.TB, data []byte, err error) []byte {
+//
+// res is nil when the client refuses the read before it sends anything.
+func driveReadResult(t testing.TB, res *client.ReadResult, err error) []byte {
 	t.Helper()
+	if err == nil {
+		err = res.Err()
+	}
 	if err != nil {
 		t.Errorf("%v", err)
 		return nil
 	}
-	return data
+	return res.Data
 }
 
 func checkDriveAuthorizations(t testing.TB, number, allowed int) {

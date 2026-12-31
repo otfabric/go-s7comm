@@ -18,7 +18,7 @@ import (
 
 var (
 	// ErrMarker: the data block of the controller does not carry the marker of the
-	// layout that the code was made from.
+	// layout, and of the restrictions, that the code was made from.
 	ErrMarker = errors.New("typed: not the layout marker of the project")
 	// ErrNotAuthorized: the function of the Writer refused the write, or there is none.
 	ErrNotAuthorized = errors.New("typed: the write is not authorized")
@@ -321,16 +321,18 @@ func (b Block) eligible(ctx context.Context, c *client.Client) error {
 // CheckMarker reads the layout marker at the end of the data block and compares it
 // with the one of the project. It changes nothing.
 //
-//   - No error: the data block carries the marker of this layout. It is there because
+//   - No error: the data block carries the marker of this layout and of the restrictions
+//     that the project had when the code was generated. It is there because
 //     somebody loaded it, and it does not say which controller this is.
-//   - ErrMarker: it carries none, one of another layout, or one of another version.
+//   - ErrMarker: it carries none, one of another layout, one of the same layout
+//     with other restrictions, or one of another version.
 //   - ErrUnverified: it could not be read. The error also matches that of the client.
 //   - ErrMapping: there can be no such data block, or none with a marker. Nothing was
 //     sent.
 func (b Block) CheckMarker(ctx context.Context, c *client.Client) error {
 	err := b.valid()
-	if err == nil && (b.Size <= marker.Size || b.Size > math.MaxUint16 || b.Digest == "") {
-		err = fmt.Errorf("DB%d with %d bytes and the digest %q has no marker", b.Number, b.Size, b.Digest)
+	if err == nil && (b.Size <= marker.Size || b.Size > math.MaxUint16 || b.Digest == "" || b.Policy == "") {
+		err = fmt.Errorf("DB%d with %d bytes, the digest %q and the policy %q has no marker", b.Number, b.Size, b.Digest, b.Policy)
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrMapping, b.Name, err)
@@ -342,7 +344,7 @@ func (b Block) CheckMarker(ctx context.Context, c *client.Client) error {
 	if err != nil {
 		return fmt.Errorf("%w: the marker of %s (DB%d): %w", ErrUnverified, b.Name, b.Number, err)
 	}
-	if err := marker.Compare(res.Data, b.Digest); err != nil {
+	if err := marker.Compare(res.Data, b.Digest, b.Policy); err != nil {
 		return fmt.Errorf("%w: %s (DB%d): %w", ErrMarker, b.Name, b.Number, err)
 	}
 	return nil

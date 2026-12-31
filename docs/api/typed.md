@@ -43,7 +43,7 @@ var (
 ```go
 var (
 	// ErrMarker: the data block of the controller does not carry the marker of the
-	// layout that the code was made from.
+	// layout, and of the restrictions, that the code was made from.
 	ErrMarker = errors.New("typed: not the layout marker of the project")
 	// ErrNotAuthorized: the function of the Writer refused the write, or there is none.
 	ErrNotAuthorized = errors.New("typed: the write is not authorized")
@@ -67,6 +67,10 @@ type Block struct {
 	// Digest stands for the mapping: project.Layout.Digest. It does not say what
 	// the controller runs.
 	Digest string
+	// Policy stands for the restrictions that the project has for writes to the data
+	// block, when it ends with a marker; it is empty for all others. See
+	// Block.CheckMarker.
+	Policy string
 	// Type and Step describe a block that is an array, as the tags s7type and
 	// s7step do for a member; they are empty for all others.
 	Type, Step string
@@ -100,8 +104,8 @@ func (b Block) CheckMarker(ctx context.Context, c *client.Client) error
 
 CheckMarker reads the layout marker at the end of the data block and compares it with the one of the project. It changes nothing.
 
-  - No error: the data block carries the marker of this layout. It is there because somebody loaded it, and it does not say which controller this is.
-  - ErrMarker: it carries none, one of another layout, or one of another version.
+  - No error: the data block carries the marker of this layout and of the restrictions that the project had when the code was generated. It is there because somebody loaded it, and it does not say which controller this is.
+  - ErrMarker: it carries none, one of another layout, one of the same layout with other restrictions, or one of another version.
   - ErrUnverified: it could not be read. The error also matches that of the client.
   - ErrMapping: there can be no such data block, or none with a marker. Nothing was sent.
 

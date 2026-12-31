@@ -38,6 +38,10 @@ type Block struct {
 	// Digest stands for the mapping: project.Layout.Digest. It does not say what
 	// the controller runs.
 	Digest string
+	// Policy stands for the restrictions that the project has for writes to the data
+	// block, when it ends with a marker; it is empty for all others. See
+	// Block.CheckMarker.
+	Policy string
 	// Type and Step describe a block that is an array, as the tags s7type and
 	// s7step do for a member; they are empty for all others.
 	Type, Step string

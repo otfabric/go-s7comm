@@ -102,7 +102,8 @@ func Generate(p *project.Project, m *project.Manifest, o Options) (*Code, error)
 		o.Size = DefaultSize
 	}
 	g := &generator{
-		p: p, left: o.Size, done: map[*project.Member]*structure{},
+		policy: newPolicy(p),
+		p:      p, left: o.Size, done: map[*project.Member]*structure{},
 		measures: measures{p: p, members: map[*project.Member]project.Offset{}, steps: map[*project.Type][]project.Offset{}},
 		scope:    scope{"the package", map[string]string{}},
 	}
@@ -156,6 +157,7 @@ type generator struct {
 	rename   map[string]string // by fold
 	used     map[string]bool
 	scope    scope
+	policy   *policy
 	left     int                            // of Options.Size
 	done     map[*project.Member]*structure // by the first member
 	time     bool                           // the code has a type of package time
@@ -268,8 +270,12 @@ func (g *generator) block(b *block) error {
 	if len(b.typ.Dimensions) > 0 {
 		of = fmt.Sprintf("Type: %q, Step: %q,\n", plctype.Text(*b.typ), g.step(b.typ))
 	}
-	source := fmt.Sprintf("\n// %s is %s, DB%d with %d bytes. %s\nvar %s = typed.Whole[%s](typed.Block{\nName: %q, Number: %d, Size: %d, Layout: %q,\nDigest: %q,\n%s})\n",
-		v, quoted(name), l.Number, l.Size, known, v, g.uses(t.name), name, l.Number, l.Size, l.State, l.Digest, of)
+	policy := ""
+	if unmarked(b.decl, l) == "" {
+		policy = fmt.Sprintf("Policy: %q,\n", g.policy.of(b.decl))
+	}
+	source := fmt.Sprintf("\n// %s is %s, DB%d with %d bytes. %s\nvar %s = typed.Whole[%s](typed.Block{\nName: %q, Number: %d, Size: %d, Layout: %q,\nDigest: %q,\n%s%s})\n",
+		v, quoted(name), l.Number, l.Size, known, v, g.uses(t.name), name, l.Number, l.Size, l.State, l.Digest, policy, of)
 	if err := g.value(name, v, source, l.State); err != nil || of != "" {
 		return err
 	}
