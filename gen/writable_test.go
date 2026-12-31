@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -302,6 +303,67 @@ func TestNotUnderstood(t *testing.T) {
 		if test.refused != errors.Is(err, gen.ErrNotWritable) || test.refused != (err != nil) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// Something that is not understood in any type of the data block refuses it, however
+// deep the type lies, and also when the data block or another thing has its name: data
+// blocks and types have names of their own.
+func TestNotUnderstoodInTypes(t *testing.T) {
+	export := func(words string) project.Input {
+		return project.Input{Name: "A.xml", Data: []byte(`<Document><Engineering version="V18" /><SW.Blocks.GlobalDB ID="0"><AttributeList><Interface>` +
+			`<Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5"><Section Name="Static">` +
+			`<Member Name="v" Datatype="Int" /><Member Name="x" Datatype="&quot;ABC&quot;" /><Member Name="LayoutMarker" Datatype="Array[0..4] of DWord">` + words + `</Member>` +
+			`</Section></Sections></Interface><MemoryLayout>Standard</MemoryLayout><Name>abc</Name><Number>5</Number><ProgrammingLanguage>DB</ProgrammingLanguage></AttributeList></SW.Blocks.GlobalDB></Document>`)}
+	}
+	// ABC is a type, and for TIA Portal the data block has the same name. In Go it has
+	// not, so there is code for both. B is a type in a structure, C one in an array, and
+	// D is in two of them.
+	types := map[string]string{
+		"ABC": "s : Struct b : B; END_STRUCT; d : D;", "B": "c : Array[0..1] of C;", "C": "d : D;", "D": "w : Int;", "Unused": "w : Int;",
+	}
+	source := func(in, attribute string) project.Input {
+		var b strings.Builder
+		for _, name := range slices.Sorted(maps.Keys(types)) {
+			list := ""
+			if name == in {
+				list = attribute
+			}
+			fmt.Fprintf(&b, "TYPE %s %s STRUCT %s END_STRUCT END_TYPE\n", name, list, types[name])
+		}
+		return project.Input{Name: "t.udt", Data: []byte(b.String())}
+	}
+	m := manifest(t, "m.json", []byte(`{"format": "s7-manifest/1", "source": "a test", "family": "S7-1500", "blocks": {"abc": {"number": 5, "size": 28, "offsets": {`+
+		`"v": "0.0", "x": "2.0", "x.s": "2.0", "x.s.b": "2.0", "x.s.b.c": "2.0", "x.s.b.c[1]": "4.0", "x.s.b.c[0].d": "2.0", "x.s.b.c[0].d.w": "2.0", "x.d": "6.0", "x.d.w": "6.0", "LayoutMarker": "8.0"}}}}`))
+	for _, attribute := range []string{"{ LockedForOthers := 'True' }", "{ UserReadOnly := 'True' }"} {
+		seen := map[[5]uint32]string{}
+		for _, in := range []string{"", "Unused", "ABC", "B", "C", "D"} {
+			marker, err := gen.Marker(read(t, []project.Input{export(""), source(in, attribute)}), m, "abc")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if other, there := seen[marker]; there != (in == "Unused") {
+				t.Errorf("%s in %q has the marker of %q", attribute, in, other)
+			}
+			seen[marker] = in
+			words := ""
+			for i, w := range marker {
+				words += fmt.Sprintf(`<Subelement Path="%d"><StartValue>16#%08X</StartValue></Subelement>`, i, w)
+			}
+			// v is in no type. So a restriction of one does not count for it, and only
+			// what is not understood refuses the whole data block.
+			refused := in != "" && in != "Unused" && strings.Contains(attribute, "Locked")
+			code, err := gen.Generate(read(t, []project.Input{export(words), source(in, attribute)}), m, gen.Options{Writable: []string{"abc.v"}})
+			if refused != errors.Is(err, gen.ErrNotWritable) || refused != (code == nil) || refused && !strings.Contains(err.Error(), "not understood") {
+				t.Errorf("%s in %q: %v", attribute, in, err)
+			}
+		}
+	}
+	// What is not understood in the file as a whole can be about each data block.
+	whole := export("")
+	whole.Data = bytes.Replace(whole.Data, []byte("<Document>"), []byte(`<Document Locked="true">`), 1)
+	if _, err := gen.Generate(read(t, []project.Input{whole, source("", "")}), m, gen.Options{Writable: []string{"abc.v"}}); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "not understood") {
+		t.Errorf("something of the whole file: %v", err)
 	}
 }
 

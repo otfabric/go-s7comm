@@ -25,7 +25,9 @@ type policy struct {
 func newPolicy(p *project.Project) *policy {
 	w := &policy{p: p, issues: map[string][]project.Issue{}, types: map[*project.UserType]string{}}
 	for _, i := range p.Issues {
-		w.issues[fold(i.In)] = append(w.issues[fold(i.In)], i)
+		if i.In != "" || ofFile(i) {
+			w.issues[fold(i.In)] = append(w.issues[fold(i.In)], i)
+		}
 	}
 	return w
 }
@@ -38,7 +40,7 @@ func newPolicy(p *project.Project) *policy {
 // The layout does not have any of this. Without it a program that was built before a
 // restriction came would find its marker, and write.
 func (w *policy) of(b *project.DataBlock) string {
-	text := fmt.Appendf(nil, "%s\n%s", policyFormat, w.own(b.Name, b.Attributes, b.Keywords))
+	text := fmt.Appendf(nil, "%s\n%s%s", policyFormat, w.own(b.Name, b.Attributes, b.Keywords), w.own("", nil, nil))
 	for _, a := range b.Attributes {
 		if a.Name == language {
 			text = fmt.Appendf(text, "%s %q\n", language, a.Value)

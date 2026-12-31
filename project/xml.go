@@ -70,6 +70,10 @@ func (r *reader) xml(text string) error {
 	if !ok || e.Name.Local != "Document" {
 		return r.fail(ErrSyntax, "no Document")
 	}
+	x.in, x.at = "", nil
+	if err := x.others(e); err != nil {
+		return err
+	}
 	if err := x.each(x.object); err != nil {
 		return err
 	}
@@ -201,6 +205,35 @@ func (x *xmlReader) checkName(what, name string) (string, error) {
 	return name, nil
 }
 
+// texts are the elements of a comment or title, with the XML attributes of each. Those
+// of a block or type have all of them, and those of a member only the last one.
+var texts = map[string][]string{
+	"MultilingualText": {"ID", "CompositionName"}, "ObjectList": nil, "MultilingualTextItem": {"ID", "CompositionName"},
+	"AttributeList": nil, "Culture": nil, "Text": nil, "Comment": nil, "MultiLanguageText": {"Lang"},
+}
+
+// words keeps the first text that is not empty of a comment or title: there is one for
+// each language. What does not belong in a comment is among the issues.
+func (x *xmlReader) words(e xml.StartElement, to *string) error {
+	if err := x.others(e, texts[e.Name.Local]...); err != nil {
+		return err
+	}
+	switch e.Name.Local {
+	case "Text", "MultiLanguageText", "Culture":
+		text, err := x.text()
+		if *to == "" && e.Name.Local != "Culture" {
+			*to = strings.TrimSpace(text)
+		}
+		return err
+	}
+	return x.each(func(e xml.StartElement) error {
+		if _, ok := texts[e.Name.Local]; !ok {
+			return x.unknown(e)
+		}
+		return x.words(e, to)
+	})
+}
+
 // first keeps the first text that is not empty of the elements of that name, at any
 // depth: a comment has one for each language.
 func (x *xmlReader) first(name string, to *string) error {
@@ -239,6 +272,9 @@ func (x *xmlReader) object(e xml.StartElement) error {
 	switch e.Name.Local {
 	case "Engineering":
 		x.p.Sources[len(x.p.Sources)-1].Tool = cut(attr(e, "version"))
+		if err := x.others(e, "version"); err != nil {
+			return err
+		}
 		return x.leave()
 	case "DocumentInfo":
 		return x.leave()
@@ -249,14 +285,14 @@ func (x *xmlReader) object(e xml.StartElement) error {
 	name := ""
 	switch e.Name.Local {
 	case "SW.Blocks.GlobalDB":
-		b, err := x.block(pos)
+		b, err := x.block(e, pos)
 		if err != nil {
 			return err
 		}
 		x.issuesIn(issues, b.Name)
 		return x.addBlock(b, x.file[start:x.dec.InputOffset()], issues)
 	case "SW.Types.PlcStruct":
-		u, err := x.userType(pos)
+		u, err := x.userType(e, pos)
 		if err != nil {
 			return err
 		}
@@ -293,10 +329,10 @@ func (x *xmlReader) issuesIn(from int, name string) {
 	}
 }
 
-func (x *xmlReader) block(pos Position) (DataBlock, error) {
+func (x *xmlReader) block(e xml.StartElement, pos Position) (DataBlock, error) {
 	b := DataBlock{Access: AccessUnspecified, Pos: pos}
 	x.starts = &b.Starts
-	err := x.interfaceOf("a data block", "Static", &b.Name, &b.Header, &b.Members, func(e xml.StartElement) (bool, error) {
+	err := x.interfaceOf(e, "a data block", "Static", &b.Name, &b.Header, &b.Members, func(e xml.StartElement) (bool, error) {
 		switch e.Name.Local {
 		case "Number":
 			text, err := x.text()
@@ -329,31 +365,51 @@ func (x *xmlReader) block(pos Position) (DataBlock, error) {
 	return b, err
 }
 
-func (x *xmlReader) userType(pos Position) (UserType, error) {
+func (x *xmlReader) userType(e xml.StartElement, pos Position) (UserType, error) {
 	u := UserType{Pos: pos}
 	x.starts = &u.Starts
-	err := x.interfaceOf("a type", "None", &u.Name, &u.Header, &u.Members, func(xml.StartElement) (bool, error) { return false, nil })
+	err := x.interfaceOf(e, "a type", "None", &u.Name, &u.Header, &u.Members, func(xml.StartElement) (bool, error) { return false, nil })
 	return u, err
 }
 
 // interfaceOf reads what blocks and types have in common. other reads an attribute
 // that only one of them has, and reports whether it did.
-func (x *xmlReader) interfaceOf(what, section string, name *string, h *Header, ms *[]Member, other func(xml.StartElement) (bool, error)) error {
-	pos, found := x.pos, false
+func (x *xmlReader) interfaceOf(e xml.StartElement, what, section string, name *string, h *Header, ms *[]Member, other func(xml.StartElement) (bool, error)) error {
+	pos, found, seen := x.pos, false, map[string]bool{}
+	if err := x.others(e, "ID"); err != nil {
+		return err
+	}
 	err := x.each(func(e xml.StartElement) error {
 		switch e.Name.Local {
 		case "ObjectList":
+			if err := x.others(e); err != nil {
+				return err
+			}
 			return x.each(func(e xml.StartElement) error {
-				switch attr(e, "CompositionName") {
-				case "Comment":
-					return x.first("Text", &h.Comment)
-				case "Title":
-					return x.first("Text", &h.Title)
+				if e.Name.Local == "MultilingualText" {
+					switch attr(e, "CompositionName") {
+					case "Comment":
+						return x.words(e, &h.Comment)
+					case "Title":
+						return x.words(e, &h.Title)
+					}
 				}
 				return x.unknown(e)
 			})
 		case "AttributeList":
+			if err := x.others(e); err != nil {
+				return err
+			}
 			return x.each(func(e xml.StartElement) error {
+				if err := x.others(e, "ReadOnly"); err != nil {
+					return err
+				}
+				if seen[e.Name.Local] { // which of them counts is not known
+					if err := x.note(ReasonAttribute, "a second "+cut(e.Name.Local)); err != nil {
+						return err
+					}
+				}
+				seen[e.Name.Local] = true
 				if e.Name.Local == "Interface" {
 					if found {
 						return x.fail(ErrSyntax, "a second Interface")
@@ -402,7 +458,7 @@ func (x *xmlReader) unknown(e xml.StartElement) error {
 // others reports the XML attributes of an element that are not among those known.
 func (x *xmlReader) others(e xml.StartElement, known ...string) error {
 	for _, a := range e.Attr {
-		if a.Name.Local == "xmlns" || a.Name.Space == "xmlns" || a.Name.Local == "Informative" || slices.Contains(known, a.Name.Local) {
+		if a.Name.Space == "xmlns" || a.Name.Space == "" && (a.Name.Local == "xmlns" || a.Name.Local == "Informative" || slices.Contains(known, a.Name.Local)) {
 			continue
 		}
 		if err := x.note(ReasonAttribute, cut(e.Name.Local)+" "+cut(a.Name.Local)+" := "+quote(cut(a.Value))); err != nil {
@@ -516,7 +572,7 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 		case "AttributeList":
 			return x.attributeList(&m, e)
 		case "Comment":
-			return x.first("MultiLanguageText", &m.Comment)
+			return x.words(e, &m.Comment)
 		case "StartValue":
 			text, err := x.startValue(e)
 			if err != nil || !inside {
@@ -542,7 +598,7 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 					}
 					return x.leftOut(pos, of.Attributes)
 				case "Comment":
-					return x.leave()
+					return x.words(e, new(string))
 				default:
 					return x.unknown(e)
 				}
@@ -575,8 +631,6 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 					return err
 				})
 			})
-		case "AssignedProDiagFB":
-			return x.leave()
 		}
 		return x.unknown(e)
 	})
@@ -610,6 +664,12 @@ func (x *xmlReader) datatype(text string) (Type, error) {
 
 // mainAttribute reads an XML attribute of a member.
 func (x *xmlReader) mainAttribute(m *Member, a xml.Attr) error {
+	if a.Name.Space == "xmlns" {
+		return nil
+	}
+	if a.Name.Space != "" { // whatever its name is, it is not that of TIA Portal
+		return x.note(ReasonAttribute, cut(a.Name.Space)+" "+cut(a.Name.Local)+" := "+quote(cut(a.Value)))
+	}
 	switch a.Name.Local + "=" + a.Value {
 	case "Remanence=Retain":
 		m.Retain = true
@@ -690,12 +750,8 @@ func (x *xmlReader) memberAttribute(m *Member, e xml.StartElement) error {
 }
 
 func (x *xmlReader) startValue(e xml.StartElement) (string, error) {
-	for _, a := range e.Attr {
-		if a.Name.Local != "Informative" {
-			if err := x.issue(x.pos, ReasonAttribute, "StartValue "+cut(a.Name.Local)+" := "+quote(cut(a.Value))); err != nil {
-				return "", err
-			}
-		}
+	if err := x.others(e); err != nil {
+		return "", err
 	}
 	return x.text()
 }

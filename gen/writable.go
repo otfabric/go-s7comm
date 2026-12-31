@@ -211,29 +211,39 @@ func unclassified(as []project.Attribute) string {
 
 // unexplained returns what the project did not understand of a data block and of the
 // types in it. It may be a restriction.
+//
+// A data block and a type can have the same name. So a type that was visited is known
+// by itself and not by its name. An issue has only a name: one of a type with the name
+// of the data block, or the other way round, counts for both.
 func (g *generator) unexplained(b *project.DataBlock) string {
-	in := map[string]bool{fold(b.Name): true}
+	in, visited := map[string]bool{fold(b.Name): true}, map[*project.UserType]bool{}
 	var add func(ms []project.Member)
 	add = func(ms []project.Member) {
 		for i := range ms {
 			t := &ms[i].Type
-			if t.Kind == project.KindUser {
-				if in[fold(t.Name)] {
-					continue
-				}
-				in[fold(t.Name)] = true
+			if t.Kind != project.KindUser {
+				add(t.Members)
+				continue
 			}
-			add(membersOf(g.p, t))
+			if u := g.p.Type(t.Name); !visited[u] {
+				visited[u] = true
+				in[fold(u.Name)] = true
+				add(u.Members)
+			}
 		}
 	}
 	add(b.Members)
 	for _, i := range g.p.Issues {
-		if in[fold(i.In)] {
+		if in[fold(i.In)] || ofFile(i) {
 			return "the project has something in it that is not understood: " + quoted(i.String())
 		}
 	}
 	return ""
 }
+
+// ofFile says that an issue is about a whole file, and so about everything in it.
+// What was left out has no name either, but it is a thing of its own.
+func ofFile(i project.Issue) bool { return i.In == "" && i.Reason == project.ReasonAttribute }
 
 // stale compares the start values of the marker with the layout.
 func (g *generator) stale(b *block) string {
