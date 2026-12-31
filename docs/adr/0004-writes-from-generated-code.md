@@ -1,6 +1,6 @@
 # ADR 0004: Writes from generated code need a marker in the data block, and somebody who authorizes them
 
-- Status: Proposed. The maintainer approved the direction on 2026-12-30 and decided on 2026-12-31 that every doubt refuses the write (points 6 and 16), and that no document promises more than the library does (point 19); the review of the pull request accepts or refuses this text
+- Status: Accepted on 2026-12-31 by the maintainer, who merged it with pull request 75. Before that they approved the direction on 2026-12-30, and decided on 2026-12-31 that every doubt refuses the write (points 6 and 16), and that no document promises more than the library does (point 19)
 - Date: 2026-12-30
 
 ## Context
