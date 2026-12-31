@@ -104,7 +104,7 @@ func TestEventsThatEndBadly(t *testing.T) {
 }
 
 func TestEventKind(t *testing.T) {
-	for k, want := range map[twin.EventKind]string{twin.BehaviourAssumed: "BehaviourAssumed", twin.TaskStopped: "TaskStopped", twin.StepsMissed: "StepsMissed", 0: "EventKind(0)"} {
+	for k, want := range map[twin.EventKind]string{twin.BehaviourAssumed: "BehaviourAssumed", twin.TaskFailed: "TaskFailed", twin.StepsMissed: "StepsMissed", 0: "EventKind(0)"} {
 		if k.String() != want {
 			t.Errorf("%s, want %s", k, want)
 		}
@@ -461,7 +461,7 @@ func TestCloseNamesSome(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := tw.Close(ctx); err == nil || !strings.Contains(err.Error(), "the steps of 5 other tasks") || len(err.Error()) > 3000 {
+	if err := tw.Close(ctx); err == nil || !strings.Contains(err.Error(), "and 5 other steps") || len(err.Error()) > 3000 {
 		t.Errorf("%v", err)
 	}
 	close(release)

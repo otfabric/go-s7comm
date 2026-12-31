@@ -17,7 +17,7 @@ type Event struct {
 	Kind   EventKind
 	Task   string // the name of the task that it is about, or ""
 	Text   string // what it is about
-	Err    error  // why, for TaskStopped
+	Err    error  // why, for TaskFailed: what the function of the task returned, as it is
 }
 
 // EventKind says what happened.
@@ -27,10 +27,10 @@ const (
 	// BehaviourAssumed is a behaviour that an option turned on, and that no recording
 	// shows for the CPU family of the twin.
 	BehaviourAssumed EventKind = 1
-	// TaskStopped is a task that stopped because its step failed: it returned an error,
+	// TaskFailed is a step that failed, and its task has stopped: it returned an error,
 	// panicked, ended its goroutine, took too long, or used a value that is not there or
 	// does not fit. Nothing of the step was applied.
-	TaskStopped EventKind = 2
+	TaskFailed EventKind = 2
 	// StepsMissed is a task that is late in real time for the first time, so that periods
 	// passed without a step. TaskStats.Missed counts them. The signals of a scenario are the
 	// task "scenario".
@@ -41,8 +41,8 @@ func (k EventKind) String() string {
 	switch k {
 	case BehaviourAssumed:
 		return "BehaviourAssumed"
-	case TaskStopped:
-		return "TaskStopped"
+	case TaskFailed:
+		return "TaskFailed"
 	case StepsMissed:
 		return "StepsMissed"
 	}
@@ -90,7 +90,7 @@ func (t *Twin) deliver() {
 			go t.deliver()
 		}
 	}()
-	id := goroutine()
+	id := t.self()
 	for last := uint64(0); ; {
 		e, ok := t.nextEvent(id, last)
 		if !ok {
@@ -139,9 +139,10 @@ func (t *Twin) EventsDropped() uint64 {
 // Flush waits until Options.Events has returned from every event that there was when Flush
 // was called, apart from those that were dropped. Nothing else waits for that function: a
 // test that compares events calls Flush after [Twin.Advance]. It returns the error of ctx
-// when that ends first, and [ErrBusy] when Options.Events itself calls it.
+// when that ends first. It returns [ErrBusy] when Options.Events itself calls it, and when a step
+// does: Options.Events can wait for the step, in [Twin.Advance] or [Twin.Do].
 func (t *Twin) Flush(ctx context.Context) error {
-	id := goroutine()
+	id := t.self()
 	until := uint64(0)
 	for first := true; ; first = false {
 		more, err := t.flushed(id, &until, first)
@@ -163,11 +164,14 @@ func (t *Twin) flushed(id uint64, until *uint64, first bool) (<-chan struct{}, e
 	o := &t.observer
 	if first {
 		*until = o.number
+		if t.inStepLocked(id) {
+			return nil, fmt.Errorf("%w: Options.Events can wait for the step that calls Flush", ErrBusy)
+		}
 	}
 	if !o.calling || o.had >= *until {
 		return nil, nil
 	}
-	if o.id == id {
+	if same(o.id, id) {
 		return nil, fmt.Errorf("%w: Options.Events waits for itself", ErrBusy)
 	}
 	if o.more == nil {

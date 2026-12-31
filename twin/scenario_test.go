@@ -11,6 +11,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,8 @@ func TestParseScenarioErrors(t *testing.T) {
 		form(`"noise", "min": 1, "max": 2, "every": "1s", "seed": 18446744073709551616`): `"seed" is a whole number`, form(`"noise", "min": 1, "max": 2, "every": "1s", "seed": "1"`): "a number expected",
 		form(`"counter", "from": 1, "to": 2, "step": 0, "every": "1s"`): `"step" does not lead`, form(`"counter", "from": 1, "to": 1, "step": 0, "every": "1s"`): `"step" does not lead`, form(`"counter", "from": 1, "to": 2, "step": -1, "every": "1s"`): `"step" does not lead`,
 		form(`"counter", "from": 0, "to": 9007199254740992, "step": 1, "every": "1s"`): `"step" does not lead`, form(`"counter", "from": -1e308, "to": 1e308, "step": 1, "every": "1s"`): `"step" does not lead`,
+		form(`"counter", "from": -1e308, "to": 1e308, "step": 1e308, "every": "1s"`): "too far apart", form(`"counter", "from": 2, "to": 1, "step": 0.1, "every": "1s"`): `"step" does not lead`,
+		form(`"counter", "from": 0, "to": 1` + strings.Repeat("1", 1000) + `e-1000, "step": 1, "every": "1s"`): "more than 1000 digits",
 	} {
 		s, err := twin.ParseScenario([]byte(src), twin.ScenarioLimits{})
 		if want == "unexpected end" && err != nil && strings.HasSuffix(err.Error(), "EOF") {
@@ -182,7 +185,7 @@ func TestParseScenarioErrors(t *testing.T) {
 	}
 	for _, ok := range []string{
 		`{"version": 1}`, `{"signals": [], "version": 1, "values": {}}`, form(`"noise", "min": 1, "max": 1, "every": "1ns", "seed": 18446744073709551615`), form(`"ramp", "from": 0e-999, "to": -0.0, "over": "1ns"`),
-		form(`"counter", "from": 0, "to": 9007199254740991, "step": 1, "every": "1s"`), form(steps(`[{"at": "0s", "value": 1}, {"at": "1s", "value": 1}], "repeat": "1000000001ns"`)), form(steps(`[{"at": "0s", "value": 1}, {"at": "1.000000001s", "value": 1}], "repeat": "876000h"`)), `{"version": 1, "cycle": "1ms"}`, `{"version": 1, "cycle": "876000h"}`,
+		form(`"counter", "from": 0, "to": 9007199254740991, "step": 1, "every": "1s"`), form(`"counter", "from": -0e999999999999, "to": -1` + strings.Repeat("1", 999) + `000e-1002, "step": -0.0` + strings.Repeat("0", 2000) + `1e2001, "every": "1s"`), form(steps(`[{"at": "0s", "value": 1}, {"at": "1s", "value": 1}], "repeat": "1000000001ns"`)), form(steps(`[{"at": "0s", "value": 1}, {"at": "1.000000001s", "value": 1}], "repeat": "876000h"`)), `{"version": 1, "cycle": "1ms"}`, `{"version": 1, "cycle": "876000h"}`,
 	} {
 		if _, err := twin.ParseScenario([]byte(ok), twin.ScenarioLimits{}); err != nil {
 			t.Errorf("%.200s: %v", ok, err)
@@ -214,6 +217,9 @@ func TestScenarioDoesNotFit(t *testing.T) {
 		"below the range":     {`"values": {"D.u": -1}`, "no whole number"},
 		"far above":           {`"values": {"D.ul": 18446744073709551616}`, "no whole number"},
 		"too large a Real":    {`"values": {"D.r": 1e39}`, ""},
+		"no such Real":        {`"values": {"D.r": 16777217}`, "16777217 is no number that a Real has"},
+		"no such LReal":       {`"signals": [{"symbol": "D.lr", "form": "steps", "points": [{"at": "0s", "value": -9007199254740993}]}]`, "is no number that a LReal has"},
+		"a long Real":         {`"values": {"D.r": 1` + strings.Repeat("0", 400) + `}`, ""},
 		"too small a Real":    {`"values": {"D.r": 1e-60}`, ""},
 		"a long text":         {`"values": {"D.s": "abcde"}`, ""},
 		"no code page":        {`"values": {"D.s": "\u00e4"}`, "Options.CodePage"},
@@ -272,13 +278,13 @@ func TestScenarioMinusZero(t *testing.T) {
 // Each limit, at it and one over.
 func TestScenarioLimits(t *testing.T) {
 	src := `{"version": 1, "values": {"D.a": 1, "D.b": 1}, "signals": [{"symbol": "D.a", "form": "constant", "value": 1}, {"symbol": "D.b", "form": "steps", "points": [{"at": "0s", "value": 1}, {"at": "1s", "value": 1}]}, {"symbol": "D.c", "form": "steps", "points": [{"at": "0s", "value": 1}]}]}`
-	at := twin.ScenarioLimits{Bytes: len(src), Values: 2, Signals: 3, Points: 3}
+	at := twin.ScenarioLimits{Size: len(src), Values: 2, Signals: 3, Points: 3}
 	s, err := twin.ParseScenario([]byte(src), at)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, change := range map[string]func(*twin.ScenarioLimits){
-		"Bytes": func(l *twin.ScenarioLimits) { l.Bytes-- }, "Values": func(l *twin.ScenarioLimits) { l.Values-- }, "Signals": func(l *twin.ScenarioLimits) { l.Signals-- }, "Points": func(l *twin.ScenarioLimits) { l.Points-- },
+		"Size": func(l *twin.ScenarioLimits) { l.Size-- }, "Values": func(l *twin.ScenarioLimits) { l.Values-- }, "Signals": func(l *twin.ScenarioLimits) { l.Signals-- }, "Points": func(l *twin.ScenarioLimits) { l.Points-- },
 	} {
 		l := at
 		change(&l)
@@ -288,7 +294,7 @@ func TestScenarioLimits(t *testing.T) {
 	}
 	p, m := read(t, db("D", "a : Int; b : Int; c : Int;")), numbered(project.FamilyS71500, "D")
 	// Two values, a constant and three points of 2 bytes, and two signals in a cycle.
-	fits := twin.Limits{StepValues: 3, ScenarioBytes: 12, Tasks: 1, Steps: 3}
+	fits := twin.Limits{Values: 3, ScenarioBytes: 12, Tasks: 1, Steps: 3}
 	tw := must(t, p, m, twin.Options{Scenario: s, Limits: fits, Simulated: true})
 	advance(t, tw, 0)
 	if err := tw.Advance(t.Context(), 100*time.Millisecond); err != nil {
@@ -300,7 +306,7 @@ func TestScenarioLimits(t *testing.T) {
 	if _, err := tw.Every("a", time.Second, func(*twin.Step) error { return nil }); !errors.Is(err, twin.ErrLimit) {
 		t.Errorf("a scenario is one of the tasks: %v", err)
 	}
-	for name, l := range map[string]twin.Limits{"StepValues": {StepValues: 2}, "ScenarioBytes": {ScenarioBytes: 11}} {
+	for name, l := range map[string]twin.Limits{"Values": {Values: 2}, "ScenarioBytes": {ScenarioBytes: 11}} {
 		if tw, err := twin.New(p, m, twin.Options{Scenario: s, Limits: l}); tw != nil || !errors.Is(err, twin.ErrLimit) || !strings.Contains(err.Error(), "Limits."+name) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -417,7 +423,7 @@ func TestScenarioIsDeterministic(t *testing.T) {
 		return fmt.Sprintf("%x", sum.Sum(nil)[:8])
 	}
 	for n := range 100 {
-		if got := run(n); got != "c3a1af3539e3130c" {
+		if got := run(n); got != "a518ab475b0f809b" {
 			t.Fatalf("run %d: %s", n, got)
 		}
 	}
@@ -464,4 +470,119 @@ func must2[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+// A counter reaches "to" when the decimal numbers of the file lead there, though their
+// float64 do not: 0.3 / 0.1 is less than 3 and 3 * 0.1 is more than 0.3. It stops before
+// when they do not.
+func TestCounterReachesItsEnd(t *testing.T) {
+	src := db("D", "l : LReal; r : Real;")
+	for _, tc := range []struct {
+		from, to, step string
+		steps          int
+		last           float64
+	}{
+		{"0", "0.3", "0.1", 3, 0.3}, {"0", "0.7", "0.1", 7, 0.7}, {"0", "0.6", "0.2", 3, 0.6}, {"0", "2.4", "0.8", 3, 2.4}, {"1", "1.3", "0.1", 3, 1.3}, {"0", "1", "0.1", 10, 1}, {"0", "0.9", "0.3", 3, 0.9},
+		{"0.3", "0", "-0.1", 3, 0}, {"-0.1", "0.2", "1E-1", 3, 0.2}, {"0", "3e-1", "10e-2", 3, 0.3}, {"0.00", "0.30", "0.1000", 3, 0.3}, {"0", "300", "1e+2", 3, 300}, {"0", "1e-30", "2.5e-31", 4, 1e-30},
+		{"0", "0.3", "0.2", 1, 0.2}, {"0", "0.29999999999999999999", "0.1", 2, 0.2}, {"0", "1", "0.3", 3, 0.8999999999999999}, {"5", "5", "1", 0, 5}, {"5", "5.5", "1", 0, 5},
+		{"0", "0.30000000000000000001", "0.1", 3, 0.3}, // it ends before, by less than the sum is beyond
+	} {
+		form := fmt.Sprintf(`"form": "counter", "from": %s, "to": %s, "step": %s, "every": "1s"`, tc.from, tc.to, tc.step)
+		tw, _ := moved(t, src, twin.Options{Scenario: scenario(t, `{"version": 1, "cycle": "1s", "signals": [{"symbol": "D.l", %s}, {"symbol": "D.r", %[1]s}]}`, form)}, "D")
+		var got []float64
+		var last float32
+		if _, err := tw.Every("read", time.Second, func(s *twin.Step) error {
+			if got = append(got, twin.Get[float64](s, "D.l")); len(got) == tc.steps+1 {
+				last = twin.Get[float32](s, "D.r")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		advance(t, tw, time.Duration(tc.steps+1)*time.Second)
+		first, _ := strconv.ParseFloat(tc.from, 64)
+		if got[tc.steps] != tc.last || last != float32(tc.last) || got[tc.steps+1] != first || tc.steps > 0 && got[1] == first {
+			t.Errorf("%s: %v and %v, want %v after %d steps", form, got, last, tc.last, tc.steps)
+		}
+	}
+}
+
+// The sum for a value of a wave can be beyond its ends. The value is not.
+func TestWavesStayBetweenTheirEnds(t *testing.T) {
+	tw, _ := moved(t, db("D", "low : LReal; high : LReal;"), twin.Options{Scenario: scenario(t, `{"version": 1, "cycle": "1s", "signals": [
+		{"symbol": "D.low", "form": "sine", "min": 26, "max": 40.1, "period": "4s"}, {"symbol": "D.high", "form": "sine", "min": 15.2, "max": 55.6, "period": "4s"}]}`)}, "D")
+	// The sum is 25.999999999999996 at 3 s, and 55.60000000000001 at 1 s.
+	for at, name := range map[time.Duration]string{time.Second: "D.high", 3 * time.Second: "D.low"} {
+		advance(t, tw, (at-tw.Now()+4*time.Second)%(4*time.Second))
+		if err := tw.Do(t.Context(), func(s *twin.Step) error {
+			if got := twin.Get[float64](s, name); got != map[string]float64{"D.high": 55.6, "D.low": 26}[name] {
+				t.Errorf("%s: %v", name, got)
+			}
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A number without a point or an exponent is exactly that one. Others are the nearest one.
+func TestNumbersOfAReal(t *testing.T) {
+	src := db("D", "r : Real; l : LReal;")
+	for text, want := range map[string]float64{
+		"16777216": 16777216, "-16777218": -16777218, "1267650600228229401496703205376": 1 << 100, "-0": math.Copysign(0, -1),
+		"16777217.0": 16777216, "1.6777217e7": 16777216, "0.1": float64(float32(0.1)),
+	} {
+		tw, _ := moved(t, src, twin.Options{Scenario: scenario(t, `{"version": 1, "values": {"D.r": %s}}`, text)}, "D")
+		if got := float64(math.Float32frombits(binary.BigEndian.Uint32(memory(t, tw, server.AreaDB, 1, 4)))); got != want || math.Signbit(got) != math.Signbit(want) {
+			t.Errorf("%s: %v, want %v", text, got, want)
+		}
+	}
+	tw, _ := moved(t, src, twin.Options{Scenario: scenario(t, `{"version": 1, "values": {"D.l": 9007199254740992}}`)}, "D")
+	if got := math.Float64frombits(binary.BigEndian.Uint64(memory(t, tw, server.AreaDB, 1, 12)[4:])); got != 1<<53 {
+		t.Error(got)
+	}
+}
+
+// Two names can have bytes or bits in common that are not all of both, as %MB0 and %M0.1.
+// That is allowed. The later one goes over the earlier: signals and values in the order of
+// the file, then the steps, and in a step the order of its calls of Set.
+func TestTagsThatOverlap(t *testing.T) {
+	p := tags(t, [3]string{"whole", "Byte", "%MB0"}, [3]string{"bit", "Bool", "%M0.1"})
+	whole, bit := `{"symbol": "whole", "form": "constant", "value": %d}`, `{"symbol": "bit", "form": "constant", "value": %v}`
+	for _, tc := range []struct {
+		signals string
+		want    byte
+	}{
+		{fmt.Sprintf(whole+","+bit, 0, true), 0x02}, {fmt.Sprintf(bit+","+whole, true, 0), 0x00},
+		{fmt.Sprintf(whole+","+bit, 0xFF, false), 0xFD}, {fmt.Sprintf(bit+","+whole, false, 0xFF), 0xFF},
+	} {
+		tw := must(t, p, nil, twin.Options{Simulated: true, Scenario: scenario(t, `{"version": 1, "signals": [%s]}`, tc.signals)})
+		advance(t, tw, 0)
+		if b := memory(t, tw, server.AreaMerkers, 0, 1); b[0] != tc.want {
+			t.Errorf("%s: %#x, want %#x", tc.signals, b[0], tc.want)
+		}
+	}
+	for src, want := range map[string]byte{`"whole": 0, "bit": true`: 0x02, `"bit": true, "whole": 0`: 0x00} {
+		tw := must(t, p, nil, twin.Options{Simulated: true, Scenario: scenario(t, `{"version": 1, "values": {%s}}`, src)})
+		if b := memory(t, tw, server.AreaMerkers, 0, 1); b[0] != want {
+			t.Errorf("%s: %#x, want %#x", src, b[0], want)
+		}
+		for _, first := range []string{"whole", "bit"} {
+			if err := tw.Do(t.Context(), func(s *twin.Step) error {
+				if first == "bit" {
+					twin.Set(s, "bit", true)
+				}
+				twin.Set(s, "whole", byte(0))
+				if first == "whole" {
+					twin.Set(s, "bit", true)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if b := memory(t, tw, server.AreaMerkers, 0, 1); b[0] != map[string]byte{"whole": 0x02, "bit": 0x00}[first] {
+				t.Errorf("%s first: %#x", first, b[0])
+			}
+		}
+	}
 }

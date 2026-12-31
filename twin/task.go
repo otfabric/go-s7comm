@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/otfabric/go-s7comm/server"
@@ -29,7 +30,8 @@ const (
 	orderTasks
 )
 
-// Task is a function that runs in a cycle, or the signals of a scenario.
+// Task is a function that runs in a cycle, the signals of a scenario, or the function of one
+// call of Do.
 type Task struct {
 	t      *Twin
 	name   string
@@ -38,6 +40,7 @@ type Task struct {
 	fn     func(*Step) error
 	play   []form        // of a scenario; then there is no fn
 	spans  []server.Span // of play, for whoever moves the clock
+	once   bool          // of Do: it has no name, no period and one step, which is there from the beginning
 
 	// With t.mu held:
 	next  time.Duration // when its next step is due
@@ -68,10 +71,14 @@ type TaskStats struct {
 // A client can write while a step runs. What the step sets goes over that, and what it does
 // not set stays as the client wrote it.
 //
+// The error of fn is in the event, in [TaskStats] and in the error of Advance as it is. The
+// twin calls none of its methods, so they may use the twin.
+//
 // All steps of a twin run one after another, in both kinds of time, on a goroutine that is
 // not that of the caller. What is due at the same moment runs in the order in which the
 // tasks were added, after the signals of the scenario. A step may call every method of the
-// twin; [Twin.Advance] then returns [ErrBusy].
+// twin; [Twin.Advance], [Twin.Do] and [Twin.Flush] then return [ErrBusy], since they would wait
+// for the step.
 //
 // In real time a step that takes long makes the others late. A task that is late by one
 // period or more has one step, with the time of the last period that passed, and not one for
@@ -94,7 +101,7 @@ func (t *Twin) add(k *Task) (*Task, error) {
 			return nil, fmt.Errorf("%w %.80q: there is one with that name", ErrTask, k.name)
 		}
 	}
-	if len(t.tasks) == t.limits.Tasks {
+	if len(t.tasks)-t.onces == t.limits.Tasks {
 		return nil, fmt.Errorf("%w: more than the %d tasks of Limits.Tasks", ErrLimit, t.limits.Tasks)
 	}
 	k.next, k.on = t.nowLocked(), true
@@ -167,14 +174,23 @@ func (t *Twin) dueLocked(until time.Duration) *Task {
 	return first
 }
 
+// stepLocked makes the next step of a task.
+func (t *Twin) stepLocked(k *Task) *Step {
+	s := &Step{t: t, task: k, time: k.next, count: k.stats.Steps, left: make(chan struct{})}
+	s.ctx, s.cancel = context.WithCancel(t.ctx)
+	k.step = s
+	return s
+}
+
 // beginLocked begins the step of a task that is due. The signals of a scenario are set at
 // once, and a function gets a worker.
 func (t *Twin) beginLocked(k *Task) *Step {
-	s := &Step{t: t, task: k, time: k.next, count: k.stats.Steps, left: make(chan struct{})}
-	s.ctx, s.cancel = context.WithCancel(t.ctx)
-	k.next += k.period
-	k.stats.Steps++
-	k.step = s
+	s := k.step
+	if !k.once { // that of Do is there, and nothing is due before it has ended or was given up
+		s = t.stepLocked(k)
+		k.next += k.period
+		k.stats.Steps++
+	}
 	if k.fn != nil {
 		s.in = t.workerLocked()
 		s.in.steps <- s // it has room for one
@@ -234,6 +250,78 @@ func (t *Twin) Advance(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// Do runs fn once, as a step now, and returns its error as it is: to look at values that
+// belong together, or to set some at one moment, without a task. What holds for a step of a
+// task holds for this one: what it sets is applied when fn returns nil, all of it or nothing,
+// it runs after the step that runs now, and no other runs at the same time. It is no event
+// when it fails.
+//
+// In simulated time the clock stands still meanwhile. What is due at that time and has not
+// run comes after it, in the next call of [Twin.Advance]. While that runs, or another call of
+// Do, Do returns [ErrBusy] and does not wait. In real time it has its place among the steps by
+// the time of the call, and Options.Budget bounds it.
+//
+// When ctx ends first, nothing of the step is applied, the error matches [ErrBudget] and that
+// of ctx, and fn does not run any more or is left alone like a step that takes too long. With
+// [Twin.Close] the error is [ErrClosed]. A call from a step would wait for itself, and
+// returns [ErrBusy].
+func (t *Twin) Do(ctx context.Context, fn func(*Step) error) error {
+	if fn == nil {
+		return fmt.Errorf("%w: Do needs a function", ErrTask)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", ErrBudget, err)
+	}
+	s, err := t.doOnce(fn, t.self())
+	if err != nil {
+		return err
+	}
+	if t.simulated {
+		defer t.moved()
+	}
+	select {
+	case <-s.left:
+	case <-ctx.Done():
+		t.giveUp(s, fmt.Errorf("%w: %w", ErrBudget, ctx.Err()))
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return s.err
+}
+
+// doOnce makes the step of a call of Do on the goroutine with this id. In simulated time it
+// begins, and in real time it is due.
+func (t *Twin) doOnce(fn func(*Step) error, id uint64) (*Step, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case t.closed:
+		return nil, ErrClosed
+	case t.inStepLocked(id):
+		return nil, fmt.Errorf("%w: a step that calls Do waits for itself", ErrBusy)
+	case t.moving:
+		return nil, fmt.Errorf("%w: the clock is moving, or another function of Do runs", ErrBusy)
+	case t.onces == t.limits.Tasks:
+		return nil, fmt.Errorf("%w: more than the %d of Limits.Tasks functions of Do that have not returned", ErrLimit, t.limits.Tasks)
+	}
+	k := &Task{t: t, order: orderTasks, next: t.nowLocked(), on: true, fn: fn, once: true}
+	s := t.stepLocked(k)
+	t.tasks = append(t.tasks, k)
+	t.onces++
+	if t.simulated {
+		t.moving = true
+		return t.beginLocked(k), nil
+	}
+	t.wakeLocked()
+	return s, nil
+}
+
+// dropLocked forgets the function of a call of Do.
+func (t *Twin) dropLocked(k *Task) {
+	t.tasks = slices.DeleteFunc(t.tasks, func(other *Task) bool { return other == k })
+	t.onces--
+}
+
 // failures are the errors of steps, the first ones as they are.
 type failures struct {
 	first []error
@@ -263,7 +351,7 @@ func (t *Twin) failure(s *Step) error {
 	if s.err == nil {
 		return nil
 	}
-	return fmt.Errorf("task %q at %v: %w", s.task.name, s.time, s.err)
+	return &later{"task %q at %v: %v", []any{s.task.name, s.time, s.err}}
 }
 
 // moves returns the time that the clock will move to, and lets no other call move it.
@@ -280,7 +368,7 @@ func (t *Twin) moves(d time.Duration) (until time.Duration, err error) {
 	case t.closed:
 		return 0, ErrClosed
 	case t.moving:
-		return 0, fmt.Errorf("%w: the clock is moving", ErrBusy)
+		return 0, fmt.Errorf("%w: the clock is moving, or a function of Do runs", ErrBusy)
 	case d > maxTime-t.now:
 		return 0, fmt.Errorf("%w: a clock goes to %v", ErrLimit, maxTime)
 	}
@@ -373,6 +461,9 @@ func (t *Twin) nextNow() (*Step, time.Duration) {
 	late := t.nowLocked() - k.next
 	if late < 0 {
 		return nil, -late
+	}
+	if k.once { // it has no other time
+		return t.beginLocked(k), 0
 	}
 	if missed := late / k.period; missed > 0 {
 		k.next += missed * k.period

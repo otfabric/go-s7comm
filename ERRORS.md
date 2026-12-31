@@ -251,7 +251,7 @@ An error of the client comes out of `typed.ReadOnly.Read` wrapped, with the name
 
 `twin.New` returns no twin with an error. It also returns the errors of `Project.Layout`, for a manifest that does not fit the project, and those of `server`.
 
-`Twin.Advance` joins the errors of the steps that failed, each with the name of its task and its time. The same errors are in `TaskStats.Err` and in the events of the kind `TaskStopped`.
+`Twin.Advance` joins the errors of the steps that failed, each with the name of its task and its time. The same errors are in `TaskStats.Err` and in the events of the kind `TaskFailed`. `Twin.Do` returns that of its function as it is. What your function returns is not turned into text by the twin: that happens when you ask an error for it.
 
 | Sentinel | Meaning |
 |---|---|
@@ -259,13 +259,13 @@ An error of the client comes out of `typed.ReadOnly.Read` wrapped, with the name
 | `twin.ErrLimit` | The project, a scenario, a step or a move of the clock needs more than its limits permit; the text names the limit. `New` stops there: there is no list of what was too much. `Advance` with too many steps does not move the clock |
 | `twin.ErrOptions` | There is no project, a size or the budget is negative, or `Options.Server` or `Options.Identity` is not valid. Also `Advance` without `Options.Simulated`, or with a time below zero |
 | `twin.ErrStillRunning` | `Close`: the context ended before every function of the program returned, or the `Close` of a listener or connection. The text says which, and the error of the context matches too. It can come later than the context ends, by at most `server.Config.CloseTimeout`. `Task.Start`: the function of the task has not returned from a step that was given up |
-| `twin.ErrClosed` | The twin is closed: `Every`, `Task.Start`, and `Advance`, also when `Close` came while the clock moved |
+| `twin.ErrClosed` | The twin is closed: `Every`, `Task.Start`, and `Advance` and `Do`, also when `Close` came while they ran |
 | `twin.ErrScenario` | A scenario is not well formed (`ParseScenario`, with the line) or does not fit the project (`New`, with the name or the number of the signal) |
-| `twin.ErrTask` | `Every`: no name, a name that another task has, no function, or a period that is not possible |
+| `twin.ErrTask` | `Every`: no name, a name that another task has, no function, or a period that is not possible. `Do`: no function |
 | `twin.ErrValue` | A step, or a scenario, uses a name that the twin does not have, or a value that does not fit it. The step fails, whatever its function returns. For a name in a data block `project.ErrName` matches too |
 | `twin.ErrPanic` | The function of a step panicked, or ended its goroutine. The text has what it panicked with |
-| `twin.ErrBudget` | A step took longer than `Options.Budget`, or than the context of `Advance`, whose error matches too |
-| `twin.ErrBusy` | `Advance` while another call moves the clock, also from a step; `Flush` from `Options.Events`. Neither waits |
+| `twin.ErrBudget` | A step took longer than `Options.Budget`, or than the context of `Advance` or `Do`, whose error matches too. Also `Do` when its context ended before the step began |
+| `twin.ErrBusy` | `Advance`, and `Do` in simulated time, while another call of one of them runs; `Advance`, `Do` and `Flush` from a step; `Flush` from `Options.Events`. None of them waits |
 
 ## Server errors
 

@@ -352,7 +352,7 @@ func TestStepsThatFail(t *testing.T) {
 			if err := tw.Flush(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if len(got.all) != 1 || got.all[0].Number != 1 || got.all[0].Time != 20*time.Millisecond || got.all[0].Kind != twin.TaskStopped || got.all[0].Task != "fails" || !errors.Is(got.all[0].Err, tc.want) {
+			if len(got.all) != 1 || got.all[0].Number != 1 || got.all[0].Time != 20*time.Millisecond || got.all[0].Kind != twin.TaskFailed || got.all[0].Task != "fails" || !errors.Is(got.all[0].Err, tc.want) {
 				t.Errorf("%.2000s", got)
 			}
 			if tw.AbandonedCallbacks() != 0 {
@@ -507,7 +507,7 @@ func TestTaskErrors(t *testing.T) {
 
 // One step at the limits of what it sets, and one over.
 func TestStepLimits(t *testing.T) {
-	tw, _ := moved(t, db("D", "a : Int; b : Bool; s : String[10];"), twin.Options{Limits: twin.Limits{StepValues: 3, StepBytes: 14}}, "D")
+	tw, _ := moved(t, db("D", "a : Int; b : Bool; s : String[10];"), twin.Options{Limits: twin.Limits{Values: 3, Bytes: 14}}, "D")
 	set := func(ints, texts int) error {
 		return once(t, tw, func(s *twin.Step) error {
 			for i := range ints {
@@ -523,7 +523,7 @@ func TestStepLimits(t *testing.T) {
 		ints, texts int
 		want        error
 		text        string
-	}{{3, 0, nil, ""}, {4, 0, twin.ErrLimit, "StepValues"}, {1, 1, nil, ""}, {2, 1, twin.ErrLimit, "StepBytes"}} {
+	}{{3, 0, nil, ""}, {4, 0, twin.ErrLimit, "Values"}, {1, 1, nil, ""}, {2, 1, twin.ErrLimit, "Bytes"}} {
 		if err := set(tc.ints, tc.texts); !errors.Is(err, tc.want) || err != nil && !strings.Contains(err.Error(), tc.text) {
 			t.Errorf("%+v: %v", tc, err)
 		}
@@ -593,7 +593,7 @@ func TestBudgetOfAStep(t *testing.T) {
 		if err := tw.Close(t.Context()); err != nil {
 			t.Error(err)
 		}
-		if len(got.all) != 2 || got.all[0].Kind != twin.TaskStopped || got.all[0].Time != time.Second || got.all[1].Kind != twin.StepsMissed || got.all[1].Task != "other" || got.all[1].Number != 2 {
+		if len(got.all) != 2 || got.all[0].Kind != twin.TaskFailed || got.all[0].Time != time.Second || got.all[1].Kind != twin.StepsMissed || got.all[1].Task != "other" || got.all[1].Number != 2 {
 			t.Errorf("%s", got)
 		}
 	})

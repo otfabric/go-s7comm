@@ -19,9 +19,10 @@ Minor release: a simulated controller made from a Siemens project, for tests of 
 - **Strict by default.** A start value that is not understood makes no twin, and `ErrIncomplete` has all of them. `Options.ZeroUnknown` takes zeros and lists them. `Twin.Report` also has every data block and tag that was left out (`Omitted`), or that is there with less than the project says (`Limited`), with the reason.
 - **Only recorded behaviour of a CPU family.** A twin of an S7-300 tells the length of its data blocks, lists them and counts them, so writes of generated code work with it. S7-400, S7-1200 and S7-1500 are not recorded doing that, so a twin of those does not, and generated code refuses to write. `Options.BlockLengths` turns it on, with an event.
 - **Behaviour in steps.** `Twin.Every` runs a Go function in a cycle. It reads and sets values by the names of the project (`twin.Get`, `twin.Set`), and what it sets is applied as a whole or not at all. An error, a panic or a step over its time stops the task, with an event. A value that does not fit exactly fails the step.
+- `Twin.Do` runs one function as a step now, without a task, and returns its error.
 - **Scenarios in JSON** (`twin.ParseScenario`): constant, steps, ramp, sine, toggle, counter and noise with a seed, in the format of go-ads. A mistake in the file, or a value that its type does not have, is found before anything runs.
 - **Simulated time** (`Options.Simulated`, `Twin.Advance`): a test moves the clock, and the same scenario gives the same values and events each time, on every processor. In real time a step that is late is not made up for, and is counted.
-- **Events** (`Options.Events`) for tasks that stopped and steps that were missed, with a number each. The twin never waits for that function.
+- **Events** (`Options.Events`) for steps that failed and steps that were missed, with a number each. The twin never waits for that function.
 - `Twin.Close(ctx)` ends the contexts of the steps and the server, and waits for the functions of the program that the twin called, and says which did not return.
 - **`server.Server.WriteSpans`** writes several spans of memory from the host side, bits with a mask, as one step: all are checked before one byte is written, and no request sees a part.
 - **`project.NamesOf`** finds values by their full names, such as `Motor.Axis[2].Speed`.

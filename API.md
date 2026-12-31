@@ -1347,6 +1347,7 @@ err = t.Server().ListenAndServe(ctx, "127.0.0.1:1102")
 | `(*Twin).Server()` | The [`server.Server`](#server): serve clients with it, and read and set bytes |
 | `(*Twin).Report()` | What of the project is not there (`Omitted`), what is there with less than the project says (`Limited`), and which start values were not understood (`Unused`), each with the reason |
 | `(*Twin).Every(name, period, fn)` | Adds a task: `fn` runs now and then once in each period. The name is for events and errors |
+| `(*Twin).Do(ctx, fn)` | Runs `fn` once, as a step now, and returns its error: to look at values, or to set some together, without a task |
 | `Get[T](step, name)`, `Set[T](step, name, value)` | Read and set a value by its name, in a step |
 | `(*Step).Context()`, `.Time()`, `.Count()` | The end of the step, when it was due, and how many steps the task had before |
 | `(*Task).Start()`, `.Stop()`, `.Stats()` | Start a task again, stop it, and what it did |
@@ -1403,14 +1404,18 @@ task, err := t.Every("pump", 100*time.Millisecond, func(s *twin.Step) error {
 })
 ```
 
-- **All or nothing.** What a step sets is applied when its function returns nil, all of it at one moment. An error, a panic, `runtime.Goexit` or a step over its time applies nothing. The task stops, with an event of the kind `TaskStopped`, until the program calls `Start`. A step that hangs is gone on without, and its task cannot start again before the function has returned: `Start` returns `ErrStillRunning`.
+- **All or nothing.** What a step sets is applied when its function returns nil, all of it at one moment. An error, a panic, `runtime.Goexit` or a step over its time applies nothing. The task stops, with an event of the kind `TaskFailed`, until the program calls `Start`. A step that hangs is gone on without, and its task cannot start again before the function has returned: `Start` returns `ErrStillRunning`.
+- **Your errors stay yours.** The error of the function is in the event, in `TaskStats.Err` and in the error of `Advance` as it is. The twin calls none of its methods, and none of a value that the function panics with: such a method can take its time, or call the twin.
 - **Clients can write while a step runs.** What the step sets goes over that. What it does not set stays as the client wrote it, down to the single `Bool`.
-- **Steps run one after another**, all of one twin, in both kinds of time. So one step sees what the one before it left, and one that takes long makes the others late.
+- **Steps run one after another**, all of one twin, in both kinds of time. So one step sees what the one before it left, and one that takes long makes the others late. `Advance`, `Do` and `Flush` return `ErrBusy` in a step, since they would wait for it.
+- **`Do` is one step without a task.** All of this holds for it too. Its error goes to the caller, and there is no event. In simulated time it runs at the time where the clock stands, before what is due at that time and has not run yet, and returns `ErrBusy` while `Advance` or another `Do` runs. In real time it waits for its turn. When `ctx` ends first, nothing of it is applied and the error matches `ErrBudget`; with `Close` it is `ErrClosed`.
 - **Names** are those of the project, as `project.Names` finds them: `Motor.Axis[2].Speed`, `"Data block 1"."My value"`, or the name of a PLC tag, in the areas I, Q, M, T and C as well. A tag whose name has a point is written in quotation marks. Upper and lower case are the same.
 - **`T` is the Go type of the [table in codec](#modelcodec).** A `Timer` is a `time.Duration` and a `Counter` a `uint16` of 0 to 999. A type with a name, such as `HW_IO`, is the number that it is made of. A named value type takes every value of its base type, as [Siemens says](https://docs.tia.siemens.cloud/r/en-us/v20/data-types/named-value-data-types-s7-1500/basics-of-named-value-data-types-s7-1500). Structures and whole arrays are not values.
 - **Nothing is cut off or wrapped.** What does not fit exactly is an `ErrValue` and fails the step, also when the function does not look: another Go type, NaN and infinity, a text that is too long or has a character that `Options.CodePage` does not have, a time between two steps of the type, a `Date` with a clock.
+- **The zone of a `time.Time` is the one thing that is left out.** A controller has no zones. `Set` takes the date and the clock that the value shows, so 08:00 in Paris and 08:00 UTC are the same. `Get` returns UTC. Use `t.UTC()` or `t.In(zone)` before `Set` to say which clock you mean.
+- **Tags can overlap,** as `%MB0` and `%M0.1`, and both can be set. The later one goes over the earlier: in a step the order of the calls of `Set` counts. In a scenario it is the order of the file, for `values` and for `signals`; `New` refuses only two signals, or two values, for exactly the same place.
 - **`Get` returns what the controller has now**, and not what this step has set. Two values can be from two moments when a client writes between them.
-- **A step may set a data block with write protection, and a client may not.** The step stands for the program and for what is outside the controller. Siemens says that a program cannot overwrite such a data block either, so a step that does it does more than a PLC program can.
+- **A step may set a data block with write protection, and a client may not.** Here the simulator does what a real program cannot. Siemens says of the property "Data block write-protected in the device" that the data block is read-only in the target system, and that nothing overwrites it while the program runs ([Overview of block properties](https://docs.tia.siemens.cloud/r/en-us/v20/creating-and-managing-blocks/specifying-block-properties/overview-of-block-properties)). The step is for a test that needs another value there. That a step can set it says nothing about your PLC program.
 - **The layout marker** of a data block is set by nobody but the project ([ADR 0004](docs/adr/0004-writes-from-generated-code.md)). A step or a scenario that tries is refused.
 
 **What is from one moment, and what is not** (ADR 0005, point 7):
@@ -1428,7 +1433,7 @@ task, err := t.Every("pump", 100*time.Millisecond, func(s *twin.Step) error {
 
 **In simulated time** (`Options.Simulated`) the clock moves in `Advance` only, and what is due until then runs before it returns. The same scenario and tasks give the same values and the same events with the same numbers, on every machine, however slow. Requests of clients have no place in that time: a run is the same every time when the test waits for its answers before it moves the clock.
 
-What is due at the same moment happens in this order, each with what the one before it left: the signals of the scenario, in the order of the file; then the tasks, in the order in which they were added. The first moment is zero, and the first `Advance` runs it. `Advance(ctx, 0)` runs what is due now.
+What is due at the same moment happens in this order, each with what the one before it left: the signals of the scenario, in the order of the file; then the tasks, in the order in which they were added. `Do` runs when it is called. The first moment is zero, and the first `Advance` runs it. `Advance(ctx, 0)` runs what is due now.
 
 `Advance` returns the errors of the steps that failed, the first 20 as they are, and goes on after them. A second call at the same time, or one from a step, returns `ErrBusy`. `ctx` bounds the time of a step: nothing else does here.
 
@@ -1457,21 +1462,23 @@ What is due at the same moment happens in this order, each with what the one bef
 | `ramp` | `from`, `to`, `over`; `repeat`, true or false, can be left out | In a line, then `to`, or from the start again |
 | `sine` | `min`, `max`, `period` | From the middle upwards |
 | `toggle` | `every` | `FALSE` and `TRUE` in turn; for a `Bool` |
-| `counter` | `from`, `to`, `step`, `every` | `step` more or less each time, as far as `to`, then `from` again |
+| `counter` | `from`, `to`, `step`, `every` | `step` more or less each time, as far as `to`, then `from` again. See below |
 | `noise` | `min`, `max`, `every`, `seed` | Another one each time, SplitMix64 |
 
 - **Values:** true or false, a number, a text; `"1.5s"` for a time or a time of day; `"2026-01-31T08:00:00Z"` for a date, where Z is the clock of the controller, which has no zone.
+- **A number for a `Real` or an `LReal`** without a point and an exponent has to be exact: 16777217 is refused for a `Real`, and 9007199254740993 for an `LReal`, because the types do not have them. With a point or an exponent, as in `0.1` or `1.6777217e7`, the nearest value is taken.
 - **Mistakes are found before anything runs.** `ParseScenario` refuses a field that it does not know, one that is there twice, one that is missing, and numbers that do not fit each other. `New` refuses a name that the project does not have, a second signal for one place, and a value that the type does not have: `ErrScenario` with the line, or with the number of the signal.
-- **The numbers of a ramp, a sine, a counter and noise** are rounded for a type with whole ones, a half away from zero. Both ends are compared with the range of the type at the start, and no value is ever beyond them, so nothing overflows later. Whole numbers of 2^53 and more are refused in these forms, because a `float64` does not have them all. A constant and a point have to fit exactly.
-- **Each number is the same on every processor.** Tests compare arm64, amd64 and 386.
-- The format is that of go-ads where the thing is the same. `methods` of that format is refused, because S7comm has none. `persistent` and `faults` are refused too: there are no restarts and no faults yet (step 3.3), and which values are retentive is in the project. The last bit of an `LReal` in a `sine` can differ from go-ads.
+- **The numbers of a ramp, a sine, a counter and noise** are rounded for a type with whole ones, a half away from zero. Both ends are compared with the range of the type at the start, and no value is ever beyond them, so nothing overflows later. Whole numbers of 2^53 and more are refused in these forms, because a `float64` does not have them all. For a `Real` or an `LReal` these numbers are the nearest value. A constant and a point have to fit as the entry before says.
+- **A counter reaches `to`** when the decimal numbers of the file lead there: from 0 to 0.3 by 0.1 ends at 0.3, though 0.3 / 0.1 is less than 3 as `float64`. A `step` that does not divide the way stops before `to`. The values between are `from` + n * `step` as `float64`. A number of a counter has at most 1000 digits.
+- **Each number is the same on every processor** that was compared: arm64, amd64 and 386. [TESTING.md](TESTING.md#simulated-controller) says what the tests notice.
+- The format is that of go-ads where the thing is the same. `methods` of that format is refused, because S7comm has none. `persistent` and `faults` are refused too: there are no restarts and no faults yet (step 3.3), and which values are retentive is in the project. Two results can differ from go-ads: the last bit of an `LReal` in a `sine`, and a `counter` with a fraction in its `step`, which go-ads counts with `float64`, so that it can end one step before `to` there.
 
 ### Events
 
 `Options.Events` gets what happens in the twin, one event at a time, in order, on a goroutine of its own.
 
 - **Nothing waits for it**, not `Advance` and no step. When it is slow, `Limits.Events` events wait; more are dropped. The number of an event counts all of them, so a gap shows what was dropped, and `EventsDropped` how many.
-- It may call every method of the twin. `Flush` returns `ErrBusy` there, since it would wait for itself. `Close` does not wait for the function that calls it.
+- It may call every method of the twin. `Flush` returns `ErrBusy` there, since it would wait for itself, and in a step, because this function can wait for the step in `Advance` or `Do`. `Close` does not wait for the function that calls it.
 - A panic or `runtime.Goexit` in it ends that call only; the next event comes.
 - A test that compares events calls `Flush` after `Advance`.
 - After `Close` nothing happens any more. Events that waited are still delivered.
@@ -1487,14 +1494,14 @@ What is due at the same moment happens in this order, each with what the one bef
 | `AreaBytes`: I, Q, M, T and C together | 1 MiB |
 | `Unused`: start values that are not understood | 100,000 |
 | `ReportBytes`: the names, paths and texts of the report or of an `IncompleteError` | 64 MiB |
-| `Tasks`: with one for the signals of a scenario | 1000 |
-| `StepValues`: values that one step sets; also the signals of a scenario | 100,000 |
-| `StepBytes`: of the values that one step sets | 16 MiB |
+| `Tasks`: with one for the signals of a scenario. As many functions of `Do` that have not returned are permitted apart from them | 1000 |
+| `Values`: that one step sets; also the signals of a scenario | 100,000 |
+| `Bytes`: of the values that one step sets | 16 MiB |
 | `ScenarioBytes`: the values of a scenario as the controller has them, with every point | 16 MiB |
 | `Steps`: due in one call of `Advance`; each signal counts as one in each cycle | 10,000,000 |
 | `Events`: that wait for `Options.Events` | 1024 |
 
-`ParseScenario` has its own `ScenarioLimits`: `Bytes` 1 MiB, `Values` 10,000, `Signals` 10,000, `Points` 50,000. How deep a file can be is not a number to set: the format has four levels, and a fifth is an error where it begins.
+`ParseScenario` has its own `ScenarioLimits`: `Size` 1 MiB, `Values` 10,000, `Signals` 10,000, `Points` 50,000. How deep a file can be is not a number to set: the format has four levels, and a fifth is an error where it begins.
 
 A call of `Advance` with more steps than `Limits.Steps` is refused before the clock moves. A million steps took about one second on a notebook with one task, and four with 1000 tasks. `ctx` ends a call earlier.
 

@@ -37,8 +37,8 @@
 //
 // # Behaviour
 //
-// Values change when a client writes, in the steps of a task ([Twin.Every]), and by the
-// signals of a scenario ([ParseScenario]). A step is a Go function that reads and sets
+// Values change when a client writes, in the steps of a task ([Twin.Every]) or in a single one
+// ([Twin.Do]), and by the signals of a scenario ([ParseScenario]). A step is a Go function that reads and sets
 // values by the names of the project. What it sets is applied as a whole when it returns,
 // or not at all. A client that needs two requests for one read can have a part from before
 // a step and a part from after it: S7comm has nothing that says otherwise.

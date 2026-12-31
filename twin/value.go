@@ -250,6 +250,9 @@ func (s *store) literal(v value, x any) ([]byte, error) {
 	case !isNumber:
 		return wanted("a number")
 	case kind == reflect.Float32 || kind == reflect.Float64:
+		if f, _ := strconv.ParseFloat(n.String(), bits); !strings.ContainsAny(n.String(), ".eE") && !math.IsInf(f, 0) && strconv.FormatFloat(f, 'f', 0, 64) != n.String() {
+			return nil, fmt.Errorf("%.80s is no number that a %s has; with a point or an exponent, the nearest one is taken", n, v.base)
+		}
 		// As a start value: one that is too large or too near to zero is refused.
 		return (&startval.Reader{}).Value(project.Type{Kind: project.KindElementary, Name: v.base}, n.String())
 	case of.CanInt():

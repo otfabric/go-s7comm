@@ -34,14 +34,14 @@ var (
 	ErrClosed = errors.New("twin: closed")
 	// ErrScenario: a scenario is not well formed, or does not fit the project.
 	ErrScenario = errors.New("twin: scenario")
-	// ErrTask: a task cannot be added.
+	// ErrTask: a task cannot be added, or [Twin.Do] has no function.
 	ErrTask = errors.New("twin: task")
 	// ErrValue: the twin has no value of that name, or the value does not fit it.
 	ErrValue = errors.New("twin: value")
 	// ErrPanic: the function of a step panicked or ended its goroutine.
 	ErrPanic = errors.New("twin: a step did not return")
 	// ErrBudget: a step took longer than Options.Budget, or than the context of
-	// [Twin.Advance].
+	// [Twin.Advance] or [Twin.Do].
 	ErrBudget = errors.New("twin: a step over its time")
 	// ErrBusy: the clock is moved by another call of [Twin.Advance], or a call would wait
 	// for itself.
@@ -109,9 +109,9 @@ type Limits struct {
 	// [IncompleteError]; 64 MiB. A path can be long, and a data block has many.
 	ReportBytes int
 
-	Tasks      int // 1000; the signals of a scenario are one
-	StepValues int // values that one step sets, and signals of a scenario; 100,000
-	StepBytes  int // of the values that one step sets; 16 MiB
+	Tasks  int // 1000; the signals of a scenario are one, and functions of [Twin.Do] are counted apart
+	Values int // that one step sets, and signals of a scenario; 100,000
+	Bytes  int // of the values that one step sets; 16 MiB
 	// ScenarioBytes bounds the values of a scenario as the controller has them: those that
 	// it sets once, every constant and every point; 16 MiB. A short text can be for a long
 	// WString.
@@ -127,7 +127,7 @@ func (l Limits) filled() Limits {
 		field *int
 		usual int
 	}{{&l.Blocks, 10_000}, {&l.BlockBytes, 16 << 20}, {&l.AreaBytes, 1 << 20}, {&l.Unused, 100_000}, {&l.ReportBytes, 64 << 20},
-		{&l.Tasks, 1000}, {&l.StepValues, 100_000}, {&l.StepBytes, 16 << 20}, {&l.ScenarioBytes, 16 << 20}, {&l.Steps, 10_000_000}, {&l.Events, 1024}} {
+		{&l.Tasks, 1000}, {&l.Values, 100_000}, {&l.Bytes, 16 << 20}, {&l.ScenarioBytes, 16 << 20}, {&l.Steps, 10_000_000}, {&l.Events, 1024}} {
 		if *f.field <= 0 {
 			*f.field = f.usual
 		}
@@ -216,13 +216,16 @@ type Twin struct {
 	ctx       context.Context    // ends with Close
 	cancel    context.CancelFunc // of ctx
 	wake      chan struct{}      // another task has a next step
+	self      func() uint64      // goroutine, or what a test has for it
 
 	// mu guards all that follows, the tasks and the steps. The server's lock is taken
-	// with mu held, and no other. No function of the program runs with mu held.
+	// with mu held, and no other. No function of the program runs with mu held, and no method
+	// of its errors and panics either, so nothing here makes a text of one.
 	mu       sync.Mutex
 	now      time.Duration // in simulated time
 	moving   bool          // Advance runs
-	tasks    []*Task       // in the order in which they were added
+	tasks    []*Task       // in the order in which they were added, with those of Do
+	onces    int           // of tasks, those of Do
 	waits    *worker       // for a step; nil when there is none
 	active   int           // goroutines of the twin
 	closed   bool
@@ -278,7 +281,7 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 	if err := c.fill(s, o.Identity, lengths || o.BlockLengths); err != nil {
 		return nil, err
 	}
-	t := &Twin{store: newStore(s, p, c, o.CodePage), report: c.report, limits: c.limits, simulated: o.Simulated, budget: o.Budget, began: time.Now(), wake: make(chan struct{}, 1), closers: map[uint64]bool{}}
+	t := &Twin{store: newStore(s, p, c, o.CodePage), report: c.report, limits: c.limits, simulated: o.Simulated, budget: o.Budget, began: time.Now(), wake: make(chan struct{}, 1), self: goroutine, closers: map[uint64]bool{}}
 	t.observer = observer{fn: o.Events, most: c.limits.Events}
 	t.ctx, t.cancel = context.WithCancel(context.Background())
 	if o.Scenario != nil {
@@ -377,7 +380,7 @@ func (t *Twin) nowLocked() time.Duration {
 // function started is not known as a part of it, and a hook of Options.Server is not either:
 // when those wait for Close, that ends with ctx.
 func (t *Twin) Close(ctx context.Context) error {
-	id := goroutine()
+	id := t.self()
 	inside := t.shut(id)
 	if inside {
 		defer t.leave(id)
@@ -409,13 +412,16 @@ func (t *Twin) shut(id uint64) (inside bool) {
 	defer t.mu.Unlock()
 	t.closed = true
 	t.cancel()
-	inside = t.observer.calling && t.observer.id == id
+	inside = t.observer.calling && same(t.observer.id, id) || t.inStepLocked(id)
 	for _, k := range t.tasks {
 		k.on = false
 		if s := k.step; s != nil {
-			s.endLocked(nil)
+			var why error
+			if k.once { // Do returns it
+				why = ErrClosed
+			}
+			s.endLocked(why)
 			s.leaveLocked()
-			inside = inside || s.in != nil && s.in.id == id
 		}
 	}
 	if inside {
@@ -456,10 +462,14 @@ func (t *Twin) running(inside bool) (still string, done bool) {
 			more++
 			continue
 		}
-		list = append(list, fmt.Sprintf("the step of task %.80q", k.name))
+		if k.once {
+			list = append(list, "a function of Do")
+		} else {
+			list = append(list, fmt.Sprintf("the step of task %.80q", k.name))
+		}
 	}
 	if more > 0 {
-		list = append(list, fmt.Sprintf("the steps of %d other tasks", more))
+		list = append(list, fmt.Sprintf("%d other steps", more))
 	}
 	if t.observer.calling && (!inside || !t.closers[t.observer.id]) {
 		list = append(list, "Options.Events")

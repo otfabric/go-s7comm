@@ -27,7 +27,7 @@ The simulated controller does what is recorded of the CPU family in the manifest
 
 #### Behaviour {#hdr-Behaviour}
 
-Values change when a client writes, in the steps of a task ([Twin.Every](#func-twin-every)), and by the signals of a scenario ([ParseScenario](#func-parsescenario)). A step is a Go function that reads and sets values by the names of the project. What it sets is applied as a whole when it returns, or not at all. A client that needs two requests for one read can have a part from before a step and a part from after it: S7comm has nothing that says otherwise.
+Values change when a client writes, in the steps of a task ([Twin.Every](#func-twin-every)) or in a single one ([Twin.Do](#func-twin-do)), and by the signals of a scenario ([ParseScenario](#func-parsescenario)). A step is a Go function that reads and sets values by the names of the project. What it sets is applied as a whole when it returns, or not at all. A client that needs two requests for one read can have a part from before a step and a part from after it: S7comm has nothing that says otherwise.
 
 Time is that of the clock on the wall, or simulated ([Options](#type-options).Simulated): then it moves in [Twin.Advance](#func-twin-advance) only, and a scenario has the same values and events in each run.
 
@@ -79,14 +79,14 @@ var (
 	ErrClosed = errors.New("twin: closed")
 	// ErrScenario: a scenario is not well formed, or does not fit the project.
 	ErrScenario = errors.New("twin: scenario")
-	// ErrTask: a task cannot be added.
+	// ErrTask: a task cannot be added, or [Twin.Do] has no function.
 	ErrTask = errors.New("twin: task")
 	// ErrValue: the twin has no value of that name, or the value does not fit it.
 	ErrValue = errors.New("twin: value")
 	// ErrPanic: the function of a step panicked or ended its goroutine.
 	ErrPanic = errors.New("twin: a step did not return")
 	// ErrBudget: a step took longer than Options.Budget, or than the context of
-	// [Twin.Advance].
+	// [Twin.Advance] or [Twin.Do].
 	ErrBudget = errors.New("twin: a step over its time")
 	// ErrBusy: the clock is moved by another call of [Twin.Advance], or a call would wait
 	// for itself.
@@ -112,7 +112,7 @@ It is the value in the controller now. It is not one that this step has set, and
 func Set[T any](s *Step, name string, v T)
 ```
 
-Set sets a value at the end of the step. The name and T are as for [Get](#func-get). A value that does not fit exactly is not set and the step fails, whatever its function returns: a NaN, a time between two milliseconds in a Time, a text that is longer than the String or has a character that Options.CodePage does not have. Of a Bool only its bit is set. When a step sets a value twice, the last one counts.
+Set sets a value at the end of the step. The name and T are as for [Get](#func-get). A value that does not fit exactly is not set and the step fails, whatever its function returns: a NaN, a time between two milliseconds in a Time, a text that is longer than the String or has a character that Options.CodePage does not have. One thing is left out: a controller has no time zones, so of a time.Time its date and clock are set as they are, and its zone is not. Use UTC, which is what [Get](#func-get) returns. Of a Bool only its bit is set. When a step sets a value twice, or two values that overlap, the last one counts.
 
 The step is the program of the controller, and no client: it also sets values that the project has write protection for. It cannot set the layout marker of a data block.
 
@@ -140,7 +140,7 @@ type Event struct {
 	Kind   EventKind
 	Task   string // the name of the task that it is about, or ""
 	Text   string // what it is about
-	Err    error  // why, for TaskStopped
+	Err    error  // why, for TaskFailed: what the function of the task returned, as it is
 }
 ```
 
@@ -159,10 +159,10 @@ const (
 	// BehaviourAssumed is a behaviour that an option turned on, and that no recording
 	// shows for the CPU family of the twin.
 	BehaviourAssumed EventKind = 1
-	// TaskStopped is a task that stopped because its step failed: it returned an error,
+	// TaskFailed is a step that failed, and its task has stopped: it returned an error,
 	// panicked, ended its goroutine, took too long, or used a value that is not there or
 	// does not fit. Nothing of the step was applied.
-	TaskStopped EventKind = 2
+	TaskFailed EventKind = 2
 	// StepsMissed is a task that is late in real time for the first time, so that periods
 	// passed without a step. TaskStats.Missed counts them. The signals of a scenario are the
 	// task "scenario".
@@ -225,9 +225,9 @@ type Limits struct {
 	// [IncompleteError]; 64 MiB. A path can be long, and a data block has many.
 	ReportBytes int
 
-	Tasks      int // 1000; the signals of a scenario are one
-	StepValues int // values that one step sets, and signals of a scenario; 100,000
-	StepBytes  int // of the values that one step sets; 16 MiB
+	Tasks  int // 1000; the signals of a scenario are one, and functions of [Twin.Do] are counted apart
+	Values int // that one step sets, and signals of a scenario; 100,000
+	Bytes  int // of the values that one step sets; 16 MiB
 	// ScenarioBytes bounds the values of a scenario as the controller has them: those that
 	// it sets once, every constant and every point; 16 MiB. A short text can be for a long
 	// WString.
@@ -344,9 +344,9 @@ A name is one of a value in a data block, or of a PLC tag, as for [Get](#func-ge
 	counter   "from", and "step" more after each "every", as far as "to", and again
 	noise     between "min" and "max", another one after each "every", from "seed"
 
-A ramp, a sine, a counter and noise are for numbers, and are rounded for a type with whole ones; those have at most 53 bits here. Both ends are checked by [New](#func-new), and no value is beyond them.
+A ramp, a sine, a counter and noise are for numbers, and are rounded for a type with whole ones; those have at most 53 bits here. Both ends are checked by [New](#func-new), and no value is beyond them. A counter reaches "to" when the steps lead there as the file has the numbers, in decimal: from 0 to 0.3 by 0.1 has 0.3. Otherwise it ends before.
 
-A value is true or false for a Bool; a number for a number, a whole one for an integer or a bit string; a text for a String, WString, Char or WChar; a text such as "1.5s" for a time or a time of day; and one such as "2026-01-31T08:00:00Z" for a date. Z stands for the clock of the controller, which has no time zone.
+A value is true or false for a Bool; a number for a number, a whole one for an integer or a bit string. A Real and an LReal have the nearest value to a number with a point or an exponent, and one without has to be exact: 16777217 is no Real. It is a text for a String, WString, Char or WChar; a text such as "1.5s" for a time or a time of day; and one such as "2026-01-31T08:00:00Z" for a date. Z stands for the clock of the controller, which has no time zone.
 
 The format is that of go-ads where the thing is the same. A name in the file that is not known here is an error, and so are the parts of that format that are for ADS.
 
@@ -362,7 +362,7 @@ ParseScenario reads a scenario. A name in the format that is not known, one that
 
 ```go
 type ScenarioLimits struct {
-	Bytes   int // of the file; 1 MiB
+	Size    int // of the file in bytes; 1 MiB
 	Values  int // in "values"; 10,000
 	Signals int // 10,000
 	Points  int // of all signals together; 50,000
@@ -379,7 +379,7 @@ type Step struct {
 	// closed when nothing waits for the step any more
 
 	// With t.mu held:
-	// that has the step; nil for the signals of a scenario
+	// that has the step; nil for the signals of a scenario, and in Do until it begins
 	// nothing of it is applied any more
 	// left is closed
 
@@ -422,6 +422,7 @@ type Task struct {
 
 	// of a scenario; then there is no fn
 	// of play, for whoever moves the clock
+	// of Do: it has no name, no period and one step, which is there from the beginning
 
 	// With t.mu held:
 	// when its next step is due
@@ -431,7 +432,7 @@ type Task struct {
 }
 ```
 
-Task is a function that runs in a cycle, or the signals of a scenario.
+Task is a function that runs in a cycle, the signals of a scenario, or the function of one call of Do.
 
 #### func (Task) Start
 
@@ -481,13 +482,16 @@ type Twin struct {
 	// ends with Close
 	// of ctx
 	// another task has a next step
+	// goroutine, or what a test has for it
 
 	// mu guards all that follows, the tasks and the steps. The server's lock is taken
-	// with mu held, and no other. No function of the program runs with mu held.
+	// with mu held, and no other. No function of the program runs with mu held, and no method
+	// of its errors and panics either, so nothing here makes a text of one.
 
 	// in simulated time
 	// Advance runs
-	// in the order in which they were added
+	// in the order in which they were added, with those of Do
+	// of tasks, those of Do
 	// for a step; nil when there is none
 	// goroutines of the twin
 
@@ -542,6 +546,18 @@ It returns nil when no goroutine, timer or connection of the twin is left. Other
 
 Close can be called again, to wait longer. The function of a step may call it, and so may Options.Events: it does not wait for the function that calls it, nor for others that are in Close at that moment. A goroutine that such a function started is not known as a part of it, and a hook of Options.Server is not either: when those wait for Close, that ends with ctx.
 
+#### func (Twin) Do
+
+```go
+func (t *Twin) Do(ctx context.Context, fn func(*Step) error) error
+```
+
+Do runs fn once, as a step now, and returns its error as it is: to look at values that belong together, or to set some at one moment, without a task. What holds for a step of a task holds for this one: what it sets is applied when fn returns nil, all of it or nothing, it runs after the step that runs now, and no other runs at the same time. It is no event when it fails.
+
+In simulated time the clock stands still meanwhile. What is due at that time and has not run comes after it, in the next call of [Twin.Advance](#func-twin-advance). While that runs, or another call of Do, Do returns ErrBusy and does not wait. In real time it has its place among the steps by the time of the call, and Options.Budget bounds it.
+
+When ctx ends first, nothing of the step is applied, the error matches ErrBudget and that of ctx, and fn does not run any more or is left alone like a step that takes too long. With [Twin.Close](#func-twin-close) the error is ErrClosed. A call from a step would wait for itself, and returns ErrBusy.
+
 #### func (Twin) EventsDropped
 
 ```go
@@ -562,7 +578,9 @@ fn reads and sets values with [Get](#func-get) and [Set](#func-set). What it set
 
 A client can write while a step runs. What the step sets goes over that, and what it does not set stays as the client wrote it.
 
-All steps of a twin run one after another, in both kinds of time, on a goroutine that is not that of the caller. What is due at the same moment runs in the order in which the tasks were added, after the signals of the scenario. A step may call every method of the twin; [Twin.Advance](#func-twin-advance) then returns ErrBusy.
+The error of fn is in the event, in [TaskStats](#type-taskstats) and in the error of Advance as it is. The twin calls none of its methods, so they may use the twin.
+
+All steps of a twin run one after another, in both kinds of time, on a goroutine that is not that of the caller. What is due at the same moment runs in the order in which the tasks were added, after the signals of the scenario. A step may call every method of the twin; [Twin.Advance](#func-twin-advance), [Twin.Do](#func-twin-do) and [Twin.Flush](#func-twin-flush) then return ErrBusy, since they would wait for the step.
 
 In real time a step that takes long makes the others late. A task that is late by one period or more has one step, with the time of the last period that passed, and not one for each: TaskStats.Missed counts the others.
 
@@ -572,7 +590,7 @@ In real time a step that takes long makes the others late. A task that is late b
 func (t *Twin) Flush(ctx context.Context) error
 ```
 
-Flush waits until Options.Events has returned from every event that there was when Flush was called, apart from those that were dropped. Nothing else waits for that function: a test that compares events calls Flush after [Twin.Advance](#func-twin-advance). It returns the error of ctx when that ends first, and ErrBusy when Options.Events itself calls it.
+Flush waits until Options.Events has returned from every event that there was when Flush was called, apart from those that were dropped. Nothing else waits for that function: a test that compares events calls Flush after [Twin.Advance](#func-twin-advance). It returns the error of ctx when that ends first. It returns ErrBusy when Options.Events itself calls it, and when a step does: Options.Events can wait for the step, in [Twin.Advance](#func-twin-advance) or [Twin.Do](#func-twin-do).
 
 #### func (Twin) Now
 

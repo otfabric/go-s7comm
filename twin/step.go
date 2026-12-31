@@ -23,7 +23,7 @@ type Step struct {
 	left   chan struct{} // closed when nothing waits for the step any more
 
 	// With t.mu held:
-	in    *worker // that has the step; nil for the signals of a scenario
+	in    *worker // that has the step; nil for the signals of a scenario, and in Do until it begins
 	over  bool    // nothing of it is applied any more
 	gone  bool    // left is closed
 	set   []server.Span
@@ -64,8 +64,10 @@ func Get[T any](s *Step, name string) T {
 // Set sets a value at the end of the step. The name and T are as for [Get]. A value that
 // does not fit exactly is not set and the step fails, whatever its function returns: a NaN,
 // a time between two milliseconds in a Time, a text that is longer than the String or has a
-// character that Options.CodePage does not have. Of a Bool only its bit is set. When a step
-// sets a value twice, the last one counts.
+// character that Options.CodePage does not have. One thing is left out: a controller has no
+// time zones, so of a time.Time its date and clock are set as they are, and its zone is not.
+// Use UTC, which is what [Get] returns. Of a Bool only its bit is set. When a step sets a
+// value twice, or two values that overlap, the last one counts.
 //
 // The step is the program of the controller, and no client: it also sets values that the
 // project has write protection for. It cannot set the layout marker of a data block.
@@ -85,10 +87,10 @@ func (s *Step) add(span server.Span) {
 	switch l := t.limits; {
 	case s.over || s.err != nil:
 		return // nothing of it is applied
-	case len(s.set) == l.StepValues:
-		s.err = fmt.Errorf("%w: a step sets more than the %d values of Limits.StepValues", ErrLimit, l.StepValues)
-	case len(span.Data) > l.StepBytes-s.bytes:
-		s.err = fmt.Errorf("%w: the values of a step have more than the %d bytes of Limits.StepBytes", ErrLimit, l.StepBytes)
+	case len(s.set) == l.Values:
+		s.err = fmt.Errorf("%w: a step sets more than the %d values of Limits.Values", ErrLimit, l.Values)
+	case len(span.Data) > l.Bytes-s.bytes:
+		s.err = fmt.Errorf("%w: the values of a step have more than the %d bytes of Limits.Bytes", ErrLimit, l.Bytes)
 	default:
 		s.set = append(s.set, span)
 		s.bytes += len(span.Data)
@@ -143,11 +145,14 @@ func (t *Twin) returned(s *Step, more []server.Span, err error, alive bool) (aga
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s.task.step = nil
+	if s.task.once {
+		t.dropLocked(s.task)
+	}
 	if !s.over {
 		switch {
 		case s.err != nil && err != nil:
 			// What Get and Set found comes first: a panic can come from a zero that they gave.
-			err = fmt.Errorf("%w; then: %w", s.err, err)
+			err = &later{"%v; then: %v", []any{s.err, err}}
 		case s.err != nil:
 			err = s.err
 		case err == nil:
@@ -165,11 +170,15 @@ func (t *Twin) returned(s *Step, more []server.Span, err error, alive bool) (aga
 	return again
 }
 
-// failLocked stops the task of a step that failed.
+// failLocked stops the task of a step that failed. Whoever calls Do gets the error, and that
+// is no event.
 func (t *Twin) failLocked(s *Step, err error) {
 	k := s.task
 	k.on, k.stats.Err = false, err
-	t.happenedLocked(Event{Kind: TaskStopped, Task: k.name, Text: "its step at " + s.time.String() + " failed, and nothing of it was applied", Err: err})
+	if k.once {
+		return
+	}
+	t.happenedLocked(Event{Kind: TaskFailed, Task: k.name, Text: "its step at " + s.time.String() + " failed, and nothing of it was applied", Err: err})
 }
 
 // giveUp ends a step that takes too long, and goes on without it. Its task cannot start
@@ -181,7 +190,32 @@ func (t *Twin) giveUp(s *Step, why error) {
 		t.failLocked(s, why)
 		s.endLocked(why)
 	}
+	if s.task.once && s.in == nil { // it never begins
+		t.dropLocked(s.task)
+	}
 	s.leaveLocked()
+}
+
+// later is an error that is made of others. It asks them for their text when somebody asks for
+// its own, and not before. An error of the program can do anything in its methods, such as
+// call the twin, so the twin calls none of them.
+type later struct {
+	format string
+	args   []any
+}
+
+// Error leaves it to package fmt to call the others, which also takes a panic in one.
+func (e *later) Error() string { return fmt.Sprintf(e.format, e.args...) }
+
+// Unwrap returns the errors that it is made of.
+func (e *later) Unwrap() []error {
+	var all []error
+	for _, x := range e.args {
+		if err, ok := x.(error); ok {
+			all = append(all, err)
+		}
+	}
+	return all
 }
 
 // worker runs steps on a goroutine of its own, one after another. One with a step that was
@@ -189,6 +223,16 @@ func (t *Twin) giveUp(s *Step, why error) {
 type worker struct {
 	id    uint64 // of the goroutine; with t.mu held
 	steps chan *Step
+}
+
+// inStepLocked reports whether the goroutine with this id runs the function of a step.
+func (t *Twin) inStepLocked(id uint64) bool {
+	for _, k := range t.tasks {
+		if s := k.step; s != nil && s.in != nil && same(s.in.id, id) {
+			return true
+		}
+	}
+	return false
 }
 
 // workerLocked returns the worker that waits, or a new one.
@@ -206,7 +250,7 @@ func (t *Twin) workerLocked() *worker {
 func (t *Twin) work(w *worker) {
 	defer t.ended() // also when a function ends the goroutine
 	t.mu.Lock()
-	w.id = goroutine()
+	w.id = t.self()
 	t.mu.Unlock()
 	for {
 		select {

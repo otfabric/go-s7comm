@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,10 +52,12 @@ const scenarioTask = "scenario"
 //
 // A ramp, a sine, a counter and noise are for numbers, and are rounded for a type with whole
 // ones; those have at most 53 bits here. Both ends are checked by [New], and no value is
-// beyond them.
+// beyond them. A counter reaches "to" when the steps lead there as the file has the numbers,
+// in decimal: from 0 to 0.3 by 0.1 has 0.3. Otherwise it ends before.
 //
 // A value is true or false for a Bool; a number for a number, a whole one for an integer or
-// a bit string; a text for a String, WString, Char or WChar; a text such as "1.5s" for a
+// a bit string. A Real and an LReal have the nearest value to a number with a point or an
+// exponent, and one without has to be exact: 16777217 is no Real. It is a text for a String, WString, Char or WChar; a text such as "1.5s" for a
 // time or a time of day; and one such as "2026-01-31T08:00:00Z" for a date. Z stands for the
 // clock of the controller, which has no time zone.
 //
@@ -70,7 +73,7 @@ type Scenario struct {
 // default. The levels of a scenario have no limit to set: the format has four, and what is
 // deeper is an error where it begins.
 type ScenarioLimits struct {
-	Bytes   int // of the file; 1 MiB
+	Size    int // of the file in bytes; 1 MiB
 	Values  int // in "values"; 10,000
 	Signals int // 10,000
 	Points  int // of all signals together; 50,000
@@ -106,13 +109,13 @@ func ParseScenario(b []byte, l ScenarioLimits) (*Scenario, error) {
 	for _, f := range []struct {
 		field *int
 		usual int
-	}{{&l.Bytes, 1 << 20}, {&l.Values, 10_000}, {&l.Signals, 10_000}, {&l.Points, 50_000}} {
+	}{{&l.Size, 1 << 20}, {&l.Values, 10_000}, {&l.Signals, 10_000}, {&l.Points, 50_000}} {
 		if *f.field <= 0 {
 			*f.field = f.usual
 		}
 	}
-	if len(b) > l.Bytes {
-		return nil, fmt.Errorf("%w: a scenario of more than the %d bytes of ScenarioLimits.Bytes", ErrLimit, l.Bytes)
+	if len(b) > l.Size {
+		return nil, fmt.Errorf("%w: a scenario of more than the %d bytes of ScenarioLimits.Size", ErrLimit, l.Size)
 	}
 	if !utf8.Valid(b) {
 		return nil, fmt.Errorf("%w: it is not UTF-8", ErrScenario)
@@ -204,6 +207,7 @@ var fields = map[string]string{
 // numbers are the parts of a signal that are for a wave.
 type numbers struct {
 	from, to, step, min, max float64
+	exact                    [3]string // from, to and step as the file has them
 	over, period             time.Duration
 	seed                     uint64
 }
@@ -234,15 +238,15 @@ func (r *reader) signal() (signal, error) {
 		case "repeat": // a time for steps, true or false for a ramp
 			repeat, err = r.scalar()
 		case "from":
-			n.from, err = r.float()
+			n.from, n.exact[0], err = r.float()
 		case "to":
-			n.to, err = r.float()
+			n.to, n.exact[1], err = r.float()
 		case "step":
-			n.step, err = r.float()
+			n.step, n.exact[2], err = r.float()
 		case "min":
-			n.min, err = r.float()
+			n.min, _, err = r.float()
 		case "max":
-			n.max, err = r.float()
+			n.max, _, err = r.float()
 		case "over":
 			n.over, err = r.period()
 		case "period":
@@ -382,17 +386,18 @@ func of[T any](r *reader, what string) (T, error) {
 	return v, err
 }
 
-func (r *reader) float() (float64, error) {
+// float reads a number, and returns its text too.
+func (r *reader) float() (float64, string, error) {
 	n, err := of[json.Number](r, "a number")
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	f, err := strconv.ParseFloat(n.String(), 64)
 	mantissa, _, _ := strings.Cut(strings.ToLower(n.String()), "e")
 	if err != nil || f == 0 && strings.Trim(mantissa, "-.0") != "" {
-		return 0, fmt.Errorf("%.80s is too large, or too near to zero", n)
+		return 0, "", fmt.Errorf("%.80s is too large, or too near to zero", n)
 	}
-	return f, nil
+	return f, n.String(), nil
 }
 
 func (r *reader) duration() (time.Duration, error) {
@@ -454,13 +459,20 @@ func (g *signal) check(n *numbers, repeat any) error {
 			return n.from + float64((n.to-n.from)*part(at, n.over))
 		}
 	case "counter":
-		steps := (n.to - n.from) / n.step // NaN when both are zero
-		if n.step == 0 || steps < 0 || steps >= 1<<53 {
-			return errors.New(`"step" does not lead from "from" to "to"`)
+		steps, exact, err := stepsOf(n.exact)
+		if err != nil {
+			return err
+		}
+		if math.IsInf(n.to-n.from, 0) {
+			return errWide
 		}
 		g.low, g.high = min(n.from, n.to), max(n.from, n.to)
 		g.wave = func(at time.Duration) float64 {
-			return n.from + float64(float64(int64(at/g.every)%(int64(steps)+1))*n.step)
+			i := int64(at/g.every) % (steps + 1)
+			if exact && i == steps {
+				return n.to // the sum can be next to it
+			}
+			return n.from + float64(float64(i)*n.step)
 		}
 	case "sine", "noise":
 		switch {
@@ -484,6 +496,52 @@ func (g *signal) check(n *numbers, repeat any) error {
 	return nil
 }
 
+// stepsOf returns how many steps lead from the first number to the second, at most, and
+// whether they lead right there. It counts with the decimal numbers of the file: as float64,
+// 0.3 / 0.1 is less than 3.
+func stepsOf(texts [3]string) (n int64, exact bool, err error) {
+	var x [3]*big.Int // times 10 to the power of exponents
+	var exponents [3]int
+	for i, text := range texts {
+		if x[i], exponents[i], err = decimal(text); err != nil {
+			return 0, false, err
+		}
+	}
+	least := slices.Min(exponents[:])
+	for i := range x {
+		x[i].Mul(x[i], new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exponents[i]-least)), nil))
+	}
+	way, step := x[1].Sub(x[1], x[0]), x[2]
+	if step.Sign() != 0 && way.Sign() != -step.Sign() {
+		steps, rest := way.QuoRem(way, step, new(big.Int))
+		if steps.BitLen() <= 53 {
+			return steps.Int64(), rest.Sign() == 0, nil
+		}
+	}
+	return 0, false, errors.New(`"step" does not lead from "from" to "to" in less than 2^53 steps`)
+}
+
+// mostDigits bounds the work for the numbers of a counter. Any float64 has fewer.
+const mostDigits = 1000
+
+// decimal returns a number of the file, which a float64 has room for, as digits and a power
+// of ten.
+func decimal(text string) (digits *big.Int, exponent int, err error) {
+	mantissa, power, _ := strings.Cut(strings.ToLower(text), "e")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	all := strings.TrimRight(whole+fraction, "0")
+	zero := strings.Trim(all, "-0") == ""
+	if zero {
+		return new(big.Int), 0, nil // whatever its power
+	}
+	if len(strings.TrimLeft(all, "-0")) > mostDigits {
+		return nil, 0, fmt.Errorf("%.20s... has more than %d digits", text, mostDigits)
+	}
+	digits, _ = new(big.Int).SetString(all, 10)
+	exponent, _ = strconv.Atoi(power) // or none
+	return digits, exponent + len(whole) - len(all), nil
+}
+
 var errWide = errors.New("its numbers are too far apart")
 
 // sine returns the sine of a part of the circle, from 0 to less than 1. math.Sin has
@@ -496,7 +554,7 @@ func sine(part float64) float64 {
 		part = 0.5 - part
 	}
 	x := float64(2 * math.Pi * part) // converted, or some processors round it only later
-	square, rest := float64(x*x), 0.0
+	square, rest := x*x, 0.0
 	for n := 24.0; n > 0; n -= 2 { // x - x * x*x/(2*3) * (1 - x*x/(4*5) * (1 - ...
 		rest = square * (1 - rest) / (n * (n + 1))
 	}
@@ -544,8 +602,8 @@ func (s *Scenario) play(t *Twin) error {
 	if len(s.signals) == 0 {
 		return nil
 	}
-	if len(s.signals) > t.limits.StepValues {
-		return fmt.Errorf("%w: %d signals, and Limits.StepValues is %d", ErrLimit, len(s.signals), t.limits.StepValues)
+	if len(s.signals) > t.limits.Values {
+		return fmt.Errorf("%w: %d signals, and Limits.Values is %d", ErrLimit, len(s.signals), t.limits.Values)
 	}
 	clear(seen)
 	forms := make([]form, len(s.signals))
