@@ -351,6 +351,22 @@ func TestWriteFails(t *testing.T) {
 	}
 }
 
+// A reply that came before the session ended counts, whatever is seen first.
+func TestWaitReplyBeforeTheEnd(t *testing.T) {
+	s := &Session{done: make(chan struct{}), err: ErrDisconnected}
+	close(s.done)
+	for range 64 {
+		x := &exchange{reply: make(chan wire.Response, 1)}
+		x.reply <- wire.Response{Sequence: 7}
+		if r, err := s.wait(t.Context(), x); r.Sequence != 7 || err != nil {
+			t.Fatal(r, err)
+		}
+	}
+	if _, err := s.wait(t.Context(), &exchange{}); err != ErrDisconnected {
+		t.Error(err)
+	}
+}
+
 // Many callers on one session, with contexts that end at any moment, and Close
 // at any moment. The CPU answers each request with something that depends on
 // it, and checks that they come one after the other.

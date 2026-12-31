@@ -5,7 +5,6 @@ package wire
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +31,44 @@ func recordings(t testing.TB) map[string][]byte {
 		all[name] = unhex(t, s)
 	}
 	return all
+}
+
+// How far the member behind a matrix of Bool is from it, in the recordings. A
+// decoder skips these offsets. The distances fit rows that are filled up to
+// eight elements, in standard access with an element in a bit, and in optimized
+// access with an element in an octet. They show the room that a matrix takes,
+// and not the number of an element in an address. In optimized access they also
+// fit a matrix that is filled up to 16 octets as a whole, as the array of ten
+// before it is.
+func TestRecordedMatrixOfBool(t *testing.T) {
+	all := recordings(t)
+	offset := func(recording, member string) int {
+		_, rest, ok := bytes.Cut(all[recording], unhex(t, member))
+		if !ok {
+			t.Fatalf("%s: no %s", recording, member)
+		}
+		return int(binary.LittleEndian.Uint32(rest))
+	}
+	for _, tt := range []struct {
+		what, recording, member, next string // number, checksum, type, flags, lengths
+		want                          int
+	}{
+		{"aBool2d : Array[0..2, 0..4] of Bool, to the next word", "types_scalars_and_arrays",
+			"2c000000 2ded9922 01bac008 00000000", "2d000000 467bef0b 058ac008", 3 + 1},
+		{"BoolArr : Array[0..9] of Bool", "types_structures",
+			"15000000 4ebe6a78 28aac000 00000000", "16000000 99e7dd41 28bac000 00000000", 16},
+		{"BoolMatrix : Array[0..1, 0..2] of Bool", "types_structures",
+			"16000000 99e7dd41 28bac000 00000000", "17000000 0fb3d183 11dac000 00000000", 2 * 8},
+	} {
+		from := offset(tt.recording, tt.member)
+		to := offset(tt.recording, tt.next)
+		if tt.recording == "types_scalars_and_arrays" {
+			to &= 0xFFFF // the next member is a single one, with two offsets of 16 bits
+		}
+		if to-from != tt.want {
+			t.Errorf("%s takes %d, want %d", tt.what, to-from, tt.want)
+		}
+	}
 }
 
 // What the recordings have. The names and types of the members are compared
@@ -342,39 +379,6 @@ func TestDecodeExploreKeepsNoInput(t *testing.T) {
 	}
 }
 
-func TestDecodeTypeID(t *testing.T) {
-	tests := []struct {
-		name, in string
-		id       uint32
-		refused  ReturnValue
-		err      error
-	}{
-		{"id", "00 01 0012 92000029 00 00 05 00000000", 0x92000029, 0, nil},
-		{"no type", "00 01 0012 00000000 00 00 05 00000000", 0, 0, nil},
-		{"with flags", "00 01 8012 92000029 00 00", 0x92000029, 0, nil},
-		{"refused", "00 00 01 d180b3a08086b9ff89 00 05 00000000", 0, 0xA2019A00019CFF89, nil},
-		{"neither", "00 00 00 05 00000000", 0, 0, ErrMalformed},
-		{"both", "00 01 0012 92000029 00 01 05 00", 0, 0, ErrMalformed},
-		{"another item", "00 02 0012 92000029 00 00", 0, 0, ErrMalformed},
-		{"twice", "00 01 0012 92000029 01 0012 92000029 00 00", 0, 0, ErrMalformed},
-		{"error of another item", "00 00 02 05 00", 0, 0, ErrMalformed},
-		{"two errors", "00 00 01 05 01 05 00", 0, 0, ErrMalformed},
-		{"a number", "00 01 0004 05 00 00", 0, 0, ErrUnsupported},
-		{"an array", "00 01 1012 01 92000029 00 00", 0, 0, ErrUnsupported},
-		{"cut off", "00 01 0012 9200", 0, 0, ErrMalformed},
-		{"no errors", "00 01 0012 92000029 00", 0, 0, ErrMalformed},
-		{"empty", "", 0, 0, ErrMalformed},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			id, refused, err := DecodeTypeID(unhex(t, tt.in))
-			if id != tt.id || refused != tt.refused || !errors.Is(err, tt.err) {
-				t.Errorf("%08X, %v, %v; want %08X, %v, %v", id, refused, err, tt.id, tt.refused, tt.err)
-			}
-		})
-	}
-}
-
 func FuzzDecodeExplore(f *testing.F) {
 	for _, in := range recordings(f) {
 		if len(in) < 1500 { // the larger one has nothing more for the fuzzer
@@ -437,18 +441,6 @@ func FuzzDecodeMember(f *testing.F) {
 		}
 		if layout := m.Flags >> 12; layout == 0 && m.Err == nil {
 			t.Errorf("%x: %+v", in, m)
-		}
-	})
-}
-
-func FuzzDecodeTypeID(f *testing.F) {
-	for _, s := range []string{"00 01 0012 92000029 00 00 05 00000000", "00 00 01 d180b3a08086b9ff89 00 05 00000000"} {
-		f.Add(unhex(f, s))
-	}
-	f.Fuzz(func(t *testing.T, in []byte) {
-		id, refused, err := DecodeTypeID(in)
-		if id != 0 && (refused != 0 || err != nil) || id != 0 && !strings.Contains(hex.EncodeToString(in), fmt.Sprintf("%08x", id)) {
-			t.Errorf("%x: %08X, %v, %v", in, id, refused, err)
 		}
 	})
 }

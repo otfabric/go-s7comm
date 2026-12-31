@@ -59,6 +59,42 @@ func ExampleSession_Browse() {
 	}
 }
 
+// Every variable has an outcome of its own.
+func ExampleSession_Read() {
+	var session *plus.Session // from plus.Dial
+	var program *plus.Program // from session.Browse
+
+	names := []string{"Motor.speed", "Motor.axis[2].position", `"Data block.1".recipe`}
+	var variables []*plus.Variable
+	for _, name := range names {
+		v, err := program.Variable(name)
+		if err != nil {
+			log.Fatal(err)
+		}
+		variables = append(variables, v)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	results, err := session.Read(ctx, variables...)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for i, r := range results {
+		switch {
+		case errors.Is(r.Err, plus.ErrStale):
+			log.Fatal("the program was changed, so browse again: ", r.Err)
+		case r.Err != nil:
+			fmt.Printf("%s: %v\n", names[i], r.Err)
+		default:
+			fmt.Printf("%s = %v\n", names[i], r.Value)
+		}
+	}
+	if speed, err := plus.Value[float32](results[0]); err == nil {
+		fmt.Printf("%.1f rpm\n", speed)
+	}
+}
+
 func printMembers(t *plus.Type, indent string) {
 	if t == nil {
 		return

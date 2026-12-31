@@ -68,12 +68,20 @@ func dataBlock(number byte) string {
 	return fmt.Sprintf("a1 8a0e00%02x 940e 00 00 a3 8169 0015 02 44%02x a3 9359 0003 00%02x a2", number, '0'+number, number)
 }
 
-// typeWith is a type with members A, B and so on.
+// typeWith is a type with members A, B and so on, then AA. A member with the
+// number that intMember has gets one of its own.
 func typeWith(id uint32, members ...string) string {
 	all, names := "01000000", ""
 	for i, m := range members {
+		if rest, ok := strings.CutPrefix(m, "09000000 "); ok {
+			m = le32(uint32(i+9)<<8|9) + rest
+		}
 		all += m
-		names += fmt.Sprintf("01 %02x 00", 'A'+i%26)
+		name := string(rune('A' + i%26))
+		if i >= 26 {
+			name = fmt.Sprintf("%s%d", name, i/26)
+		}
+		names += fmt.Sprintf("%02x %x 00", len(name), name)
 	}
 	size := func(s string) int { return len(unhex(s)) }
 	s := fmt.Sprintf("00 00000219 05 a1 %08x 837f 20 00 ab %04x %s 0000 ac", id, size(all), all)
@@ -86,7 +94,7 @@ func typeWith(id uint32, members ...string) string {
 func intMember() string { return "09000000 11223344 05 8ac0 08 0000 0000" }
 
 func structMember(id uint32) string {
-	return "0a000000 11223344 11 cac0 08 0000 0000 00000000 00000000" +
+	return "09000000 11223344 11 cac0 08 0000 0000 00000000 00000000" +
 		fmt.Sprintf("%08x", binary.LittleEndian.Uint32(binary.BigEndian.AppendUint32(nil, id))) + "00000000 00000000 00000000 00000000"
 }
 
@@ -272,7 +280,7 @@ func TestBrowseReports(t *testing.T) {
 		`data block "D2" 2: no type: ` + no,
 		`data block "D3" 3: no type: the CPU names no type for the block`,
 		`data block "D4" 4: no type: the CPU refused GetMultiVariables with return value 0xA2019A00019CFF89 (code -119)`,
-		`data block "D5" 5: no type: unexpected S7commPlus data: reply to GetMultiVariables: unsupported S7commPlus data at octet 5: id of a type as a value of type 0x04`,
+		`data block "D5" 5: no type: unexpected S7commPlus data: reply to GetMultiVariables: unsupported S7commPlus data: id of a type as a value of type 0x04`,
 		`data block "D6" 6: no type: unexpected S7commPlus data: type 0x92000013 has 1 members and 2 names`,
 		`data block "D7" 7: no type: unexpected S7commPlus data: no type 0x92000014 in the reply for it`,
 		`function block "FB" 1: no type`,
@@ -470,6 +478,44 @@ func TestBrowseLargeReply(t *testing.T) {
 	p, err := s.Browse(t.Context())
 	if err != nil || len(p.Blocks) != 3000 {
 		t.Fatal(err)
+	}
+}
+
+// Members that share a name or a number cannot be told apart. A reason that was
+// there before stays.
+func TestBrowseTwice(t *testing.T) {
+	const unknown = 254
+	p := oneBlock(
+		decl{name: "a", id: 1, typ: 5}, decl{name: "b", id: 2, typ: 5}, decl{name: "c", id: 3, typ: 5}, decl{name: "a", id: 4, typ: 5},
+		decl{name: "d", id: 3, typ: 5}, decl{name: "a", id: 5, typ: 5}, decl{name: "e", id: 6, typ: 5}, decl{name: "e", id: 7, typ: unknown},
+		decl{name: "f", id: 8, typ: unknown}, decl{name: "g", id: 8, typ: 5})
+	program := p.program(t)
+	const twice, other = "the name or the number", "unknown type"
+	for i, want := range []string{twice, "", twice, twice, twice, twice, twice, other, other, twice} {
+		m := program.Blocks[0].Type.Members[i]
+		if (m.Err == nil) != (want == "") || m.Err != nil && (!errors.Is(m.Err, ErrProtocol) || !strings.Contains(m.Err.Error(), want)) {
+			t.Errorf("%s, number %d: %v; want %q", m.Name, m.ID, m.Err, want)
+		}
+	}
+	for _, name := range []string{"D1.a", "D1.c", "D1.g"} {
+		if v, err := program.Variable(name); v != nil || !errors.Is(err, ErrProtocol) {
+			t.Errorf("%s: %v, %v", name, v, err)
+		}
+	}
+}
+
+// The limit of the nesting holds in whatever order the types are measured.
+func TestMeasure(t *testing.T) {
+	b := newBrowser(nil)
+	for i := range uint32(maxTypeDepth + 1) {
+		b.types[i] = &browsed{inner: []innerType{{0, i + 1}}}
+	}
+	b.types[maxTypeDepth].inner = nil
+	if n, err := b.measure(b.types[1], 1); n != maxTypeDepth || err != nil {
+		t.Errorf("%d, %v", n, err)
+	}
+	if n, err := b.measure(b.types[0], 1); !errors.Is(err, errTooMuch) { // the types in it have their heights
+		t.Errorf("%d, %v", n, err)
 	}
 }
 

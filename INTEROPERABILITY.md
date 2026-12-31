@@ -124,6 +124,8 @@ No independent peer and no recorded traffic covers these; they are tested only a
 
 The client of [module plus](plus/README.md) against the test server of [s7commplus-python](https://github.com/gijzelaerr/s7commplus-python) (MIT) v0.11.0. The suite builds its image from a base image pinned by digest and packages pinned by hash ([plus/interop/testdata/python](plus/interop/testdata/python/Dockerfile)). It is not part of s7comm-interop yet.
 
+This is interoperability with a simulator. It is no validation with a real controller, of which there is none, and no recorded traffic: those are listed apart in [what module plus rests on](plus/README.md#what-this-rests-on).
+
 | What | Result |
 |---|---|
 | Session opened and closed, the certificate checked with an authority, with a pinned digest, and not at all; the name of the device; TLS 1.3 | pass |
@@ -133,11 +135,14 @@ The client of [module plus](plus/README.md) against the test server of [s7commpl
 | The server killed while a session is open | the session ends, `plus.ErrDisconnected` |
 | Browsing a data block that the server declares, with 16 scalar types, String and WString; a function block, a function and an object of an unknown class by name | pass |
 | Browsing a data block without a type, and the areas, which the server does not have | refused, and in the result with the return value |
+| Reading a known value of each of the 18 types that the server can declare, in one request and in several | pass, but for Char: the server sends a Byte, where the source of S7CommPlusDriver has a USInt, and `plus` refuses that with `plus.ErrValue` |
+| Reading elements of arrays of one and two dimensions, and members of structures in arrays, in the replayed types of the next line, between items that the server refuses | pass. The server was told the numbers of the elements; it does not count them itself |
+| Two members get each other's number after `Browse` | their values are dropped, `plus.ErrStale`; the others are read |
 | Browsing arrays, structures and a user-defined type. The server cannot declare them: it replays types that were recorded from one CPU, a 1512C-1 PN; whether they came over TLS is not known ([provenance](plus/internal/wire/testdata/s7commplus-python/README.md)) | pass |
 
 Run on 2026-12-31 on linux/arm64 with `make plus-interop`; `interop.yml` repeats it on linux/amd64 and linux/arm64 for every pull request.
 
-**What it does not show.** The server is an emulator for the tests of its own client. It does not look at what the request that creates the session has in it, and accepts any form of the request that deletes it. Replayed types show that the client asks for them as the server expects, and nothing more about the types. For long replies the server is set to split them into frames of 900 octets: by itself it sends one COTP data unit that is larger than the 1,024 octets it has agreed to, and go-cotp refuses that. It shares its origin with the other public implementations, so passing against it is interoperability and not independent evidence. No CPU took part, and there is no recorded TLS session of one.
+**What it does not show.** The server is an emulator for the tests of its own client. It does not look at what the request that creates the session has in it, and accepts any form of the request that deletes it. Replayed types show that the client asks for them as the server expects, and nothing more about the types. For long replies the server is set to split them into frames of 900 octets: by itself it sends one COTP data unit that is larger than the 1,024 octets it has agreed to, and go-cotp refuses that. It shares its origin with the other public implementations, so passing against it is interoperability and not independent evidence. No CPU took part, and there is no recording of a whole TLS session of one. The server answers reads with values of its own; dates, times and system types it cannot declare, nor whole arrays.
 
 ## Our own server (not a peer)
 

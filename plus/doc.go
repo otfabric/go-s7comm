@@ -7,10 +7,18 @@
 // It opens a session: it connects, starts TLS, checks the certificate of the
 // CPU, creates the session, keeps it and closes it. In a session it browses:
 // Session.Browse gives the names, types and settings of the data blocks and of
-// the tags. It does not read or write values.
+// the tags. It reads values of data blocks by these names: Program.Variable finds
+// one, and Session.Read reads several, with an outcome for each. It does not
+// write values, and does not read tags.
 //
-// What Browse does not understand, or what the CPU refuses, is in its result
-// with the reason, in a field Err. It is not guessed and not left out.
+// A value that is not of the type that Browse found is an error, and is not
+// converted. After the values, Read asks for the names and types again, and drops
+// a value whose description is not the same any more. That is a best-effort
+// consistency check, and no guarantee that the program is the same: Session.Read
+// says what it misses. The values of one Read are not of one moment.
+//
+// What the CPU refuses, and what Browse does not understand, is in its result
+// with the reason, in a field Err.
 //
 // TLS is the only kind of session. When the CPU does not start TLS, or sends a
 // frame that is protected with a session key, the opening fails with
@@ -22,10 +30,11 @@
 // when it has neither. Config.InsecureAcceptAnyCertificate switches the check
 // off.
 //
-// Siemens has published no specification of S7commPlus. This package was
-// tested with a test server and with cases for its decoders, both from other
-// projects, which share their ancestry, and with seven recorded replies of one
-// CPU that one of them has published. Whether those came over TLS is not known.
-// It was not tested with a CPU, and no recorded TLS session of a CPU was
-// available. The README says what each part rests on.
+// Siemens has published no specification of S7commPlus. This package was not
+// tested with a real CPU, and no recording of a whole TLS session was available.
+// Its decoders were tested with single recorded replies of CPUs, by the word of
+// the projects that published them: seven for browsing, whose kind of session is
+// not known, and nine for reading, four of them said to be over TLS. It
+// interoperates with a simulator, the test server of one of these projects,
+// which share their ancestry. The README says what each part rests on.
 package plus

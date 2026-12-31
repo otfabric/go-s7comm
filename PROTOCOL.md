@@ -21,7 +21,7 @@ libraries such as Snap7.
 
 The newer controllers use a different protocol for everything else, S7comm-plus,
 which this library does not speak. The separate module [plus](plus/README.md)
-opens sessions of it over TLS, and does not read or write yet.
+opens sessions of it over TLS and reads in them, and does not write.
 
 `go-s7comm` is a client, with a small server for tests;
 [LIMITATIONS.md](LIMITATIONS.md) lists what it does not do.

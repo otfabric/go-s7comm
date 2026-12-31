@@ -6,11 +6,11 @@ Sessions with S7-1200 and S7-1500 CPUs over S7commPlus, in Go. A module of its o
 go get github.com/otfabric/go-s7comm/plus
 ```
 
-**What it does today:** it opens a session over TLS, checks the certificate of the CPU, keeps the session and closes it. In a session it browses: the names, types and settings of data blocks and tags. It does not read or write values. Those are the next slices of [ADR 0002](../docs/adr/0002-s7commplus-profile.md).
+**What it does today:** it opens a session over TLS, checks the certificate of the CPU, keeps the session and closes it. In a session it browses the names, types and settings of data blocks and tags, and reads values of data blocks by their names. It does not write, log in with a password, or read tags. What is next is in [ADR 0002](../docs/adr/0002-s7commplus-profile.md).
 
 **It is experimental.** The API and the behaviour may change in any version, and none is released yet.
 
-**It was never tested with a CPU.** Siemens has published no specification of S7commPlus, and we know of no public recording of a TLS session of a CPU. Read [what this rests on](#what-this-rests-on) before you use it.
+**It was never tested with a real CPU,** only with recorded replies, a simulator and tests of its own. Siemens has published no specification of S7commPlus, and we know of no public recording of a whole TLS session of a CPU: there are four replies that are said to be from one. Read [what this rests on](#what-this-rests-on) before you use it.
 
 ## Use
 
@@ -58,13 +58,79 @@ for _, block := range program.Blocks {
 
 `Browse` sends requests that read, and reads no value of the program. It gives:
 
-- **Blocks:** every object of the program with its class, name and number. A data block also has its `Type`, with the members. Other blocks have their name only.
+- **Blocks:** the objects of the program that the CPU lists, with their class, name and number. A data block also has its `Type`, with the members. Other blocks have their name only.
 - **Areas:** inputs, outputs, bit memory, counters and timers, with the tags as members.
 - **Members:** the name, the number in the type, the data type, the dimensions of an array, the declared length of a text, the type of a structure, and two fields with settings. An array is one member: its elements are not listed.
 
-**Look at `Err`** of blocks, areas and members. It says what the CPU refused, or what this module does not understand, and the fields that are filled in are good. An empty result never stands for something that was left out.
+**Look at `Err`** of blocks, areas and members. It says what the CPU refused, or what this module does not understand. The fields that are filled in are as the CPU sent them. Where this module knows that something is missing, there is an `Err` and not just an empty field.
 
-A program takes a request for each data block and each type, one after the other. Give `ctx` a deadline that suits the size. When `ctx` ends, `Browse` returns at once and the session goes on; the next `Browse` first waits for the reply that is still under way. The exception is a CPU that does not even take the request: if that is still being written 0.1 s after `ctx` ended, the session ends, because nothing can follow a request that may be half written. The error then matches that of `ctx` and `ErrDisconnected`. `Close` during a `Browse` waits for that reply as well, within `Config.CloseTimeout`.
+A program takes a request for each data block and each type, one after the other. Give `ctx` a deadline that suits the size. When `ctx` ends, `Browse` returns at once and the session goes on; the next call first waits for the reply that is still under way. The exception is a CPU that does not even take the request: if that is still being written 0.1 s after `ctx` ended, the session ends, because nothing can follow a request that may be half written. The error then matches that of `ctx` and `ErrDisconnected`. `Close` during a `Browse` waits for that reply as well, within `Config.CloseTimeout`. All of this holds for `Read` too. Calls from several goroutines take turns, one request at a time.
+
+### Reading
+
+```go
+speed, err := program.Variable("Motor.axis[2].speed")
+if err != nil {
+	return err
+}
+name, err := program.Variable(`"Data block.1".name`)
+if err != nil {
+	return err
+}
+results, err := session.Read(ctx, speed, name)
+if err != nil {
+	return err // the session or ctx has ended, or it was too much
+}
+value, err := plus.Value[float32](results[0]) // each has a value or an error of its own
+```
+
+`Program.Variable` finds a variable by its name: the data block, and the members with points between them. An element of an array has its indices in brackets, with a comma between them, as the program declares them: `Motor.matrix[1,-2]`. A name with a point or an opening bracket in it has to be in quotation marks. Upper and lower case count. A `Variable` does not change, and may be used again.
+
+`Session.Read` reads any number of them and gives a `Result` for each. What the CPU refuses, and what is not understood, has an error there and does not take the others with it. If a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone.
+
+**The values are not of one moment.** A request has 20 variables at most, and more take several requests. The values of one request need not be of one moment either: a source says that a CPU works on it for more than one cycle.
+
+| Data type | Go type of the value |
+|---|---|
+| Bool | `bool` |
+| Byte, USInt, Char; `OPC_UA_LocalizedTextEncodingMask` | `uint8`. A Char is an octet in the code page of the project |
+| Word, UInt; hardware identifiers `HW_…`, `CONN_ANY`, `CONN_PRG`, `CONN_OUC`; `PORT`, `RTM`, `PIP`, `DB_ANY`, `DB_WWW`, `DB_DYN` | `uint16` |
+| DWord, UDInt; `AOM_IDENT`, `EVENT_ANY`, `EVENT_ATT`, `EVENT_HWINT`, `CONN_R_ID`, `OPC_UA_ByteStringActualLength` | `uint32` |
+| LWord, ULInt | `uint64` |
+| SInt; Int and `OB_…`; DInt; LInt | `int8`; `int16`; `int32`; `int64` |
+| Real; LReal | `float32`; `float64` |
+| String | `string`, with the octets as they are, in the code page of the project |
+| WChar; WString | `rune`; `string` in UTF-8. A character above U+D7FF is refused, as Siemens allows none |
+| S5Time, Time, LTime, Time_Of_Day, LTime_Of_Day | `time.Duration` |
+| Date, Date_And_Time, Date_And_LTime | `time.Time`, in UTC: the CPU sends no time zone |
+| Array of one dimension, as a whole | A slice, when the elements take up to four octets each and have a fixed width: Byte, Word, DWord, Int, UInt, SInt, USInt, Real, Char, WChar, Date, S5Time and the types of the system that are like them |
+
+These give `ErrUnsupported`:
+
+- **Tags of areas**: inputs, outputs, bit memory, counters and timers.
+- **As a whole**: a data block, a structure, a `DTL`, an array of more than one dimension, and arrays of Bool, String, WString, Date_And_Time, LReal, LWord, Date_And_LTime, and of the types that come as numbers of variable length (DInt, UDInt, LInt, ULInt, Time, LTime, Time_Of_Day, LTime_Of_Day). Read their members and elements by name.
+- **Types**: Pointer, Any, Variant, `Remote`, and parameters such as Timer, Counter or Block_DB.
+
+**No value is converted from another type.** The type of the value in the reply has to be the one that belongs to the data type, an array must have the declared number of elements, a text its declared length, and what is no value of the type, such as a Bool of 2 or a month 13, is an `ErrValue`.
+
+#### When the program of the CPU changes
+
+A variable is asked for by numbers that `Browse` found. After a download, a number may belong to another member. `Read` makes a **best-effort consistency check** against that:
+
+1. After the values, it asks the CPU again for the name and the type of each data block, and for each type on the way to a variable. That is two requests for a block and one for a type, in every `Read`.
+2. It compares the name of the block and the id of its type; and of each member on the way its name, number, data type, declared length, dimensions, and the id of the type of a structure.
+3. A value whose description differs, is refused or missing, or is not understood, is dropped, with `ErrStale`. Then browse again. When `ctx` or the session ends before the check is over, `Read` fails and gives no values.
+
+**It is no atomic guarantee that the program is the same.** Values and descriptions come in requests of their own, and we know of nothing in the protocol that ties them to one moment. In these cases at least, `Read` may give a wrong value with no error:
+
+- **The program is changed after `Browse`, and changed back before the check is over for that variable.** The value is read from the changed program. The window ends only when the CPU has answered the last request of step 1 on the way to that variable, which is for the type that has it as a member. It does not end when step 1 begins: the answers before the last one may be the same for both programs. `TestReadLimitationChangedBackDuringTheComparison` shows it.
+- **The CPU describes another program than the one that it runs.** We know of no report of that, and cannot exclude it.
+
+A download that leaves the name, numbers and types of a variable as they are gives no error either: as far as the CPU says, it is the same variable. A change of a setting is not compared. The other way round, a download between the value and the check gives `ErrStale` for a value that was good.
+
+An application that cannot accept this has to see to it by other means that nobody loads the PLC between `Browse` and the end of `Read`.
+
+The protocol has a checksum of the symbol for this, in every address. This module sends 0, with which a CPU compares nothing, say the sources: it is not known well enough how to compute it ([below](#not-settled)).
 
 ### Which CPUs
 
@@ -79,8 +145,10 @@ TLS is the only kind of session here. When it cannot be opened, the program gets
 | `ErrCertificate`, `CertificateError` | The certificate is not accepted |
 | `RefusedError` | The CPU refused a request; it has the return value |
 | `ErrNoType` | In `Err` of a data block: the CPU names no type for it |
+| `ErrName`, `ErrUnsupported` | From `Program.Variable`: there is no such variable, or this module does not read it |
+| `ErrStale`, `ErrValue` | In a `Result`: the CPU does not describe the variable as it did for `Browse`; or what came is no value of its type |
 | `ErrDisconnected` | The connection ended, and not by `Close`. In `StageTLS`, a CPU that has TLS switched off is one possible reason |
-| `ErrProtocol`, `ErrLimit` | The CPU sent something that cannot be read, or that is too large. In a field `Err`, it concerns that item only |
+| `ErrProtocol`, `ErrLimit` | The CPU sent something that cannot be read, or that is too large, or too much was asked for. In a field `Err`, it concerns that item only |
 | `ErrConfig` | The configuration cannot be used. Nothing was sent |
 | `context.Canceled`, `context.DeadlineExceeded` | The context or `Config.OpenTimeout` ended the opening |
 
@@ -88,14 +156,17 @@ Every error of `Dial` and `Open` but `ErrConfig` comes in an `OpenError`, which 
 
 ## What this rests on
 
-Four classes of evidence, from strong to weak: recorded traffic of a CPU, an interoperability test with an external implementation, the source of such an implementation, and own tests. **There is no recorded session over TLS, and no test with a CPU.** Of the first class there are only seven replies for browsing, which another project recorded and cut ([provenance](internal/wire/testdata/s7commplus-python/README.md)).
+These are different things, and none stands for another:
 
-| What | State |
+| Evidence | State |
 |---|---|
-| Implementation and life of a session | tested |
-| Interoperability with an external simulator | tested; no independent evidence, because of the common origin |
-| Agreement of the decoders | tested with the cases of a related implementation, and with seven recorded replies |
-| Interoperability with a Siemens CPU over S7commPlus | **not verified** |
+| Validation with a real controller | **none**, over TLS or otherwise |
+| Recording of a whole session over TLS | **none** that we know of |
+| Recorded single replies of CPUs, by the word of the projects that published them | seven for browsing, of one CPU, cut, TLS not known ([provenance](internal/wire/testdata/s7commplus-python/README.md)); nine for reading, of four CPUs, four of them said to be over TLS ([provenance](internal/wire/testdata/s7commplus-lean/README.md#recorded-replies-to-reads)) |
+| Interoperability with a simulator: the test server of s7commplus-python | tested; no independent evidence, because of the common origin |
+| What other projects say that they saw on CPUs, without the traffic | used, and named as such |
+| Source code of other implementations, and made-up cases of s7commplus-lean | used, and named as such |
+| Own tests, against a CPU that the tests imitate | tested |
 
 The implementations are not independent of each other. s7commplus-python, s7commplus-go and s7commplus-lean come from one maintainer, and s7commplus-python names S7CommPlusDriver and the Wireshark plugin for S7comm-plus as its references. aleph-us/s7commplus is a port of S7CommPlusDriver. That they agree shows that they read one origin in the same way. It does not show what a CPU does. S7CommPlusDriver and s7commplus-lean say that they reached real CPUs over TLS; this project has only their word for it.
 
@@ -106,16 +177,16 @@ The implementations are not independent of each other. s7commplus-python, s7comm
 | Refusal to start TLS | One reply, of a CPU 1214C V4.2.2 without TLS, in the fixtures of s7commplus-lean. The tests here use a reply of the same form |
 | TLS inside COTP | Source of both lines; the test server. TLS itself is `crypto/tls`, version 1.3 only, with X25519 and P-256: clients report that CPUs reset a connection that offers other groups |
 | Creation of the session | What S7CommPlusDriver sends, without a client name and without a role. The test server accepts it, but does not look at what is in it |
-| Reply with the session, values, frames, reassembly | 2,286 of the 3,145 cases used here of the corpus of s7commplus-lean ([provenance](internal/wire/testdata/s7commplus-lean/README.md)); the test server |
+| Reply with the session, values, frames, reassembly | 2,286 of the 3,353 cases used here of the corpus of s7commplus-lean ([provenance](internal/wire/testdata/s7commplus-lean/README.md)); the test server |
 | Setup of the session, with the device name left empty | Source of the Python family, which says that CPUs refuse the name and that TIA Portal leaves it out as well. S7CommPlusDriver sends it. The test server accepts it |
 | Closing the session | **The sources disagree.** See below |
 | System events | Source of both lines. S7CommPlusDriver calls its rule for which of them end a session a guess |
 
 ### Evidence for browsing
 
-*Recorded*: in the replies of a CPU 1512C-1 PN with firmware V2.9 that s7commplus-python published. It is one CPU and one firmware, and whether the session was over TLS is not said. *Declared*: the test server makes it from a declaration of its own. *Replayed*: the test server sends back the recorded types. That tests the requests and the way of asking, and adds nothing about the types. *Cases*: 859 made-up cases of s7commplus-lean for lists of members, lists of names and replies with a type. They compare numbers, types, flags, names and the types of structures, but not dimensions or the lengths of texts.
+No row was validated with a real controller. *Recorded*: in the replies of a CPU 1512C-1 PN with firmware V2.9 that s7commplus-python published. It is one CPU and one firmware, and whether the session was over TLS is not said. The test server is a simulator. *Declared*: it makes the reply from a declaration of its own. *Replayed*: it sends back the recorded types. That tests the requests and the way of asking, and adds nothing about the types. *Cases*: 859 made-up cases of s7commplus-lean for lists of members, lists of names and replies with a type. They compare numbers, types, flags, names and the types of structures, but not dimensions or the lengths of texts.
 
-| Element | Recorded | Test server | Else |
+| Element | Recorded | Simulator | Else |
 |---|---|---|---|
 | List of the blocks: name and number of a data block | yes, two blocks | declared | |
 | Function blocks, functions | no | declared | sources |
@@ -143,12 +214,51 @@ The implementations are not independent of each other. s7commplus-python, s7comm
 
 The bounds, types and lengths in the recordings were compared with the TIA Portal sources of the same blocks, as far as those are public. The recordings are the best evidence here, but of replies only: each request rests on the sources and on what the test server accepts. In the recordings all types were asked for at once. This module asks for one at a time, which keeps each reply small. Both lines of sources have that request, and s7commplus-python says that an S7-1500 with V2.9 and an S7-1200 with V4.7 answer it.
 
+### Evidence for reading
+
+No row was validated with a real controller. The columns are different kinds of evidence:
+
+- *Recorded*: a reply of a CPU has it, by the word of the project that published the reply.
+- *Simulator*: a known value was read by name from the test server of s7commplus-python.
+- *Reported*: another project says that it saw this, and has no traffic of it. *PLCSIM*: s7commplus-python has the value as octets from PLCSIM Advanced, a simulator of Siemens, as a CPU 1511 with V2.9. *Ground truth*: 213 values of [s7-ground-truth](testdata/s7-ground-truth/README.md) with their octets, which its author says were read by name from S7-1200 and S7-1500 CPUs with s7commplus-python. For these two, the tests here put the octets into a value of the type that the sources name, so they check how a value is read, and not how it travels.
+- *Sources*: source code of other implementations, or cases that were made up.
+
+| Element | Recorded | Simulator | Reported | Sources |
+|---|---|---|---|---|
+| Request with addresses by number | no | yes | no | they agree |
+| Reply with several items, good and refused | four replies of one CPU with V2.9 (a), said to be over TLS. They answer addresses by offset, not by name | yes | no | 196 cases of s7commplus-lean |
+| Refusal of a single item | the same, and a CPU 1511-1 PN V2.9.9 | yes | no | yes |
+| Bool, Byte, Word, DWord, Int, DInt, Real, LReal, USInt, UInt, UDInt, SInt, ULInt, LInt, LWord | no | yes | PLCSIM; ground truth | the type of the value |
+| Char | no | **another type**, a Byte, which gives an `ErrValue` | PLCSIM; ground truth; written as a USInt (b) | S7CommPlusDriver has a USInt |
+| String | `String[20]` of a CPU 1512SP F-1 PN V1.8.4, which has no TLS | `[254]` | PLCSIM; ground truth; written as an array of USInt (b) | the same form |
+| WString | `WString[10]` of the same CPU | `[254]` | PLCSIM; ground truth; written as an array of UInt (b) | the same form |
+| Date_And_Time | no | no | PLCSIM; ground truth; written as an array of eight USInt (b) | the same form |
+| S5Time, Time, LTime, Date, Time_Of_Day, LTime_Of_Day, Date_And_LTime, WChar | no | no | PLCSIM; ground truth | the type of the value |
+| The 39 types of the system, `AOM_IDENT` to `DB_DYN` | no | no | the type of the value, for each of them (c); ground truth for seven | the type of the value |
+| Whole array, elements of 1, 2 and 4 octets | `Array[0..99] of DWord` of a CPU 1214C V4.2; 1 and 2 octets only as String and WString, which travel in this form | no | no | yes |
+| Element of an array of one dimension | no | yes | the numbers in TIA Portal, for a CPU 1512C-1 PN V2.9 | yes |
+| Element of an array of more dimensions | no | two dimensions | the numbers in TIA Portal, for one array of Bool with standard access on that CPU | 278 made-up positions of s7commplus-lean |
+| Rows of Bool in it are filled up to eight | the number of an element: no. The room that a matrix takes fits it (d) | one element; the number is from this suite | the same numbers in TIA Portal; elements read and written, for standard access only | yes |
+| Member of a structure and of an element | no | one level | no | 64 made-up addresses of s7commplus-lean |
+| Tags of areas: **left out** | no | the server has none | oddities on an S7-1200 V4.5 | yes |
+
+- (a) The file names a CPU 1512SP-1 PN and gives the order number 6ES7 512-1CK01-0AB0, which s7commplus-python has as a CPU 1512C-1 PN. So the name or the number is wrong there, and it may be the CPU of the recordings for browsing.
+- (b) `s7commplus/catalog.py` of s7commplus-python v0.11.0, above `_WRITE_FORMS`: a CPU 1512SP-1 PN V2.9 over TLS, and PLCSIM Advanced V8 as a CPU 1511 with V2.9 over TLS and with V2.8 without, accept these forms **when they are written**, and refuse the forms that this project sent before. That is the word of that project. How these CPUs send the values it does not say there.
+- (c) `tests/test_s7_values.py` of s7commplus-python v0.11.0, `test_system_types_read_on_an_s7_1500`: the type of the value and the octets that an S7-1500 (6ES7 512-1CK01, V2.9) gave for a member of each type. `s7commplus/values.py` calls it a CPU 1512C-1 PN. The types agree with those here, all 39. It is a table that this project made, not a recorded reply.
+- (d) In the recording `types_scalars_and_arrays`, with standard access, `Array[0..2, 0..4] of Bool` begins at 970 and the next member at 974: three octets, one for each row, and one to the next word; 15 bits without a gap would end at 972. In `types_structures`, with optimized access, `Array[0..1, 0..2] of Bool` begins at 210 and the next member at 226: 16 octets, as two rows of eight. An array that is filled up to 16 as a whole would fit this second one too: `Array[0..9] of Bool` before it also takes 16. Both show the room in the memory, not the number in an address. `TestRecordedMatrixOfBool` compares them.
+
+The test server does not count the elements of an array: this suite tells it the numbers, and it answers for no others. So for elements and members it shows that addresses of this form are taken, and not that the numbers are those of a CPU.
+
+**Limits of a request.** s7commplus-python says that a CPU 1215C V4.2 refuses more than 50 variables, and keeps requests at 900 octets. S7CommPlusDriver takes 20 until the CPU has told its limit. This module takes 20 and 900.
+
 **Other implementations that were looked at** on 2026-12-31, for evidence of another origin. None was found:
 
 - s7commplus for Go, C, Rust, Java, .NET and Node.js: from the maintainer of s7commplus-python.
 - huishuo-infotech/s7commplus-rs and s7commplus-java: name s7commplus-rust as a source of their browsing, and have the same recording.
 - DataLogXE/node-red-contrib-s7-plus, Tomoash/s7plus-open, giceratops/s7-commplus-ts: say that they are derived from S7CommPlusDriver.
 - factorybyte64/OpenPEData: takes files from S7CommPlusDriver, and does not say where its knowledge of types is from. Its tests have no recorded S7commPlus traffic that we found.
+
+None of those is evidence of its own for reading either.
 
 ### Not settled
 
@@ -157,12 +267,15 @@ The bounds, types and lengths in the recordings were compared with the TIA Porta
 - **The number of the first request that reads.** S7CommPlusDriver begins at 1 and the Python family at 0, and both say that CPUs answer. This module begins at 1. It does not check the number in a reply.
 - **The number after 65535.** Each request has a number of 16 bits. After the last one this module sends 0, as the Python family does; S7CommPlusDriver goes on with 1.
 - **A block without a type.** The sources say that the CPU gives 0 for a block that is only in the load memory, and leave such a block out. Here it is in the list, with `ErrNoType`.
-- **What fits a type.** A member is refused, with `Err`, when it has a layout that members of its type are not known to have: a number with the fields of a structure, or a structure without the id of a type. Double names or numbers of members within a type are not looked for.
+- **What fits a type.** A member is refused, with `Err`, when it has a layout that members of its type are not known to have: a number with the fields of a structure, or a structure without the id of a type. Members that share a name or a number have an `Err` as well: they cannot be told apart.
+- **The checksum of a symbol.** An address has one, and with 0 the CPU compares none, say the sources. The checksum that comes with a member is not the one: s7commplus-python reports that PLCSIM Advanced V8 refused it. OpenPEData and node-red-contrib-s7-plus have a formula for the right one, and say that a CPU refuses the item when it does not fit; the second one says that it was checked with S7-1200 V4.7 and S7-1500 V2.9 and V4.1. We cannot test that: the server computes none, and no recording has one. So it is not used, and `Read` asks for the types again instead.
+- **When a program was changed.** A type has the time of its change, in a recorded attribute. Whether a download changes it is not known, so nothing here rests on it.
+- **What a CPU does during a download.** No source says it. Values and types come in requests of their own.
 - **Names that are not ASCII.** A CPU sends UTF-8, according to s7commplus-python. Its test server sends UTF-16. This module takes a name with a zero octet for UTF-16. That fits every name of a CPU, but not a name of the test server without one letter below U+0100.
 - **The request that deletes the session.** S7CommPlusDriver sends the id of the session, a qualifier and a counter; the Python family sends four zero octets. This module sends the first form, since it names what to delete, as both lines do for a subscription. `Close` waits for the reply, within `Config.CloseTimeout`, logs it, and closes the connection whatever it says. If a CPU does not take the request, the session may keep its place in the CPU until the CPU notices that the connection is gone.
-- **Keep-alive.** No source has a message with which a client keeps a session alive. This module uses the keep-alive of TCP (`Config.KeepAlive`), and reads the system events that a CPU sends by itself. Whether a CPU ends a session in which nothing is asked for a long time is not known. If it does, there are two ways: a harmless read at an interval, once there are reads, or what a recording shows TIA Portal or a panel to do.
+- **Keep-alive.** No source has a message with which a client keeps a session alive. This module uses the keep-alive of TCP (`Config.KeepAlive`), and reads the system events that a CPU sends by itself. Whether a CPU ends a session in which nothing is asked for a long time is not known. If it does, there are two ways: a harmless read at an interval, which a program can do with `Read`, or what a recording shows TIA Portal or a panel to do.
 - **Empty COTP data units.** Several S7 clients skip units without data as a keep-alive. go-cotp refuses them, so one would end the session. No recording with one is known.
-- **Values that are refused.** Arrays of numbers of variable length and packed structures are not read. If the reply that opens a session has one, `Dial` fails with `ErrProtocol`.
+- **Values that are refused.** Arrays of numbers of variable length, arrays of eight octets for each element, and packed structures are not read. If the reply that opens a session has one, `Dial` fails with `ErrProtocol`.
 
 ### Reports and recordings from a CPU
 
@@ -181,7 +294,7 @@ Open an issue that describes the recording first, without attaching it. If a sec
 
 | What | Limit |
 |---|---|
-| Message, all fragments together | 64 KiB; 4 MiB for a reply to `Browse`. More ends the session |
+| Message, all fragments together | 64 KiB; 4 MiB for a reply to `Browse` or `Read`. More ends the session |
 | COTP data unit, reassembled | 32 KiB |
 | Objects and structures inside each other | 32 |
 | Objects, members and names in one reply | 65,536 of each |
@@ -190,6 +303,13 @@ Open an issue that describes the recording first, without attaching it. If a sec
 | Types in one `Browse` | 16,384 |
 | Members in one `Browse`, of all types together | 524,288, which take up to 80 MiB, and their names more |
 | Types inside each other | 32. A type that has itself as a member is over it |
+| Variables in one `Read` | 16,384 |
+| One value | 1 MiB in a reply. That is also what is asked for with one request |
+| All values of one `Read` | 16 MiB in the results. A date takes 24 octets there on a machine of 64 bits |
+| One request of `Read` | 20 variables, 900 octets |
+| Requests for values that one `Read` sends | 24,576. When a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. So a CPU that refuses 16,384 variables causes 17,204 requests: 820 with 20 variables, and one for each. 24,576 is with addresses so long that only two fit into a request |
+| Requests of the check in one `Read` | two for each block and one for each type on the way to a variable that gave a value |
+| Replies, types and members in one `Read` | as for one `Browse` |
 | Opening | `Config.OpenTimeout`, 10 s by default |
 | Closing | `Config.CloseTimeout`, 2 s by default |
 
@@ -202,6 +322,8 @@ What happens above a limit of `Browse`:
 - **One item has an `Err`**: a type whose reply has too many members, names or objects, or too many levels in it, and a block with a name that is too long.
 
 `Browse` does not expand arrays or shared types, so the result grows with the replies and not with what is declared. A program that walks it and expands them should have a limit of its own.
+
+What is asked for is known before a request is sent: `Read` fails with `ErrLimit` and sends nothing when there are too many variables, or when their values could be too much. A single array that is too large is refused by `Program.Variable`. A CPU that sends more than was asked for gets no memory for it beyond the message.
 
 `Info.Device`, all names from `Browse` and the text of a system event come from the CPU as they are. Quote them before you show them.
 
@@ -217,4 +339,4 @@ Results: [INTEROPERABILITY.md](../INTEROPERABILITY.md#s7commplus-module-plus).
 
 ## Licence
 
-MIT, as go-s7comm. Nothing here is copied from sources under GPL or LGPL; they were read for facts. The decoder cases are from s7commplus-lean, under its [MIT licence](internal/wire/testdata/s7commplus-lean/LICENSE), and the recorded replies from s7commplus-python, under its [MIT licence](internal/wire/testdata/s7commplus-python/LICENSE).
+MIT, as go-s7comm. Nothing here is copied from sources under GPL or LGPL; they were read for facts. The decoder cases and the recorded replies to reads are from s7commplus-lean, under its [MIT licence](internal/wire/testdata/s7commplus-lean/LICENSE), the other recorded replies from s7commplus-python, under its [MIT licence](internal/wire/testdata/s7commplus-python/LICENSE), and the values from s7-ground-truth, under its [MIT licence](testdata/s7-ground-truth/LICENSE).
