@@ -84,14 +84,15 @@ Wire decoders in `wire/` have fuzz targets; see [TESTING.md](../TESTING.md#fuzzi
 
 ## Module plus (S7commPlus)
 
-[Module plus](../plus/README.md) is experimental and has its own version; none is released. **Test server**: the server of s7commplus-python v0.11.0 ([INTEROPERABILITY.md](../INTEROPERABILITY.md#s7commplus-module-plus)). It and the other public implementations go back largely to one origin. **CPU**: a test with a CPU or recorded traffic of a session over TLS; there is neither.
+[Module plus](../plus/README.md) is experimental and has its own version; none is released. **Test server**: the server of s7commplus-python v0.11.0 ([INTEROPERABILITY.md](../INTEROPERABILITY.md#s7commplus-module-plus)). It and the other public implementations go back largely to one origin. **CPU**: a test with a CPU or recorded traffic of a session over TLS; there is neither. Where replies of a CPU without that detail were used, it says so.
 
 | Feature | API | Status | Own tests | Test server | CPU |
 |---|---|---|---|---|---|
 | Session over TLS 1.3: COTP connect, start of TLS, creation and setup | `plus.Dial`, `plus.Open`, `plus.Session.Info` | ✅ | yes, with fuzz targets, and 2,286 decoder cases of s7commplus-lean | yes | no |
+| Browsing: names, types and settings of data blocks and tags; names of the other blocks | `plus.Session.Browse`, `plus.Program` | ◐ no dimensions for arrays of function block instances, no offsets, no names of user-defined types ([per element](../plus/README.md#evidence-for-browsing)) | yes, with fuzz targets, and 859 decoder cases of s7commplus-lean | yes: scalars as it declares them; arrays, structures and user-defined types only as recorded types that it replays; no tags | no; seven recorded replies of a CPU 1512C-1 PN, by the word of s7commplus-python and not said to be over TLS |
 | Check of the certificate, with an authority or pinned | `plus.Config.RootCAs`, `plus.Config.PinnedSHA256`, `plus.CertificateError` | ✅ | yes | yes | no |
 | An error when TLS does not start or a session key is used, and nothing else tried | `plus.ErrTLSNotOffered`, `plus.ErrSessionKey` | ✅ | yes | a server without TLS: it ends the connection, `plus.ErrDisconnected` | no |
 | End of a session, with its reason | `plus.Session.Close`, `Done`, `Err` | ◐ the sources disagree on the request that deletes it | yes | yes; it accepts any form | no |
 | Keep-alive | `plus.Config.KeepAlive` | ◐ of TCP only: no source has one in the protocol | no | no | no |
-| Browsing, reads, writes, login | — | — | n/a | n/a | n/a |
+| Reads, writes, login | — | — | n/a | n/a | n/a |
 | Session-key and plain sessions | — | — not planned | n/a | n/a | n/a |

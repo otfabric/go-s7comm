@@ -39,6 +39,11 @@ var (
 	// than this package allows.
 	ErrLimit = errors.New("S7commPlus message exceeds a limit")
 
+	// ErrNoType means that the CPU names no type for a data block, so that its
+	// members are not known. The sources say that it is so for a block that is
+	// only in the load memory.
+	ErrNoType = errors.New("the CPU names no type for the block")
+
 	// ErrDisconnected means that the connection ended, and not by Close.
 	ErrDisconnected = errors.New("the connection to the CPU ended")
 

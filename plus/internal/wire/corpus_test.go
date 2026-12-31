@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -149,17 +150,90 @@ func decodeCase(kind string, in []byte) (result string, consumed int, err error)
 	case "incoming":
 		result, err = sortIncoming(in)
 		return result, 0, err
+	case "vartypes":
+		e := explored{tree: tree{c: &c}}
+		var p []string
+		for _, m := range e.memberList() {
+			p = append(p, fmt.Sprintf("%d:%d:%d:%d", m.ID, m.Type, m.Flags, m.BitFlags))
+		}
+		result = strings.Join(p, ";")
+	case "varnames":
+		e := explored{tree: tree{c: &c}}
+		var p []string
+		for _, name := range e.nameList() {
+			p = append(p, hex.EncodeToString([]byte(name)))
+		}
+		result = strings.Join(p, ",")
+	case "typeobject":
+		result, err = decodeType(in)
+		return result, 0, err
 	}
 	return result, c.off, c.err
 }
 
-// errShortHeader is what the corpus leaves to the step after it.
-var errShortHeader = errors.New("the header ends early")
+// decodeType reads the id of a type and the reply to an Explore of it. It gives
+// the types of the members, each once, and how many members and names there are.
+func decodeType(in []byte) (string, error) {
+	c := cursor{b: in}
+	id := c.u32()
+	if value, err := DecodeReturnValue(in[c.off:]); err != nil || value != 0 {
+		return "", fmt.Errorf("return value %v, %v", value, err)
+	}
+	objects, err := DecodeExplore(in[c.off:])
+	if err != nil {
+		for n := range 6 { // the same objects with the right end
+			whole := append(bytes.Clone(in[c.off:max(c.off, len(in)-n)]), 0, 0, 0, 0)
+			if _, again := DecodeExplore(whole); again == nil {
+				err = errEnd
+			}
+		}
+		return "", err
+	}
+	for _, o := range objects {
+		if o.ID != id {
+			continue
+		}
+		var types []string
+		for _, m := range o.Members {
+			if s := strconv.FormatUint(uint64(m.Struct), 10); m.Struct != 0 && !slices.Contains(types, s) {
+				types = append(types, s)
+			}
+		}
+		return fmt.Sprintf("%s;%d;%d", strings.Join(types, ","), len(o.Members), len(o.Names)), nil
+	}
+	return "", errors.New("no such type")
+}
 
-// stricter reports whether err is one of the two things that this package
+var (
+	// errShortHeader is what the corpus leaves to the step after it.
+	errShortHeader = errors.New("the header ends early")
+	// errEnd marks a reply that differs from a good one behind its objects only.
+	errEnd = errors.New("other octets than zeros after the objects")
+)
+
+// stricter reports whether err is one of the things that this package
 // refuses, by design, where the corpus goes on.
 func stricter(err error) bool {
-	return errors.Is(err, ErrProtectedFrame) || errors.Is(err, errShortHeader)
+	return errors.Is(err, ErrProtectedFrame) || errors.Is(err, errShortHeader) || errors.Is(err, errEnd)
+}
+
+// wantText is the answer of a case without what this package does not keep:
+// the checksums of the members, and the time at which a type was changed.
+func wantText(c corpusCase) string {
+	want := c.Expected.Result
+	switch c.Kind {
+	case "vartypes":
+		members := strings.Split(want, ";")
+		for i, m := range members {
+			if p := strings.Split(m, ":"); len(p) == 5 {
+				members[i] = strings.Join(slices.Delete(p, 1, 2), ":")
+			}
+		}
+		return strings.Join(members, ";")
+	case "typeobject":
+		return want[:strings.LastIndex(want, ";")]
+	}
+	return want
 }
 
 // wantVersion is the session version of a case as SetupSession sends it back.
@@ -177,9 +251,10 @@ func wantVersion(t *testing.T, c corpusCase) string {
 }
 
 func TestCorpus(t *testing.T) {
-	counts := map[string]int{"u32": 281, "u64": 289, "i32": 238, "i64": 241, "pvalue": 560, "createobj": 98, "reassemble": 263, "incoming": 316}
+	counts := map[string]int{"u32": 281, "u64": 289, "i32": 238, "i64": 241, "pvalue": 560, "createobj": 98, "reassemble": 263, "incoming": 316,
+		"vartypes": 168, "varnames": 98, "typeobject": 593}
 	// What is refused here and accepted there, by design.
-	strict := map[string]int{"reassemble": 11, "incoming": 94}
+	strict := map[string]int{"reassemble": 11, "incoming": 94, "typeobject": 18}
 	corpus := loadCorpus(t)
 	for kind, n := range counts {
 		t.Run(kind, func(t *testing.T) {
@@ -200,7 +275,7 @@ func TestCorpus(t *testing.T) {
 				if err != nil {
 					continue
 				}
-				want := c.Expected.Result
+				want := wantText(c)
 				if kind == "createobj" {
 					want = wantVersion(t, c)
 				}

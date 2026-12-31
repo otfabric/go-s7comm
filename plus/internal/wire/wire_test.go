@@ -34,6 +34,12 @@ func TestRequests(t *testing.T) {
 			"000003b3 01 01 8232 01 0004 05 00" + qualifier + "00000000"},
 		{"DeleteSession", DeleteSession(3, 0x3B3, 0x81), "31 0000 04d4 0000 0003 000003b3 34" +
 			"000003b3 00" + qualifier + "8101 00000000"},
+		{"Explore", Explore(4, 0x3B3, ProgramID, 1, AttrName, AttrNumber), "31 0000 04bb 0000 0004 000003b3 34" +
+			"00000003 00 01 01 00 00 02 8169 9359 01 00000000 00"},
+		{"Explore of everything", Explore(4, 0x3B3, 0x92000029, 0x80), "31 0000 04bb 0000 0004 000003b3 34" +
+			"92000029 00 01 01 00 00 00 8100 00000000 00"},
+		{"ReadTypeID", ReadTypeID(5, 0x3B3, 0x8A0E0029, 2), "31 0000 054c 0000 0005 000003b3 34" +
+			"00000000 01 05 00 88d0b88029 02 9376 01" + qualifier + "02 00000000"},
 	}
 	for _, tt := range tests {
 		if want := unhex(t, tt.want); !bytes.Equal(tt.got, want) {
@@ -171,6 +177,21 @@ func TestHostileLengthsAllocateLittle(t *testing.T) {
 			f    func() error
 		}{name, func() error { _, err := DecodeSessionReply(in); return err }})
 	}
+	for name, in := range map[string]string{
+		"list of members": typeStart + "ab ffff 01000000",
+		"list of names":   typeStart + "ac ffff ff 41",
+		"attributes":      typeStart + "a3 8169 0015 8fffffff7f",
+		"items":           "00 8fffffff7f 0012",
+	} {
+		in, decode := unhex(t, in), func(b []byte) error { _, err := DecodeExplore(b); return err }
+		if name == "items" {
+			decode = func(b []byte) error { _, _, err := DecodeTypeID(b); return err }
+		}
+		tests = append(tests, struct {
+			name string
+			f    func() error
+		}{name, func() error { return decode(in) }})
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var err error
@@ -204,7 +225,8 @@ func TestDecodeResponse(t *testing.T) {
 func TestFunctionNames(t *testing.T) {
 	for f, want := range map[Function]string{
 		FuncCreateObject: "CreateObject", FuncDeleteObject: "DeleteObject", FuncSetMultiVariables: "SetMultiVariables",
-		FuncInitSSL: "InitSSL", funcError: "Error", funcError2: "Error", 0x04BB: "function 0x04BB",
+		FuncInitSSL: "InitSSL", FuncExplore: "Explore", FuncGetMultiVariables: "GetMultiVariables",
+		funcError: "Error", funcError2: "Error", 0x04CB: "function 0x04CB",
 	} {
 		if f.String() != want || f.IsError() != (want == "Error") {
 			t.Errorf("0x%04X: %s, error %v", uint16(f), f, f.IsError())

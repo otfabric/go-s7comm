@@ -22,9 +22,11 @@ const (
 type Function uint16
 
 const (
+	FuncExplore           Function = 0x04BB
 	FuncCreateObject      Function = 0x04CA
 	FuncDeleteObject      Function = 0x04D4
 	FuncSetMultiVariables Function = 0x0542
+	FuncGetMultiVariables Function = 0x054C
 	FuncInitSSL           Function = 0x05B3
 	// funcError and funcError2 answer a request that the CPU refuses as a whole.
 	funcError  Function = 0x04B1
@@ -33,12 +35,16 @@ const (
 
 func (f Function) String() string {
 	switch f {
+	case FuncExplore:
+		return "Explore"
 	case FuncCreateObject:
 		return "CreateObject"
 	case FuncDeleteObject:
 		return "DeleteObject"
 	case FuncSetMultiVariables:
 		return "SetMultiVariables"
+	case FuncGetMultiVariables:
+		return "GetMultiVariables"
 	case FuncInitSSL:
 		return "InitSSL"
 	case funcError, funcError2:

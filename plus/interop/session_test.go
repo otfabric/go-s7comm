@@ -63,7 +63,8 @@ type server struct {
 }
 
 // startServer runs a server of its own for t, on a free port of loopback.
-func startServer(t *testing.T, withTLS bool) *server {
+// env has more variables for it, as NAME=value.
+func startServer(t *testing.T, withTLS bool, env ...string) *server {
 	t.Helper()
 	if err := exec.Command("docker", "version").Run(); err != nil {
 		if os.Getenv("S7PLUS_INTEROP_REQUIRE_DOCKER") == "1" {
@@ -72,6 +73,9 @@ func startServer(t *testing.T, withTLS bool) *server {
 		t.Skipf("no Docker: %v", err)
 	}
 	args := []string{"run", "-d", "--cap-drop=ALL", "--security-opt=no-new-privileges", "-p", "127.0.0.1::1102"}
+	for _, e := range env {
+		args = append(args, "-e", e)
+	}
 	s := &server{}
 	if withTLS {
 		var cert, key string

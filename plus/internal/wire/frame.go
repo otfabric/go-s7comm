@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 )
 
 const (
@@ -41,7 +42,7 @@ type Message struct {
 // Reader reads messages from a stream.
 type Reader struct {
 	r     io.Reader
-	limit int
+	limit atomic.Int64
 
 	// The message whose fragments are arriving; version 0 when there is none.
 	version byte
@@ -49,7 +50,15 @@ type Reader struct {
 }
 
 // NewReader returns a Reader that refuses a message of more than limit octets.
-func NewReader(r io.Reader, limit int) *Reader { return &Reader{r: r, limit: limit} }
+func NewReader(r io.Reader, limit int) *Reader {
+	in := &Reader{r: r}
+	in.SetLimit(limit)
+	return in
+}
+
+// SetLimit changes the limit. It may be called while Next runs, and holds for
+// the fragments that arrive from then on.
+func (r *Reader) SetLimit(limit int) { r.limit.Store(int64(limit)) }
 
 // Next returns the next message, or the next system event: one may arrive
 // between two fragments of a message, and the message then follows it.
@@ -106,8 +115,8 @@ func (r *Reader) header() (version byte, length int, err error) {
 
 // fragment appends the next n octets of the stream to data.
 func (r *Reader) fragment(data []byte, n int) ([]byte, error) {
-	if n > r.limit-len(data) {
-		return nil, fmt.Errorf("%w: message of more than %d octets", ErrLimit, r.limit)
+	if limit := int(r.limit.Load()); n > limit-len(data) {
+		return nil, fmt.Errorf("%w: message of more than %d octets", ErrLimit, limit)
 	}
 	for n > 0 {
 		step := min(n, readStep)
