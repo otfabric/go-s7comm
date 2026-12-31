@@ -34,6 +34,7 @@ This repository follows **otfabric/engineering policy 1.12**, profile **protocol
 4. Exported API changes are breaking for s7commctl: this library stays on v0 or v1.
 5. Writes and scans act on real equipment: keep their defaults conservative (SECURITY.md).
 6. No new runtime dependency without an ADR.
+7. Siemens' XML schemas never come into this repository, a log or an artifact: they are in the private otfabric/tia-portal-openness-schema (`.openness-schemas/` is ignored by git).
 
 ## Commands
 
@@ -42,6 +43,7 @@ This repository follows **otfabric/engineering policy 1.12**, profile **protocol
 | anything | `make check` |
 | interop-relevant behaviour | `make interop` (Docker; images pinned in the Makefile) |
 | `gen/` or its samples | `make generate generate-check` |
+| `project/xml.go`, `project/grammar.go` or the pinned schemas (`OPENNESS_REF`) | `make openness-schemas openness-generate openness-check` (needs access to the private repository, and `xmllint`) |
 | `plus/` | `make plus`, `make plus-interop` (Docker) |
 
 ## Definition of Done

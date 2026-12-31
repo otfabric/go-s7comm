@@ -27,6 +27,7 @@ It is in a module of its own, [plus](plus/README.md), which is experimental and 
 Package `project` reads files and knows nothing else:
 
 - **Two formats:** source files (`.db`, `.udt`, `.scl`) and the XML of TIA Portal Openness, in UTF-8. The XML and `.xlsx` that the tag table editor itself exports, exports of a single tag, and SIMATIC SD (`.s7dcl`) are not read ([ADR 0001](docs/adr/0001-project-model.md)). STL sources of STEP 7 V5 are refused, and so is an XML file whose member format is not one of the versions v2 to v5.
+- **The grammar of the XML is that of the interface format v5**, from the schemas of TIA Portal V20. Files in v2 to v4 are read with it. What they have and v5 has not is reported. Siemens' schemas do not have what is around the members, such as the attributes of a data block, and tag tables: those were read from exports.
 - **Block numbers and tag addresses are in the XML only.** For source files a manifest gives the numbers.
 - **Offsets in an XML file are kept and not used.** An export with `WithReadOnly` has them. They are in the attribute `Offset` of a member as the file has it, and no layout becomes `verified` by them: no such export that may be redistributed was found, and what the number counts from for a member of a structure is not documented.
 - **Offsets are computed** for standard access by Siemens' documented rules, and are not facts about a controller until something confirms them (`Layout.State`).

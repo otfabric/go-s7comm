@@ -17,8 +17,9 @@ const (
 )
 
 // interfaces are the versions of the format of members that are known: those of
-// TIA Portal V14 SP1 to V21.
-var interfaces = []string{"v2", "v3", "v4", "v5"}
+// TIA Portal V14 SP1 to V21. The grammar is of the last one. The schemas of the others are
+// not at hand; what they have and the grammar has not is reported.
+var interfaces = []string{"v2", "v3", "v4", schemaVersion}
 
 const interfaceSpace = "http://www.siemens.com/automation/Openness/SW/Interface/"
 
@@ -205,11 +206,37 @@ func (x *xmlReader) checkName(what, name string) (string, error) {
 	return name, nil
 }
 
-// texts are the elements of a comment or title, with the XML attributes of each. Those
-// of a block or type have all of them, and those of a member only the last one.
+// texts are the elements of a comment or title of a block or type, with the XML attributes
+// of each. The schemas do not have them.
 var texts = map[string][]string{
 	"MultilingualText": {"ID", "CompositionName"}, "ObjectList": nil, "MultilingualTextItem": {"ID", "CompositionName"},
-	"AttributeList": nil, "Culture": nil, "Text": nil, "Comment": nil, "MultiLanguageText": {"Lang"},
+	"AttributeList": nil, "Culture": nil, "Text": nil,
+}
+
+// comment keeps the first text that is not empty of the comment of a member.
+func (x *xmlReader) comment(e xml.StartElement, to *string) error {
+	if err := x.open(e); err != nil {
+		return err
+	}
+	return x.inside("Comment", false, func(e xml.StartElement) error {
+		if err := x.open(e); err != nil {
+			return err
+		}
+		text, err := x.text()
+		if err != nil {
+			return err
+		}
+		if e.Name.Local == "IntegerAttribute" { // the number of blanks before the comment
+			if name := attr(e, "Name"); name != "NumBLs" || !textInteger.valid(text) {
+				return x.note(ReasonAttribute, "Comment "+cut(name)+" := "+quote(cut(text)))
+			}
+			return nil
+		}
+		if *to == "" {
+			*to = strings.TrimSpace(text)
+		}
+		return nil
+	})
 }
 
 // words keeps the first text that is not empty of a comment or title: there is one for
@@ -219,7 +246,7 @@ func (x *xmlReader) words(e xml.StartElement, to *string) error {
 		return err
 	}
 	switch e.Name.Local {
-	case "Text", "MultiLanguageText", "Culture":
+	case "Text", "Culture":
 		text, err := x.text()
 		if *to == "" && e.Name.Local != "Culture" {
 			*to = strings.TrimSpace(text)
@@ -525,20 +552,44 @@ func (x *xmlReader) sections(e xml.StartElement, section string) (ms []Member, e
 	if e.Name.Local != "Sections" || !ok || !slices.Contains(interfaces, version) {
 		return nil, x.fail(ErrSyntax, "an Interface of %q %s, and not Sections of %s%s", cut(e.Name.Space), cut(e.Name.Local), interfaceSpace, strings.Join(interfaces, ", "))
 	}
-	if err := x.others(e); err != nil {
-		return nil, err
+	return ms, x.sectionsIn(e, section, func(e xml.StartElement) error {
+		m, err := x.member(e, 1, false)
+		ms = append(ms, m)
+		return err
+	})
+}
+
+// sectionsIn calls do for each member in Sections. All have to be in a section of one name,
+// or of any when it is "". What the grammar has for the interfaces of functions and classes
+// only, such as a base class, ends the reading: members would be missing or misplaced.
+func (x *xmlReader) sectionsIn(e xml.StartElement, section string, do func(xml.StartElement) error) error {
+	if err := x.open(e); err != nil {
+		return err
 	}
-	return ms, x.each(func(e xml.StartElement) error {
-		if e.Name.Local != "Section" || attr(e, "Name") != section {
-			return x.fail(ErrSyntax, "%s %q, and not Section %q", cut(e.Name.Local), cut(attr(e, "Name")), section)
+	return x.inside("Sections", section != "", func(e xml.StartElement) error {
+		if e.Name.Local == "AttributeList" { // of all members together
+			var of Member
+			if err := x.attributeList(&of, e); err != nil {
+				return err
+			}
+			for _, a := range of.Attributes { // the model has no place for them
+				if err := x.note(ReasonAttribute, "Sections "+cut(a.Name)+" := "+quote(cut(a.Value))); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
-		if err := x.others(e, "Name"); err != nil {
+		if err := x.open(e); err != nil {
 			return err
 		}
-		return x.each(func(e xml.StartElement) error {
-			m, err := x.member(e, 1, false)
-			ms = append(ms, m)
-			return err
+		if name := attr(e, "Name"); section != "" && name != section {
+			return x.fail(ErrSyntax, "Section %q, and not %q", cut(name), section)
+		}
+		return x.inside("Section", true, func(e xml.StartElement) error {
+			if e.Name.Local != "Member" {
+				return x.fail(ErrSyntax, "%s in a Section", cut(e.Name.Local))
+			}
+			return do(e)
 		})
 	})
 }
@@ -548,9 +599,6 @@ func (x *xmlReader) sections(e xml.StartElement, section string) (ms []Member, e
 func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member, err error) {
 	if depth > MaxDepth {
 		return m, x.fail(ErrLimit, "structures deeper than %d", MaxDepth)
-	}
-	if e.Name.Local != "Member" {
-		return m, x.fail(ErrSyntax, "%s, and not Member", cut(e.Name.Local))
 	}
 	if err := x.part(); err != nil {
 		return m, err
@@ -569,14 +617,18 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 		}
 	}
 	x.levels = append(x.levels, level{name: m.Name, dims: len(m.Type.Dimensions)})
-	err = x.each(func(e xml.StartElement) error {
+	started := false
+	err = x.inside("Member", false, func(e xml.StartElement) error {
 		pos := x.pos
 		switch e.Name.Local {
 		case "AttributeList":
 			return x.attributeList(&m, e)
 		case "Comment":
-			return x.words(e, &m.Comment)
+			return x.comment(e, &m.Comment)
 		case "StartValue":
+			if err := x.second(&started); err != nil {
+				return err
+			}
 			text, err := x.startValue(e)
 			if err != nil || !inside {
 				m.Start = text
@@ -584,16 +636,27 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 			}
 			return x.addStart(pos, nil, text)
 		case "Subelement":
-			index, err := x.elementIndex(attr(e, "Path"))
+			index, err := x.elementIndex(e)
 			if err == nil {
-				err = x.others(e, "Path")
+				err = x.open(e)
 			}
 			if err != nil {
 				return err
 			}
+			if index == nil {
+				if err := x.note(ReasonStart, "Subelement "+quote(cut(attr(e, "Path")))); err != nil {
+					return err
+				}
+			}
+			// An AttributeList is not in the grammar here. A restriction in one is reported
+			// as that all the same.
+			started := false
 			return x.each(func(e xml.StartElement) error {
 				switch e.Name.Local {
 				case "StartValue":
+					if err := x.second(&started); err != nil {
+						return err
+					}
 				case "AttributeList": // of one element
 					var of Member
 					if err := x.attributeList(&of, e); err != nil {
@@ -601,13 +664,16 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 					}
 					return x.leftOut(pos, of.Attributes)
 				case "Comment":
-					return x.words(e, new(string))
+					return x.comment(e, new(string))
 				default:
 					return x.unknown(e)
 				}
 				text, err := x.startValue(e)
 				if err != nil {
 					return err
+				}
+				if index == nil {
+					return x.issue(pos, ReasonStart, cut(text))
 				}
 				return x.addStart(pos, index, text)
 			})
@@ -619,20 +685,9 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 			m.Type.Members = append(m.Type.Members, of)
 			return err
 		case "Sections": // of another type
-			if err := x.others(e); err != nil {
+			return x.sectionsIn(e, "", func(e xml.StartElement) error {
+				_, err := x.member(e, depth+1, true)
 				return err
-			}
-			return x.each(func(e xml.StartElement) error {
-				if e.Name.Local != "Section" {
-					return x.unknown(e)
-				}
-				if err := x.others(e, "Name"); err != nil {
-					return err
-				}
-				return x.each(func(e xml.StartElement) error {
-					_, err := x.member(e, depth+1, true)
-					return err
-				})
 			})
 		}
 		return x.unknown(e)
@@ -673,22 +728,28 @@ func (x *xmlReader) mainAttribute(m *Member, a xml.Attr) error {
 	if a.Name.Space != "" { // whatever its name is, it is not that of TIA Portal
 		return x.note(ReasonAttribute, cut(a.Name.Space)+" "+cut(a.Name.Local)+" := "+quote(cut(a.Value)))
 	}
-	switch a.Name.Local + "=" + a.Value {
-	case "Remanence=Retain":
-		m.Retain = true
-		return nil
-	case "Remanence=NonRetain", "Accessibility=Public":
+	if s := grammar["Member"].attribute(a.Name.Local); s != nil && s.normal != "" && s.normal == s.text.canonical(a.Value) {
 		return nil
 	}
 	switch a.Name.Local {
-	case "Name", "Datatype", "Informative":
+	case "Remanence":
+		if a.Value == remanenceRetain {
+			m.Retain = true
+			return nil
+		}
+	case "Name", "Datatype":
 		return nil
+	case "Informative":
+		if textBoolean.valid(a.Value) {
+			return nil
+		}
 	}
 	return x.addAttribute(&m.Attributes, a.Name.Local, a.Value)
 }
 
-// defaults are the values that an attribute has when it is not there. One export
-// setting writes them and another does not: both are the same project.
+// defaults are the values that an entry of an AttributeList has when it is not there. One
+// export setting writes them and another does not: both are the same project. The schemas
+// do not have them.
 var defaults = map[string]string{
 	"ExternalAccessible": "true", "ExternalVisible": "true", "ExternalWritable": "true", "SetPoint": "false",
 	"UserVisible": "true", "UserReadOnly": "false", "UserDeletable": "true",
@@ -730,15 +791,15 @@ func (x *xmlReader) leftOut(pos Position, as []Attribute) error {
 
 // attributeList reads the AttributeList of a member, or of an element of one.
 func (x *xmlReader) attributeList(m *Member, e xml.StartElement) error {
-	if err := x.others(e); err != nil {
+	if err := x.open(e); err != nil {
 		return err
 	}
-	return x.each(func(e xml.StartElement) error { return x.memberAttribute(m, e) })
+	return x.inside("AttributeList", false, func(e xml.StartElement) error { return x.memberAttribute(m, e) })
 }
 
 // memberAttribute reads an entry of the AttributeList of a member.
 func (x *xmlReader) memberAttribute(m *Member, e xml.StartElement) error {
-	if err := x.others(e, "Name", "SystemDefined"); err != nil {
+	if err := x.open(e); err != nil {
 		return err
 	}
 	name := attr(e, "Name")
@@ -749,17 +810,38 @@ func (x *xmlReader) memberAttribute(m *Member, e xml.StartElement) error {
 	if err != nil {
 		return err
 	}
+	if is := grammar[e.Name.Local].text; is.valid(text) {
+		text = is.canonical(text)
+	} else if err := x.note(ReasonAttribute, cut(e.Name.Local)+" "+cut(name)+" := "+quote(cut(text))); err != nil {
+		return err
+	}
 	return x.addAttribute(&m.Attributes, name, text)
 }
 
+// second reports a start value after another one: the grammar has room for more than one,
+// and does not say which of them counts.
+func (x *xmlReader) second(started *bool) error {
+	if !*started {
+		*started = true
+		return nil
+	}
+	return x.note(ReasonStart, "a second StartValue")
+}
+
 func (x *xmlReader) startValue(e xml.StartElement) (string, error) {
-	if err := x.others(e); err != nil {
+	if err := x.open(e); err != nil {
 		return "", err
 	}
 	return x.text()
 }
 
-func (x *xmlReader) elementIndex(path string) (index []int, err error) {
+// elementIndex returns the indexes in the Path of a Subelement. There are none when it has
+// no Path, or one with a second part: the grammar has both, and nothing says what they mean.
+func (x *xmlReader) elementIndex(e xml.StartElement) (index []int, err error) {
+	path := attr(e, "Path")
+	if s := grammar["Subelement"].attribute("Path"); path == "" || strings.Contains(path, ";") && s.valid(path) {
+		return nil, nil
+	}
 	for text := range strings.SplitSeq(path, ",") {
 		n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 32)
 		if err != nil || len(index) == maxDims*MaxDepth {

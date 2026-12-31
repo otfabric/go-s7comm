@@ -1,0 +1,75 @@
+# Called by pr.yml on every pull request that is not documentation only;
+# dispatch it to run it on a branch without a pull request.
+name: Openness schemas
+run-name: "Openness schemas (${{ github.event_name }}) on ${{ github.ref_name }} by @${{ github.actor }}"
+
+# The grammar of XML exports (project/zz_openness.go) is generated from Siemens' schemas of
+# TIA Portal Openness, which are in the private otfabric/tia-portal-openness-schema: their
+# terms do not permit to publish them. This checks that the kept file is what they give and
+# that xmllint says of our test documents what the grammar says (make openness-check). The
+# checkout lives in the runner only and nothing of it is uploaded.
+
+# On main too: what a fork or Dependabot changed was not checked in its pull request.
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "project/*.go"
+      - "internal/cmd/opennessgen/**"
+      - "Makefile"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Openness schemas
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # A pull request from a fork, and a Dependabot run, have no secrets: the job ends
+      # with a notice, and the run on main checks the change. Without the token in any other
+      # run the job fails: a check that did not check anything must not be green.
+      - name: Can this run read the schemas?
+        id: token
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          HAS_TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN != '' }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "::notice::Openness schema checks skipped: a pull request from a fork has no secrets"
+            run=false
+          elif [ "$EVENT" = pull_request ] && [ "$AUTHOR" = 'dependabot[bot]' ]; then
+            echo "::notice::Openness schema checks skipped: Dependabot runs have no Actions secrets"
+            run=false
+          elif [ "$HAS_TOKEN" != true ]; then
+            echo "::error::OTFABRIC_READ_TOKEN is not available to this repository: the schemas cannot be checked"
+            exit 1
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.run == 'true'
+      - uses: actions/setup-go@v5
+        if: steps.token.outputs.run == 'true'
+        with:
+          go-version: "1.26.x"
+      - name: xmllint
+        if: steps.token.outputs.run == 'true'
+        run: command -v xmllint || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libxml2-utils; }
+      # The token is in the environment of this step only, and in no file.
+      - name: make openness-schemas
+        if: steps.token.outputs.run == 'true'
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.OTFABRIC_READ_TOKEN }}@github.com/otfabric/tia-portal-openness-schema.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/otfabric/tia-portal-openness-schema
+        run: make openness-schemas
+      - name: make openness-check
+        if: steps.token.outputs.run == 'true'
+        run: make openness-check
