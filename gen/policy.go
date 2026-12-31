@@ -46,6 +46,9 @@ func (w *policy) of(b *project.DataBlock) string {
 			text = fmt.Appendf(text, "%s %q\n", language, a.Value)
 		}
 	}
+	if b.Of != nil {
+		text = append(text, w.members([]project.Member{{Type: *b.Of}})...)
+	}
 	return hexSum(append(text, w.members(b.Members)...))
 }
 

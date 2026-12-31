@@ -267,8 +267,11 @@ func TestLimits(t *testing.T) {
 	name := strings.Repeat("n", project.MaxName)
 	value := strings.Repeat("7", project.MaxText)
 	for what, c := range map[string]struct{ within, over []project.Input }{
-		"depth":    {[]project.Input{block(nested(project.MaxDepth - 1))}, []project.Input{block(nested(project.MaxDepth))}},
-		"types":    {chain(project.MaxDepth), chain(project.MaxDepth + 1)},
+		"depth":                {[]project.Input{block(nested(project.MaxDepth - 1))}, []project.Input{block(nested(project.MaxDepth))}},
+		"types":                {chain(project.MaxDepth), chain(project.MaxDepth + 1)},
+		"types in a structure": {append(chain(project.MaxDepth-2), block(`s : Struct a : "T0"; END_STRUCT;`)), append(chain(project.MaxDepth-1), block(`s : Struct a : "T0"; END_STRUCT;`))},
+		"types in a data block that is an array": {append(chain(project.MaxDepth-1), text(`DATA_BLOCK B Array[0..1] of Struct a : "T0"; END_STRUCT; END_DATA_BLOCK`)),
+			append(chain(project.MaxDepth), text(`DATA_BLOCK B Array[0..1] of Struct a : "T0"; END_STRUCT; END_DATA_BLOCK`))},
 		"name":     {[]project.Input{block(name + " : Int;")}, []project.Input{block(name + "n : Int;")}},
 		"value":    {[]project.Input{block("a : Int := " + value + ";")}, []project.Input{block("a : Int := " + value + "7;")}},
 		"elements": {[]project.Input{block("a : Array[1..134217728] of Bool;")}, []project.Input{block("a : Array[0..134217728] of Bool;")}},

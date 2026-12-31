@@ -261,6 +261,10 @@ func TestIssuesXML(t *testing.T) {
 		"start values": {xmlBlock(member("a", "Array[1..2] of Int", of("3")+of("1,1")+of("1")+of("1")) + member("b", "Int", of("1")) +
 			member("c", "Array[1..2] of &quot;U&quot;", `<Sections><Section Name="None">`+member("d", "Int", one)+"</Section></Sections>")),
 			[]string{`5: missing-type: "B" c U`, `5: start: "B" a 1`, `5: start: "B" a[1] 1`, `5: start: "B" a[3] 1`, `5: start: "B" b 1`, `5: start: "B" c.d 1`}},
+		"a constant without its value": {xmlBlock(member("a", "Int", `<StartValue ConstantName="K"></StartValue>`) + member("b", "Array[1..2] of Int", `<Subelement Path="1"><StartValue ConstantName="K"> </StartValue></Subelement>`) +
+			member("c", "&quot;U&quot;", `<Sections><Section Name="None">`+member("d", "Int", `<StartValue ConstantName="K" />`)+"</Section></Sections>") + member("e", "Int", `<StartValue ConstantName="" />`)),
+			[]string{`5: attribute: "B" a StartValue ConstantName := 'K'`, `5: attribute: "B" b StartValue ConstantName := 'K'`, `5: attribute: "B" c.d StartValue ConstantName := 'K'`, `5: attribute: "B" e StartValue ConstantName := ''`,
+				`5: missing-type: "B" c U`, `5: start: "B" a the constant 'K' without its value`, `5: start: "B" b the constant 'K' without its value`, `5: start: "B" c.d the constant 'K' without its value`}},
 		"objects": {`<SW.Blocks.InstanceDB ID="0"><AttributeList><Name>I</Name></AttributeList><ObjectList><Name>X</Name></ObjectList></SW.Blocks.InstanceDB><SW.Other />`,
 			[]string{`4: left-out: SW.Blocks.InstanceDB "I"`, `4: left-out: SW.Other ""`}},
 		"tag table": {xmlTags("T", `<SW.Tags.PlcSystemConstant ID="1"><x/></SW.Tags.PlcSystemConstant>`+xmlTag("a", "", "%M0.0")+xmlConstant("c", "&quot;U&quot;", "")),
@@ -409,11 +413,19 @@ func TestBlockNumbers(t *testing.T) {
 func TestProtected(t *testing.T) {
 	for _, in := range []project.Input{
 		xmlInput("x.xml", xmlBlockWith("B", `<Member Name="a" Datatype="Int" />`, "<IsKnowHowProtected>true</IsKnowHowProtected>")),
+		xmlInput("x.xml", xmlBlockWith("B", `<Member Name="a" Datatype="Int" />`, "<IsKnowHowProtected>1</IsKnowHowProtected>")),
+		xmlInput("x.xml", xmlBlockWith("B", `<Member Name="a" Datatype="Int" />`, "<IsKnowHowProtected> True </IsKnowHowProtected>")),
+		xmlInput("x.xml", xmlBlockWith("B", `<Member Name="a" Datatype="Int" />`, "<IsKnowHowProtected />")),
+		text(`DATA_BLOCK B { S7_Optimized_Access := 'FALSE'; IsKnowHowProtected := 'false'; ISKNOWHOWPROTECTED := 'yes' } STRUCT a : Int; END_STRUCT; BEGIN END_DATA_BLOCK`),
 		text(`DATA_BLOCK B { S7_Optimized_Access := 'FALSE' } KNOW_HOW_PROTECT STRUCT a : Int; END_STRUCT; BEGIN END_DATA_BLOCK`),
 	} {
 		if l := layout(t, read(t, in), "B", nil); l.State != project.StateDeclared || len(l.Notes) != 1 || l.Notes[0].Reason != project.ReasonProtected {
 			t.Errorf("%+v", l)
 		}
+	}
+	in := xmlInput("x.xml", xmlBlockWith("B", `<Member Name="a" Datatype="Int" />`, "<IsKnowHowProtected>False</IsKnowHowProtected>"))
+	if l := layout(t, read(t, in), "B", nil); l.State != project.StateComputed {
+		t.Errorf("not protected: %+v", l)
 	}
 }
 

@@ -127,7 +127,7 @@ type UserType struct {
 	Starts []StartValue `json:"starts,omitempty"`
 	Pos    Position     `json:"pos"`
 
-	starts map[string]int
+	starts startIndex
 }
 
 // Access says how a data block can be addressed.
@@ -154,7 +154,7 @@ type DataBlock struct {
 	Starts  []StartValue `json:"starts,omitempty"` // those after BEGIN, and as in UserType
 	Pos     Position     `json:"pos"`
 
-	starts map[string]int // by the folded path of what they are for
+	starts startIndex
 }
 
 // Member is one variable of a block, a type or a structure.

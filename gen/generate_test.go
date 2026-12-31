@@ -120,6 +120,7 @@ func keptProjects(t testing.TB) []kept {
 		{"truth", files(t, truthDir, "*.db", "*.udt", "*.scl"), m("truth.json"), nil},
 		{"truth300", files(t, filepath.Join(truthDir, "s7-300"), "*.db", "*.udt"), m("truth300.json"), nil},
 		{"writes", files(t, "testdata/writes", "*.xml", "*.udt"), m("writes/manifest.json"), driveWritable},
+		{"writes300", files(t, "testdata/writes300", "*.xml"), m("writes300/manifest.json"), []string{"Pump.Setpoint", "Pump.Enable", "Pump.Limits.High"}},
 	}
 }
 

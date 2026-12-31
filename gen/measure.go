@@ -22,17 +22,20 @@ type measures struct {
 
 var errMeasure = errors.New("gen: a layout does not agree with its declaration")
 
+// nextValue returns the next value of a layout, with a function for its path.
+type nextValue func() (project.Placed, func() string, bool)
+
 // block measures a data block of type t from its values. Each of them is compared:
 // one in another place than the measures say is an error.
-func (m *measures) block(name string, t *project.Type, values iter.Seq[project.Placed]) error {
-	next, stop := iter.Pull(values)
+func (m *measures) block(name string, t *project.Type, values iter.Seq2[project.Placed, func() string]) error {
+	next, stop := iter.Pull2(values)
 	defer stop()
 	start, err := m.typ(t, next)
 	if err == nil && start != 0 {
 		err = fmt.Errorf("it starts at %s", start)
 	}
-	if v, more := next(); err == nil && more {
-		err = fmt.Errorf("it also has %s", v.Path)
+	if _, path, more := next(); err == nil && more {
+		err = fmt.Errorf("it also has %s", path())
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", errMeasure, quoted(name), err)
@@ -41,7 +44,7 @@ func (m *measures) block(name string, t *project.Type, values iter.Seq[project.P
 }
 
 // typ takes the values of one t, and returns where it starts.
-func (m *measures) typ(t *project.Type, next func() (project.Placed, bool)) (project.Offset, error) {
+func (m *measures) typ(t *project.Type, next nextValue) (project.Offset, error) {
 	first, err := m.element(t, next)
 	if err != nil || len(t.Dimensions) == 0 {
 		return first, err
@@ -80,7 +83,7 @@ func (m *measures) typ(t *project.Type, next func() (project.Placed, bool)) (pro
 }
 
 // element is typ for one element of an array, or a t that is none.
-func (m *measures) element(t *project.Type, next func() (project.Placed, bool)) (project.Offset, error) {
+func (m *measures) element(t *project.Type, next nextValue) (project.Offset, error) {
 	if t.Kind == project.KindStruct || t.Kind == project.KindUser {
 		start := project.Offset(0)
 		ms := membersOf(m.p, t)
@@ -99,12 +102,12 @@ func (m *measures) element(t *project.Type, next func() (project.Placed, bool)) 
 		}
 		return start, nil
 	}
-	v, ok := next()
+	v, path, ok := next()
 	if !ok {
 		return 0, fmt.Errorf("there is no value for a %s", t.Name)
 	}
 	if v.Type.Size() == 0 || v.Type.Size() != v.Size || v.Type.Name != t.Name || v.Type.Length != t.Length {
-		return 0, fmt.Errorf("%s is a %s of %d bytes and no %s", v.Path, plctype.Text(v.Type), v.Size, t.Name)
+		return 0, fmt.Errorf("%s is a %s of %d bytes and no %s", path(), plctype.Text(v.Type), v.Size, t.Name)
 	}
 	return v.Offset, nil
 }

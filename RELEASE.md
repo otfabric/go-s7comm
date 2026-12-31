@@ -1,5 +1,51 @@
 # go-s7comm Releases
 
+## v0.31.0
+
+**Status:** draft
+**Previous release:** v0.30.0
+
+Minor release: a simulated controller made from a Siemens project, for tests of programs that talk to one. It is the first of four steps of [ADR 0005](docs/adr/0005-digital-twin.md). The API has additions only. The client, the server and `typed` behave as before. Package `project` has a fix for platforms with 32 bits, and `project` and `gen` report more: see Fixed and Changed.
+
+**It is a simulator and no PLC runtime:** it runs no PLC program and does not do what PLCSIM does. A write that works with it is no evidence that a real controller accepts it.
+
+### Added
+
+- **Package `twin`, experimental.** `twin.New` takes a `project.Project` and its manifest, and gives a server with:
+  - each data block that has a number and a layout, with the start values of the project;
+  - the areas I, Q, M, T and C as far as the PLC tags reach, or as large as an option says;
+  - write protection as the project declares it: a client gets `0x03`;
+  - an identity that says "Simulated PLC", unless the program sets another.
+- **Strict by default.** A start value that is not understood makes no twin, and `ErrIncomplete` has all of them. `Options.ZeroUnknown` takes zeros and lists them. `Twin.Report` also has every data block and tag that was left out (`Omitted`), or that is there with less than the project says (`Limited`), with the reason.
+- **Only recorded behaviour of a CPU family.** A twin of an S7-300 tells the length of its data blocks, lists them and counts them, so writes of generated code work with it. S7-400, S7-1200 and S7-1500 are not recorded doing that, so a twin of those does not, and generated code refuses to write. `Options.BlockLengths` turns it on, with an event.
+- `Twin.Close(ctx)` ends the server and waits for the functions of the program that the twin called, and says which did not return.
+- **`project.Project.Layouts`** gives the layouts of all data blocks, or of those that are named. It checks the manifest once.
+- **`project.Layout.Values`** gives the values of a layout without writing the path of each.
+
+### Fixed
+
+- **Offsets of large arrays with a program of 32 bits** (386, arm), since v0.28.0. The size of an array of more than one dimension could wrap: `Array[0..8191,0..16383] of DWord` got a layout with a size that is far too small, or below zero, where the answer is that a data block has no more than 65,536 bytes. Generated code from such a program had those offsets. With 64 bits the answer was right.
+- **`project.Project.Layout`: know-how protection counts with every value but `false`.** Before, an attribute `IsKnowHowProtected` with `1` or with spaces around `true` was taken for none, and of two such attributes only the first one was read. `0` counts as well: only `false` does not. A data block that has one has no offsets now, as others with know-how protection.
+- **`project.Read`: a start value in XML with the name of a constant and no value** was lost, as if the member had no start value. It is in `Project.Issues` now, with the reason `start`.
+- **`project.Read`** refuses structures and types deeper than `MaxDepth` also in a data block that is an array of a structure.
+- **`gen.Generate` with long names or many data blocks** took time and memory that did not fit the size of the project. A source of 30 KB with 29 structures in each other and 64 KB of `Bool` took 54 seconds and allocated 32 GB; now it takes 0.2 seconds and 34 MB. The time also grew with the square of the number of data blocks in the manifest.
+
+### Changed
+
+- **Package `project` (experimental):** an empty `IsKnowHowProtected`, `IsWriteProtectedInAS` or `IsOnlyStoredInLoadMemory` in an XML export is kept as an attribute without a value, beside the issue that it had before, and counts as protection. `gen` writes no value of such a data block, as before.
+- **The reason why a data block has no offsets** names the type that the member is in, where it named the data block before: `Layout.Notes` has it in `In`, and `gen` writes it in a comment. So generated code can differ in such a comment.
+- `project.Project.Layout` returns `ErrLimit` when the reasons why a data block has no layout have more than 64 MiB of paths.
+- The digests of data blocks and the markers of generated code are the same as with v0.30.0.
+
+### Tests
+
+- The bytes of 25 data blocks of s7-ground-truth from the sources alone, read by generated code and by the clients of Snap7 and python-snap7. No controller took part.
+- Generated writes from end to end, with every bit of the data block compared; a second project with values to write, for the S7-300.
+- The table of CPU families is compared with all recordings of the repository.
+- What is allocated for projects that are small as text and large as data has a bound in tests.
+
+---
+
 ## v0.30.0
 
 **Date:** 2026-12-31

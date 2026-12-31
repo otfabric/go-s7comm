@@ -113,6 +113,10 @@ A wrong offset is a write to the wrong bytes. `Layout` therefore says how it kno
 
 The number of values that `Project.Variables` gives is not limited, because types of arrays of types multiply. It makes them one at a time: stop when you have enough. Comments and start values can hold what an engineer wrote there, passwords included; the package logs nothing.
 
+### Simulated controller
+
+Package `twin` serves the memory of a [test server](#the-test-server), so the same rules hold: bind it to loopback or an isolated network. By default every client can connect and write; `Options.Server` has `Admit` and the other decision points. The start values of a project are readable for each client, also those that an engineer did not mean to show. Write protection of a data block is a behaviour of the simulation and no access control. What a project can make it allocate is bounded by `twin.Limits` ([API.md](API.md#twin)); the bytes of all data blocks are added up before there is memory for one, and what `twin.New` lists ends at a number of entries and of bytes. The time grows with the bytes of the data blocks: a full 16 MiB of nothing but `Bool` takes some seconds.
+
 ### Limits on what a peer can send
 
 What one call of the client accepts from its peer, where the limit is enforced, and the test that asserts it. An answer or a list past a limit is refused with an error that matches `ErrProtocolFailure`.

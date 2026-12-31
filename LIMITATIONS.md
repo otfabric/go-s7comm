@@ -68,6 +68,24 @@ Packages `gen` and `typed`:
 - **No batch.** Each `Read` is a call of its own; `Client.ReadItems` puts several places into one request. Each `Write` takes three requests, so it is for set points and commands, and not for fast control.
 - **Evidence of reads.** The 533 values of the 25 data blocks with a layout that the kept code has are read from Snap7's server, from python-snap7's and from our own. The servers hold bytes and know no types, so this shows places and decoding, and not what a CPU does. No controller took part.
 
+## Simulated controller
+
+Package `twin`:
+
+- **It is a simulator made from a project.** It runs no PLC program, has no timing of a CPU and no password, and is not compared with a CPU. A program that works with it fits the export, which says nothing about a plant.
+- **Values stay as they are until somebody writes them.** Behaviour in steps, scenarios, a simulated clock, faults and restarts are not there yet ([ADR 0005](docs/adr/0005-digital-twin.md), steps 3.2 and 3.3).
+- **Only data blocks with a layout and a number.** One with optimized access is not there, and neither is an instance data block. `Report().Omitted` names those that package `project` read; what it did not read is in `Project.Issues`.
+- **Start values that are not understood** make no twin, or are zeros when the program permits it: values inside a system type such as `IEC_TIMER`, a value for a whole array or structure, `$$` before a hex digit, a character outside ASCII without a code page, and a constant whose value the export does not have.
+- **The default of a type** is put together from two pages of Siemens: one says that a data block uses it, the other has examples of the values for what a function did not write ([API.md](API.md#twin)). Measured data blocks confirm it for `Int` and `DTL` only, so not for `Char` and `WChar`, which start with a space.
+- **The length of a data block** is told by a twin of an S7-300 only, because only that is recorded. `Options.BlockLengths` turns it on for others and is an assumption. The answer has the number and the length; its other fields, such as author, dates and checksum, are zero. The counts and lists of blocks have data blocks only.
+  - Every recorded length is even. A twin tells an odd length as it is; what a CPU does is not known.
+  - The field has 16 bits. A data block of 65,536 bytes is there and can be read and written, but no client can learn its length, and it is neither in the list of the data blocks nor counted. It is in `Report().Limited`.
+- **The code for a refused write** to a protected data block, `0x03`, is recorded for an S7-1200 only. Each twin gives it, because no other code is recorded.
+- **Data blocks that are in the load memory only** (`UNLINKED`) are there like the others. What a CPU answers for them is not known.
+- **PLC tags give the areas their size and nothing else.** A tag with an address past the process image (`:P`) is in `Omitted`. One of a type whose length is not known gives no size: it is in `Limited` when it starts in the area, and in `Omitted` otherwise. An area without a tag is refused; how large it is on a CPU is not in the export.
+- **Other engineering answers:** the identity only. The CPU state is not set; a program can do that with `Server().SetCPUState`.
+- **`Close(ctx)` can return later than `ctx` ends**, by at most `server.Config.CloseTimeout`, when a listener or connection hangs in its own `Close`.
+
 ## Decision points: what has none
 
 The decision points are in [SECURITY.md](SECURITY.md#decision-points-and-facts). These classes of operation have none, and why:

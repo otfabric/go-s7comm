@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,11 +88,8 @@ func (g *generator) writables(names []string, blocks []*block) error {
 	refused := map[*block]bool{} // each is named once, and not for each of its values
 	for _, name := range names {
 		b, steps, why := g.find(name, blocks)
-		if why == "" && b.places == nil {
-			b.places = map[string]project.Offset{}
-			for v := range b.layout.Variables() {
-				b.places[v.Path] = v.Offset
-			}
+		if why == "" && !b.asked {
+			b.asked = true
 			if why := g.refuses(b); why != "" {
 				refused[b] = true
 				errs = append(errs, fmt.Errorf("%w: the data block %s: %s", ErrNotWritable, quoted(b.decl.Name), why))
@@ -114,7 +112,30 @@ func (g *generator) writables(names []string, blocks []*block) error {
 		b.writable = append(b.writable, t)
 	}
 	for _, b := range blocks {
+		errs = append(errs, b.confirm())
 		slices.SortFunc(b.writable, func(a, b target) int { return cmp.Compare(a.at, b.at) })
+	}
+	return errors.Join(errs...)
+}
+
+// confirm compares the places of the values to write, which were put together from parts,
+// with the layout: that has to have each as a whole.
+func (b *block) confirm() error {
+	if len(b.writable) == 0 {
+		return nil
+	}
+	missing := map[project.Offset]string{}
+	for _, t := range b.writable {
+		missing[t.at] = strings.TrimPrefix(t.name, pathName(b.decl.Name)+".")
+	}
+	for v, path := range b.layout.Values() {
+		if name, ok := missing[v.Offset]; ok && name == path() {
+			delete(missing, v.Offset)
+		}
+	}
+	var errs []error
+	for _, at := range slices.Sorted(maps.Keys(missing)) {
+		errs = append(errs, fmt.Errorf("%w: %s.%s: the layout does not have it at %s", ErrNotWritable, pathName(b.decl.Name), missing[at], at))
 	}
 	return errors.Join(errs...)
 }
@@ -236,6 +257,9 @@ func (g *generator) unexplained(b *project.DataBlock) string {
 		}
 	}
 	add(b.Members)
+	if b.Of != nil {
+		add([]project.Member{{Type: *b.Of}})
+	}
 	for _, i := range g.p.Issues {
 		if in[fold(i.In)] || ofFile(i) {
 			return "the project has something in it that is not understood: " + quoted(i.String())
@@ -251,7 +275,7 @@ func ofFile(i project.Issue) bool { return i.In == "" && i.Reason == project.Rea
 // stale compares the start values of the marker with the layout.
 func (g *generator) stale(b *block) string {
 	want, i, same := marker.Of(b.layout.Digest, g.policy.of(b.decl)), 0, true
-	for v := range b.layout.Variables() {
+	for v := range b.layout.Values() {
 		if v.Member != &b.decl.Members[len(b.decl.Members)-1] {
 			continue
 		}
@@ -349,11 +373,7 @@ func (g *generator) follow(b *block, steps []step) (target, string) {
 		return t, "values of type " + quoted(plctype.Text(project.Type{Kind: typ.Kind, Name: typ.Name, Length: typ.Length})) + " are not written"
 	}
 	t.typ = e
-	// The place was put together from parts. The layout has to have it as a whole.
-	if at, ok := b.places[strings.TrimPrefix(t.name, pathName(b.decl.Name)+".")]; ok && at == t.at {
-		return t, ""
-	}
-	return t, fmt.Sprintf("the layout does not have it at %s", t.at)
+	return t, ""
 }
 
 // writes writes the names for the values of a data block that can be written. v is the

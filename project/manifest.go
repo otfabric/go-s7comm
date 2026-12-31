@@ -245,13 +245,13 @@ func ParseOffset(s string) (Offset, error) {
 	return Offset(at*8 + bit), nil
 }
 
-// of returns what the manifest has for a block, and checks that all its blocks are
-// in the project: a name with a mistake would otherwise go unseen.
-func (m *Manifest) of(p *Project, b *DataBlock) (given ManifestBlock, err error) {
+// check returns what the manifest has for each block, by the folded name. All of them have
+// to be in the project: a name with a mistake would otherwise go unseen.
+func (m *Manifest) check(p *Project) (map[string]ManifestBlock, error) {
 	if m == nil {
-		return given, nil
+		return nil, nil
 	}
-	seen, numbers := map[string]bool{}, map[int]string{}
+	given, numbers := make(map[string]ManifestBlock, len(m.Blocks)), map[int]string{}
 	for i := range p.Blocks {
 		if n := p.Blocks[i].Number; p.numbers[n] == 1 {
 			numbers[n] = p.Blocks[i].Name
@@ -259,20 +259,19 @@ func (m *Manifest) of(p *Project, b *DataBlock) (given ManifestBlock, err error)
 	}
 	for i := range m.Blocks {
 		mb := &m.Blocks[i]
+		name, b := fold(mb.Name), p.Block(mb.Name)
+		_, twice := given[name]
 		switch other := numbers[mb.Number]; {
-		case p.Block(mb.Name) == nil:
-			return given, mb.fail(ErrManifest, "no data block %q in the project", cut(mb.Name))
-		case seen[fold(mb.Name)]:
-			return given, mb.fail(ErrManifest, "%q is there twice", cut(mb.Name))
-		case mb.Number != 0 && p.Block(mb.Name).Number != 0 && p.Block(mb.Name).Number != mb.Number:
-			return given, mb.fail(ErrConflict, "%q has the number %d in the manifest and %d in the project", cut(mb.Name), mb.Number, p.Block(mb.Name).Number)
-		case mb.Number != 0 && other != "" && fold(other) != fold(mb.Name):
-			return given, mb.fail(ErrManifest, "%q and %q have the number %d", cut(other), cut(mb.Name), mb.Number)
+		case b == nil:
+			return nil, mb.fail(ErrManifest, "no data block %q in the project", cut(mb.Name))
+		case twice:
+			return nil, mb.fail(ErrManifest, "%q is there twice", cut(mb.Name))
+		case mb.Number != 0 && b.Number != 0 && b.Number != mb.Number:
+			return nil, mb.fail(ErrConflict, "%q has the number %d in the manifest and %d in the project", cut(mb.Name), mb.Number, b.Number)
+		case mb.Number != 0 && other != "" && fold(other) != name:
+			return nil, mb.fail(ErrManifest, "%q and %q have the number %d", cut(other), cut(mb.Name), mb.Number)
 		}
-		seen[fold(mb.Name)], numbers[mb.Number] = true, mb.Name
-		if fold(mb.Name) == fold(b.Name) {
-			given = *mb
-		}
+		given[name], numbers[mb.Number] = *mb, mb.Name
 	}
 	return given, nil
 }

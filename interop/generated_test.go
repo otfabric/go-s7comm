@@ -58,6 +58,14 @@ func TestSnapInteropGenerated(t *testing.T) {
 // serveAreas starts the servers with a fixture that has these areas and no other.
 func serveAreas(t *testing.T, h *harness, name string, areas []map[string]any) {
 	t.Helper()
+	h.fixturesDir = t.TempDir()
+	h.restartWithFixture(t, writeFixture(t, h.fixturesDir, name, areas, []map[string]any{}))
+}
+
+// writeFixture writes a compiled fixture with these areas and expectations into a
+// directory, and returns the name of the file.
+func writeFixture(t *testing.T, dir, name string, areas, expectations []map[string]any) string {
+	t.Helper()
 	fixture, err := os.ReadFile(filepath.Join("testdata", "fixtures", "large-read.compiled.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -66,16 +74,15 @@ func serveAreas(t *testing.T, h *harness, name string, areas []map[string]any) {
 	if err := json.Unmarshal(fixture, &doc); err != nil {
 		t.Fatal(err)
 	}
-	doc["id"], doc["areas"], doc["expectations"] = "generated-"+name, areas, []any{}
+	doc["id"], doc["areas"], doc["expectations"] = "generated-"+name, areas, expectations
 	if fixture, err = json.Marshal(doc); err != nil {
 		t.Fatal(err)
 	}
-	h.fixturesDir = t.TempDir()
 	file := name + ".compiled.json"
-	if err := os.WriteFile(filepath.Join(h.fixturesDir, file), fixture, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, file), fixture, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h.restartWithFixture(t, file)
+	return file
 }
 
 // TestSnapInteropGeneratedWrites writes with generated code to servers that others

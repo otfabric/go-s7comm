@@ -214,12 +214,12 @@ The older `Decode` functions return no error ([API.md](API.md#value-encodersdeco
 
 ### Project errors (`project`)
 
-`project.Read`, `ReadManifest` and `Project.Layout` return a `*project.Error` with the file and the line, and no result with it. `Layout` with the name of a block that is not in the project returns a plain error.
+`project.Read`, `ReadManifest`, `Project.Layout` and `Project.Layouts` return a `*project.Error` with the file and the line, and no result with it. `Layout` with the name of a block that is not in the project returns a plain error.
 
 | Sentinel | Meaning |
 |---|---|
 | `project.ErrSyntax` | The text is not what TIA Portal writes, is not UTF-8, or has a type that contains itself; an XML file has a version of the member format that is not known, a document type, or a member that shares the place of another one |
-| `project.ErrLimit` | A source is larger than the package takes ([SECURITY.md](SECURITY.md#project-files)) |
+| `project.ErrLimit` | A source is larger than the package takes ([SECURITY.md](SECURITY.md#project-files)), or the reasons why a data block has no layout have more than `MaxBytes` of paths |
 | `project.ErrConflict` | Two sources have one name, or define one block, type, tag table, tag or constant differently; or a manifest gives an offset or a size that is not the computed one, or another block number than the source |
 | `project.ErrManifest` | A manifest is not well formed, or names a block or member that the project does not have |
 
@@ -245,6 +245,17 @@ What is well formed and not understood is no error. It is in `Project.Issues`, a
 `typed.Writable.Write` returns an `Outcome` with every error: `refused`, `unknown` or `not-sent`. Only `unknown` matches `client.ErrOutcomeUnknown`. After it, do not write again before you know what happened. The table is in [API.md](API.md#writes-from-generated-code).
 
 An error of the client comes out of `typed.ReadOnly.Read` wrapped, with the name of the value before it.
+
+### Simulated controller (`twin`)
+
+`twin.New` returns no twin with an error. It also returns the errors of `Project.Layout`, for a manifest that does not fit the project, and those of `server`.
+
+| Sentinel | Meaning |
+|---|---|
+| `twin.ErrIncomplete` | Start values are not understood, and `Options.ZeroUnknown` is not set. The error is a `*twin.IncompleteError` with all of them; its text has the first 20 |
+| `twin.ErrLimit` | The project or an option needs more than `Options.Limits` permits. `New` stops there: there is no list of what was too much |
+| `twin.ErrOptions` | There is no project, a size is negative, or `Options.Server` or `Options.Identity` is not valid |
+| `twin.ErrStillRunning` | `Close`: the context ended before every function of the program returned, or the `Close` of a listener or connection. The text says which, and the error of the context matches too. It can come later than the context ends, by at most `server.Config.CloseTimeout` |
 
 ## Server errors
 

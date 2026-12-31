@@ -114,21 +114,8 @@ func Generate(p *project.Project, m *project.Manifest, o Options) (*Code, error)
 	if err != nil {
 		return nil, err
 	}
-	// All are measured before the first is written: a type that a block without a
-	// layout has can have its offsets from another block.
-	for _, b := range blocks {
-		if b.layout, err = p.Layout(b.decl.Name, m); err != nil {
-			return nil, err
-		}
-		b.typ = b.decl.Of
-		if b.typ == nil {
-			b.typ = &project.Type{Kind: project.KindStruct, Members: b.decl.Members}
-		}
-		if b.layout.State != project.StateDeclared {
-			if err := g.measures.block(b.decl.Name, b.typ, b.layout.Variables()); err != nil {
-				return nil, err
-			}
-		}
+	if err := g.place(blocks, m); err != nil {
+		return nil, err
 	}
 	if err := g.writables(o.Writable, blocks); err != nil {
 		return nil, err
@@ -151,6 +138,40 @@ func Generate(p *project.Project, m *project.Manifest, o Options) (*Code, error)
 	return g.source(o, m)
 }
 
+// place gives the data blocks their layouts. All are measured before the first is written:
+// a type that a block without a layout has can have its offsets from another block.
+func (g *generator) place(blocks []*block, m *project.Manifest) error {
+	if len(blocks) == 0 {
+		return nil // no names stand for all blocks
+	}
+	names := make([]string, len(blocks))
+	for i, b := range blocks {
+		names[i] = b.decl.Name
+	}
+	i := 0
+	for l, err := range g.p.Layouts(m, names...) {
+		if err == nil {
+			err = g.measure(blocks[i], l)
+		}
+		if err != nil {
+			return err
+		}
+		i++
+	}
+	return nil
+}
+
+func (g *generator) measure(b *block, l *project.Layout) error {
+	b.layout, b.typ = l, b.decl.Of
+	if b.typ == nil {
+		b.typ = &project.Type{Kind: project.KindStruct, Members: b.decl.Members}
+	}
+	if l.State == project.StateDeclared {
+		return nil
+	}
+	return g.measures.block(b.decl.Name, b.typ, l.Values())
+}
+
 type generator struct {
 	p        *project.Project
 	measures measures
@@ -171,7 +192,7 @@ type block struct {
 	typ    *project.Type
 
 	writable []target
-	places   map[string]project.Offset // of each value, by its path; set for one to write
+	asked    bool // whether anything in it can be written
 }
 
 // structure is a Go type.

@@ -83,11 +83,11 @@ func (r *reader) fail(kind error, format string, args ...any) error {
 
 // issue adds an issue about the member that is read.
 func (r *reader) issue(pos Position, reason Reason, text string) error {
-	var path strings.Builder
+	var path []byte
 	for _, name := range r.at {
-		writeName(&path, name)
+		path = appendName(path, name)
 	}
-	return r.issueAt(pos, path.String(), reason, text)
+	return r.issueAt(pos, string(path), reason, text)
 }
 
 func (r *reader) issueAt(pos Position, member string, reason Reason, text string) error {
@@ -734,6 +734,7 @@ func (r *reader) checkDimensions(ds []Dimension) error {
 type step struct {
 	name  string // "" for an element
 	index []int
+	at    int // the number of the element, set by Project.find
 }
 
 // start reads an assignment after BEGIN.
@@ -752,7 +753,7 @@ func (r *reader) start() (s StartValue, err error) {
 
 // path reads what leads to a variable, and returns it as it is written elsewhere.
 func (r *reader) path() (string, []step, Position, error) {
-	var path strings.Builder
+	var path []byte
 	var steps []step
 	var pos Position
 	for {
@@ -765,19 +766,19 @@ func (r *reader) path() (string, []step, Position, error) {
 				return "", nil, pos, err
 			}
 			steps = append(steps, step{index: index})
-			writeIndex(&path, index)
+			path = appendIndex(path, index)
 		} else {
 			name, err := r.name()
 			if err != nil {
 				return "", nil, pos, err
 			}
 			steps = append(steps, step{name: name})
-			writeName(&path, name)
+			path = appendName(path, name)
 		}
 		if len(steps) == 1 {
 			pos = r.pos
 		}
-		if len(steps) > 3*MaxDepth || path.Len() > MaxText {
+		if len(steps) > 3*MaxDepth || len(path) > MaxText {
 			return "", nil, pos, r.fail(ErrLimit, "a path of %d parts", len(steps))
 		}
 		switch {
@@ -786,7 +787,7 @@ func (r *reader) path() (string, []step, Position, error) {
 				return "", nil, pos, r.fail(ErrSyntax, "an index after a point")
 			}
 		case !r.peek().is("["):
-			return path.String(), steps, pos, nil
+			return string(path), steps, pos, nil
 		}
 	}
 }
@@ -809,25 +810,24 @@ func (r *reader) index() (index []int, err error) {
 	}
 }
 
-// writeName adds a member to a path, in quotation marks when it needs them.
-func writeName(path *strings.Builder, name string) {
-	if path.Len() > 0 {
-		path.WriteByte('.')
+// appendName adds a member to a path, in quotation marks when it needs them.
+func appendName(path []byte, name string) []byte {
+	if len(path) > 0 {
+		path = append(path, '.')
 	}
-	plain := func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }
-	if first, _ := utf8.DecodeRuneInString(name); strings.IndexFunc(name, plain) < 0 && !unicode.IsDigit(first) {
-		path.WriteString(name)
-		return
+	other := func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+	if first, _ := utf8.DecodeRuneInString(name); strings.IndexFunc(name, other) < 0 && !unicode.IsDigit(first) {
+		return append(path, name...)
 	}
-	path.WriteString("\"" + name + "\"")
+	return append(append(append(path, '"'), name...), '"')
 }
 
-func writeIndex(path *strings.Builder, index []int) {
+func appendIndex(path []byte, index []int) []byte {
 	for i, n := range index {
-		path.WriteByte("[,"[min(i, 1)])
-		path.WriteString(strconv.Itoa(n))
+		path = append(path, "[,"[min(i, 1)])
+		path = strconv.AppendInt(path, int64(n), 10)
 	}
-	path.WriteByte(']')
+	return append(path, ']')
 }
 
 // commentOnLine takes the comment behind the last token, on its line.

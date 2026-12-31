@@ -95,6 +95,7 @@ go-s7comm/
 ├── project/           Offline reader for TIA Portal exports (data blocks, types, tags)
 ├── gen/               Offline generator: Go types and typed names from a project
 ├── typed/             What generated code reads and writes values with
+├── twin/              Experimental: a simulated controller made from a project, for tests
 ├── plus/              Module of its own, experimental: S7commPlus sessions over TLS, browsing (no reads yet)
 ├── interop/           Build-tagged (`-tags=interop`) Snap7 black-box tests
 ├── internal/capture/  Reader for the recorded captures (tests only)
@@ -315,6 +316,18 @@ defer srv.Close()
 ```
 
 It answers Setup Communication, Read Var and Write Var (S7ANY items) with the item return codes and header errors Siemens defines (as Wireshark's s7comm dissector lists them): object does not exist `0x0A`, invalid address `0x05`, data type not supported `0x06`, data type inconsistent `0x07`, a write to a read-only area: accessing the object not allowed `0x03` (Siemens 03H "Object access is not allowed"; Snap7-based servers send `0x0A` here, see [ERRORS.md](ERRORS.md#refused-access-item-codes-and-header-errors)). An answer larger than the PDU is refused with header error `0x8500`; other jobs and user data get `0x8104` (service not implemented), except SZL reads and block counts, lists and info once `SetIdentity`, `SetCPUState`, `SetSZL` or `SetBlocks` gave the values; a PDU whose header cannot be read closes the connection. Details: [API.md](API.md#server), limits: [LIMITATIONS.md](LIMITATIONS.md).
+
+## Simulated controller from a project
+
+Package `twin` fills that server from an export of the engineering project: the data blocks with their start values, and the areas that the PLC tags use. A program can be tested with it before there is a PLC.
+
+```go
+t, err := twin.New(p, manifest, twin.Options{}) // refuses a start value that it does not understand
+defer t.Close(ctx)
+err = t.Server().ListenAndServe(ctx, "127.0.0.1:1102")
+```
+
+It is experimental, and a simulator and no PLC runtime: it runs no PLC program and does not do what PLCSIM does. See [API.md](API.md#twin).
 
 ## Development
 

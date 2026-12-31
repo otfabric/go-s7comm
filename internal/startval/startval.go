@@ -21,16 +21,18 @@ import (
 
 // The reasons why a start value has no bytes.
 var (
-	ErrForm    = errors.New("not a form that is known for the type")
-	ErrRange   = errors.New("out of the range of the type")
-	ErrDefault = errors.New("no start value, and that of the type is not known")
-	ErrInside  = errors.New("what is where in the type is not known")
-	ErrWhole   = errors.New("a value for a whole array or structure is not taken apart")
-	ErrPlace   = errors.New("no value of the data block belongs to it")
+	ErrForm   = errors.New("not a form that is known for the type")
+	ErrRange  = errors.New("out of the range of the type")
+	ErrInside = errors.New("what is where in the type is not known")
+	ErrWhole  = errors.New("a value for a whole array or structure is not taken apart")
+	ErrPlace  = errors.New("no value of the data block belongs to it")
 )
 
 // ErrOffsets is the error of Image for a data block whose values have no known place.
 var ErrOffsets = errors.New("the data block has no offsets")
+
+// ErrMany is the error of Image when more values are not in the image than Most allows.
+var ErrMany = errors.New("too many start values that are not understood")
 
 // Reader turns start values into bytes.
 type Reader struct {
@@ -40,6 +42,24 @@ type Reader struct {
 	// setting of TIA Portal's computer that no export names. Without it only ASCII is
 	// known, and '$E4', which gives the byte itself.
 	CodePage func(rune) (byte, bool)
+
+	lost map[string][]Unused // start values that belong to no value, by the data block or type
+}
+
+// Most bounds the list of Image. Paths can be long, and there can be one for each byte of
+// a data block, so their bytes count too.
+type Most struct {
+	Unused int
+	Bytes  int // of the paths and texts
+}
+
+func (m *Most) add(out []Unused, u Unused) ([]Unused, error) {
+	m.Unused--
+	m.Bytes -= len(u.Path) + len(u.Text)
+	if m.Unused < 0 || m.Bytes < 0 {
+		return nil, ErrMany
+	}
+	return append(out, u), nil
 }
 
 // Unused is a value of a data block whose start value is not in the image.
@@ -50,21 +70,38 @@ type Unused struct {
 }
 
 // Image returns the bytes of a data block with its start values, and which of its values
-// have none there: those bytes are zero.
-func (r *Reader) Image(l *project.Layout) ([]byte, []Unused, error) {
-	b := r.Project.Block(l.Block)
-	if l.State == project.StateDeclared || b == nil {
+// have none there: those bytes are zero. The error is ErrMany as soon as the list is
+// longer than most, which is then of no use; otherwise most is what is left of it.
+func (r *Reader) Image(l *project.Layout, most *Most) ([]byte, []Unused, error) {
+	decl := r.Project.Block(l.Block)
+	if l.State == project.StateDeclared || decl == nil {
 		return nil, nil, fmt.Errorf("%w: %s", ErrOffsets, l.Block)
 	}
-	image, unused := make([]byte, l.Size), r.lost(b)
-	for v := range l.Variables() {
-		b, err := r.one(&v.Variable)
+	unused, err := r.placeless(decl, most)
+	if err != nil {
+		return nil, nil, err
+	}
+	image := make([]byte, l.Size)
+	// Elements of an array without a start value have the bytes of the one before them.
+	var last project.Type
+	var b []byte
+	for v, path := range l.Values() {
+		t := &v.Type
+		same := v.From == project.StartFromNone && b != nil && t.Name == last.Name && t.Length == last.Length && t.Kind == last.Kind && t.Of == last.Of
+		if !same {
+			b, err = r.one(&v.Variable)
+			if last = (project.Type{}); v.From == project.StartFromNone {
+				last = v.Type
+			}
+		}
 		if err != nil {
-			unused = append(unused, Unused{v.Path, v.Start, err})
+			if unused, err = most.add(unused, Unused{path(), v.Start, err}); err != nil {
+				return nil, nil, err
+			}
 			continue
 		}
 		at := image[v.Offset.Byte():]
-		if v.Type.Base() == "Bool" {
+		if v.Type.Name == "Bool" { // no other type is made of it
 			at[0] |= b[0] << v.Offset.Bit()
 			continue
 		}
@@ -73,27 +110,62 @@ func (r *Reader) Image(l *project.Layout) ([]byte, []Unused, error) {
 	return image, unused, nil
 }
 
-// lost returns the start values of a data block and of the types in it that the project
-// could not give to a value, such as one for an element that an array does not have.
-func (r *Reader) lost(b *project.DataBlock) (out []Unused) {
-	in := map[string]bool{b.Name: true}
-	var add func(ms []project.Member)
-	add = func(ms []project.Member) {
-		for i := range ms {
-			add(ms[i].Type.Members)
-			if u := r.Project.Type(ms[i].Type.Name); u != nil && ms[i].Type.Kind == project.KindUser && !in[u.Name] {
-				in[u.Name] = true
-				add(u.Members)
+// placeless returns the start values of a data block and of the types in it that the
+// project could not give to a value, such as one for an element that an array does not
+// have. A type and a data block can have one name, and an issue has only a name: it
+// counts for both.
+func (r *Reader) placeless(b *project.DataBlock, most *Most) (out []Unused, err error) {
+	if r.lost == nil {
+		r.lost = map[string][]Unused{}
+		for _, i := range r.Project.Issues {
+			if i.Reason == project.ReasonStart {
+				r.lost[i.In] = append(r.lost[i.In], Unused{Text: strings.TrimSpace(i.Member + " " + i.Text), Err: ErrPlace})
 			}
 		}
 	}
-	add(b.Members)
-	for _, i := range r.Project.Issues {
-		if i.Reason == project.ReasonStart && in[i.In] {
-			out = append(out, Unused{Text: strings.TrimSpace(i.Member + " " + i.Text), Err: ErrPlace})
+	if len(r.lost) == 0 {
+		return nil, nil
+	}
+	in, names := map[*project.UserType]bool{}, map[string]bool{}
+	take := func(name string) {
+		if names[name] {
+			return
+		}
+		names[name] = true
+		of := ErrPlace
+		if name != b.Name && len(r.lost[name]) > 0 {
+			of = fmt.Errorf("%w (in type %.80q)", ErrPlace, name)
+		}
+		for _, u := range r.lost[name] {
+			u.Err = of
+			if err == nil {
+				out, err = most.add(out, u)
+			}
 		}
 	}
-	return out
+	var members func(ms []project.Member)
+	typ := func(t *project.Type) {
+		members(t.Members)
+		if t.Kind != project.KindUser {
+			return
+		}
+		if u := r.Project.Type(t.Name); !in[u] {
+			in[u] = true
+			take(u.Name)
+			members(u.Members)
+		}
+	}
+	members = func(ms []project.Member) {
+		for i := range ms {
+			typ(&ms[i].Type)
+		}
+	}
+	take(b.Name)
+	if b.Of != nil {
+		typ(b.Of)
+	}
+	members(b.Members)
+	return out, err
 }
 
 func (r *Reader) one(v *project.Variable) ([]byte, error) {
@@ -105,7 +177,11 @@ func (r *Reader) one(v *project.Variable) ([]byte, error) {
 	case v.From != project.StartFromNone:
 		return r.Value(v.Type, v.Start)
 	}
-	if n := r.Project.NamedType(v.Type.Name); v.Type.Of != "" && n != nil {
+	var n *project.NamedType
+	if v.Type.Of != "" {
+		n = r.Project.NamedType(v.Type.Name)
+	}
+	if n != nil {
 		if n.Default == "" {
 			return r.Value(v.Type, n.Values[0].Value) // as Siemens documents it
 		}
@@ -114,7 +190,11 @@ func (r *Reader) one(v *project.Variable) ([]byte, error) {
 	return Default(v.Type)
 }
 
-// Default returns the value of a type whose declaration gives none.
+// Default returns the value of a type whose declaration gives none. Two pages of the TIA
+// Portal Information System V20 together have it: "Properties of the tags in data blocks"
+// says that the default value of the data type is used, and "Parameter assignment to
+// functions" has a table with examples of pre-defined values, for what a function did not
+// write. No page has them for data blocks. A type without an example is zero here.
 func Default(t project.Type) ([]byte, error) {
 	switch t.Base() {
 	case "Date_And_Time":
@@ -125,8 +205,10 @@ func Default(t project.Type) ([]byte, error) {
 		return codec.EncodeStringN("", t.Length)
 	case "WString":
 		return codec.EncodeWString("", t.Length)
-	case "Char", "WChar":
-		return nil, ErrDefault // Siemens' pages do not say whether it is a space
+	case "Char":
+		return codec.EncodeChar(' '), nil
+	case "WChar":
+		return codec.EncodeWChar(' ')
 	}
 	return make([]byte, t.Size()), nil
 }

@@ -40,6 +40,8 @@ func TestWriteDrive(t *testing.T) {
 	for _, pdu := range []int{240, 960} {
 		_, c := serveDrive(t, server.Config{MaxPDUSize: pdu}, DriveImage())
 		WriteDrive(t.Context(), t, c)
+		_, c = serveDrive(t, server.Config{MaxPDUSize: pdu}, DriveStart())
+		WriteDriveFrom(t.Context(), t, c, DriveStart())
 	}
 }
 

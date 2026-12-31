@@ -34,11 +34,26 @@ func DriveImage() []byte {
 	return b
 }
 
+// DriveStart is what a controller has in the data block Drive after a download: the start
+// values of gen/testdata/writes/Drive.xml. Hold is five seconds, Name is empty with room for
+// six characters, and the rest has none.
+func DriveStart() []byte {
+	b := DriveImage()
+	clear(b[:markerAt])
+	copy(b[70:], []byte{0, 0, 0x13, 0x88, 6, 0})
+	return b
+}
+
 // WriteDrive writes each value that the generated code can write, to a controller with
 // DriveImage, and compares every bit of the data block after each one.
 func WriteDrive(ctx context.Context, t testing.TB, c *client.Client) {
 	t.Helper()
-	image := DriveImage()
+	WriteDriveFrom(ctx, t, c, DriveImage())
+}
+
+// WriteDriveFrom is WriteDrive for a controller that begins with other bytes.
+func WriteDriveFrom(ctx context.Context, t testing.TB, c *client.Client, image []byte) {
+	t.Helper()
 	read := func() []byte {
 		t.Helper()
 		res, err := c.ReadDB(ctx, writes.Drive.Block().Number, 0, len(image))

@@ -47,16 +47,31 @@ The grammar of XML exports is generated from Siemens' schemas. `TestGrammarIsRea
 
 ## Generated code
 
-- **Kept code.** `internal/gentest` has the code for four projects: `writes`, the only one with values to write ([gen/testdata/writes](gen/testdata/writes/README.md)); `plant`, written by hand with one case of each kind ([gen/testdata/plant](gen/testdata/plant/README.md)), and the sources of s7-ground-truth for the S7-1200 and S7-1500 and for the S7-300. `TestKept` compares it byte for byte with what the generator writes, with the sources in both orders; `make generate` writes it again; `make generate-check` does that in CI and fails on a difference. The compiler, vet and the linters see it like other code.
+- **Kept code.** `internal/gentest` has the code for five projects: two with values to write, `writes` for the S7-1500 ([gen/testdata/writes](gen/testdata/writes/README.md)) and `writes300` for the S7-300 ([gen/testdata/writes300](gen/testdata/writes300/README.md)); `plant`, written by hand with one case of each kind ([gen/testdata/plant](gen/testdata/plant/README.md)), and the sources of s7-ground-truth for the S7-1200 and S7-1500 and for the S7-300. `TestKept` compares it byte for byte with what the generator writes, with the sources in both orders; `make generate` writes it again; `make generate-check` does that in CI and fails on a difference. The compiler, vet and the linters see it like other code.
 - **It compiles.** `TestCompiles` builds code from the exports of five real projects and from names that Go would take for something else. `FuzzGenerate` checks the types of whatever comes out for any source.
 - **Values.** `internal/gentest` puts the bytes of s7-ground-truth into a simulator and compares each value that the generated code reads with the one that set gives. The bytes and the values are from the file that also made the sources, not from this module. `TestSnapInteropGenerated` does the same with Snap7 and python-snap7 as the server.
 - **What must not happen.** Layouts changed on purpose give no code (`TestMeasureDisagrees`); types changed by hand are refused before a request is sent (`TestMapping`); code that nobody asked to write has no write, `typed` writes in one place, and `ReadOnly` has no method for it (`TestReadOnly`); `gen` comes to depend on no network code (`TestOffline`).
 - **What cannot be written.** `TestNotWritable`, `TestRestrictions` (at each level: value, structure, array, type, type of a type, data block), `TestSafety` (a safety block, another language, no word about it, a source file), `TestNotUnderstood`, `TestMarker`; `TestPolicy` has revisions that change a restriction and no offset, and `TestRestrictionNeverDropped` (`project`) every place of an XML export where one can be, with the data block or type that the issue has to name; `TestNotUnderstoodInTypes` has an issue in each type below a data block; `FuzzWritable` looks for a name that gets around them.
 - **Writes** (`typed/write_test.go`, `internal/gentest`). The connection of the client counts the Write Var jobs: a refused write has none, every other one has one. After each write every other bit of the data block is compared. `TestRestrictionRevision` has a program from before a restriction came. `TestWriteEvidence` has the evidence that is right, stale, missing or contradictory; `TestSameLengthRevision` has two revisions of a project with data blocks of one length; `TestWriteWithoutLength` has the right marker and a controller that does not tell the length; `TestWriteUnknown` loses the answer, and `TestNewWriterForgets` shows which `Writer` knows of it. `TestSnapInteropGeneratedWrites` writes to Snap7 and python-snap7, in CI on amd64 and arm64.
 
+## Simulated controller
+
+`twin/`:
+
+- **Bytes.** `TestTruth` makes twins from the sources of s7-ground-truth and compares every byte of 25 data blocks with the bytes of that set. Generated code then reads the 533 values over TCP. Two start values, both `StrEscapes`, are refused by the decoder; their bytes are zero in the first comparison, and the test sets them for the second.
+- **Writes.** `TestGeneratedWrites` writes to a twin of an S7-300 and compares every bit of the data block with bytes worked out by hand. `TestGeneratedWritesOfOtherFamilies` has the refusal when the length is not told, and the writes when an option turns it on.
+- **Families.** `TestEvidence` reads all recordings and fails when an entry of the table says something else than they do, or names other files, both for lengths and for refused writes. `TestFamilies` has what a client sees of each family, with the option and without it.
+- **Start values, areas, limits, errors.** Strict and permissive (`TestStartValues`, `TestManyStartValues`, `TestStartValuesOfATypeAreNotLost`), `TestReadOnly`, `TestAreas`, `TestPlant`, `TestLongestBlock`, each limit at it and one over it (`TestLimits`), `TestErrors`, and a server that is closed when it does not take the content (`TestFillCloses`).
+- **Work.** `TestBudget`, and `TestLayoutsBudget`, `TestValues` and `TestImageLimits` in the packages below, bound what is allocated for projects that are small as text and large as data. They count bytes and no time.
+- **32 bits.** `TestLayout32`, and rows of `TestLayoutNotes` in `project/`, have arrays whose size is a small number again in 32 bits. The workflow `Extended validation` runs them with `GOARCH=386`.
+- **The end.** `TestClose` and `TestCloseStillRunning`: `Close` from several goroutines, with a client, and with a function of the program that does not return. `TestCloseHangingListener` has a listener that hangs, and a `Close` that takes longer than its context.
+- **Other clients.** `TestTwinReferenceClients` and `TestTwinReferenceClientsWrite` in `interop/` ([INTEROPERABILITY.md](INTEROPERABILITY.md#a-simulated-controller)).
+
 ## Lifecycle contract matrix
 
 The rows are those of the organisation's lifecycle standard (otfabric/engineering `standards/lifecycle.md`, L1 to L16), for the two long-lived types of this module. `client.Client` owns one go-cotp connection and starts one goroutine per `Connect` attempt (and, with a custom `Dialer`, one per connection `Close`); it has no reconnect loop, no queue and no event callbacks. `client.Session` connects it again inside the call that needs it, without a goroutine; its tests are in `client/reconnect_test.go`, on virtual time over in-memory pipes. `server.Server` owns listeners and one goroutine per connection. A row that cannot apply says n/a with the reason. The client tests are in `client/session_test.go`, the server tests in `server/lifecycle_test.go`, unless another file is named.
+
+`twin.Twin` has a `server.Server`, and its `Close` calls that of the server; the rows of the server hold for it. What it adds is one goroutine for `Options.Events` and a context for `Close`, with tests in `twin/twin_test.go`: `TestClose` (repeated and concurrent `Close`, a client that is connected, `ErrServerClosed` afterwards, a panic in the function) and `TestCloseStillRunning` (`ErrStillRunning`, and a second `Close` that waits) and `TestCloseHangingListener` (the bound is `CloseTimeout` and not the context).
 
 | Row | `client.Client` | `server.Server` |
 |---|---|---|
@@ -101,7 +116,7 @@ Rows C1 to C12 of otfabric/engineering `standards/concurrency.md` (policy 1.8, C
 
 ## Goroutine leaks
 
-`client`, `e2e` and `server` run `goleak.VerifyTestMain`: a test that leaves a goroutine behind fails the package. `go.uber.org/goleak` is a test-only dependency.
+`client`, `e2e`, `server` and `twin` run `goleak.VerifyTestMain`: a test that leaves a goroutine behind fails the package. `go.uber.org/goleak` is a test-only dependency.
 
 ## Interoperability suite
 
@@ -116,7 +131,7 @@ Rows C1 to C12 of otfabric/engineering `standards/concurrency.md` (policy 1.8, C
 | `SNAP_INTEROP_OTFABRIC_IMAGE` | Adds `otfabric`, go-s7comm's own server as s7comm-interop publishes it (`ghcr.io/otfabric/s7comm-interop-otfabric`). Never set by default; not a reference |
 | `SNAP_INTEROP_SERVERS=otfabric` | Run only the named servers (comma-separated) |
 
-`TestReferenceClients*` turns the direction around: the clients of the same images, against package `server` in the test's process. It needs no fixed port, and images of contract 1.2 or later.
+`TestReferenceClients*` turns the direction around: the clients of the same images, against package `server` in the test's process. It needs no fixed port, and images of contract 1.2 or later. `TestTwinReferenceClients*` does the same with a `twin.Twin`.
 
 The **Self-interop** workflow (manual, never required) runs this commit's client against `s7comm-interop-otfabric:latest` with `SNAP_INTEROP_SERVERS=otfabric` and logs the image digest. It finds a wire change that breaks an earlier release; it is not independent verification. One step is a known difference (`knownDifferences` in `interop/runner.go`): that image answers a write to a read-only area with `0x03` (write-protected, the Siemens code), the references with `0x0A`; s7comm-interop lists it in `tests/known-differences.tsv` as an intentional difference.
 
