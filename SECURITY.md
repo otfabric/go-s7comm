@@ -80,7 +80,7 @@ An application that must keep a durable record before a client's write changes m
 
 ### Writes from generated code
 
-Package `typed` writes only values that were listed when the code was generated, to a data block that carries the marker of that layout, and only after the function of the `Writer` permitted that one write ([API.md](API.md#writes-from-generated-code)). These checks are against accidents:
+Package `typed` writes only values that were listed when the code was generated, to a data block that carries the marker of that layout and its restrictions, and only after the function of the `Writer` permitted that one write ([API.md](API.md#writes-from-generated-code)). These checks are against accidents:
 
 - The marker is no signature. Everybody can compute it, and who can write to the data block can write the marker.
 - S7comm has no authentication here. Who reaches the controller can write to it without this library. Keep the network closed.

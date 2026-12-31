@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -148,7 +149,7 @@ func TestNotWritable(t *testing.T) {
 
 // A restriction of the project cannot be passed by, wherever it is: each case has one,
 // and the value, which nothing else restricts, can no longer be written. In every case
-// the marker is the one of the layout, so that it is not the reason.
+// the marker is the one of that project, so that it is not the reason: see TestPolicy.
 func TestRestrictions(t *testing.T) {
 	const (
 		value    = `Drive.Axis[1].Tool.Number`
@@ -175,8 +176,11 @@ func TestRestrictions(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			sources, m := drive(t)
-			p := read(t, change(t, sources, test.from, test.to))
-			code, err := gen.Generate(p, m, gen.Options{Writable: []string{value}})
+			changed := change(t, sources, test.from, test.to)
+			if words, err := gen.Marker(read(t, changed), m, "Drive"); err == nil { // not without offsets
+				changed = mark(t, changed, words)
+			}
+			code, err := gen.Generate(read(t, changed), m, gen.Options{Writable: []string{value}})
 			switch {
 			case test.want == "":
 				if err != nil {
@@ -207,14 +211,6 @@ func TestRestrictionsXML(t *testing.T) {
 			`</Section></Sections></Interface>` + block + `<MemoryLayout>Standard</MemoryLayout><Name>A</Name><Number>5</Number></AttributeList></SW.Blocks.GlobalDB></Document>`)}}
 	}
 	m := manifest(t, "m.json", []byte(`{"format": "s7-manifest/1", "source": "a test", "family": "S7-1500", "blocks": {"A": {"number": 5, "size": 26, "offsets": {"s": "0.0", "s.a": "0.0", "l": "2.0", "LayoutMarker": "6.0"}}}}`))
-	marker, err := gen.Marker(read(t, export("", "", "", "", "")), m, "A")
-	if err != nil {
-		t.Fatal(err)
-	}
-	words := ""
-	for i, w := range marker {
-		words += fmt.Sprintf(`<Subelement Path="%d"><StartValue>16#%08X</StartValue></Subelement>`, i, w)
-	}
 	for name, test := range map[string]struct{ block, structure, value, element, want string }{
 		"nothing":          {"", "", "", "", ""},
 		"allowed in words": {"<IsWriteProtectedInAS>false</IsWriteProtectedInAS><ProgrammingLanguage>DB</ProgrammingLanguage>", up, up, "", ""},
@@ -224,6 +220,14 @@ func TestRestrictionsXML(t *testing.T) {
 		"the data block":   {"<IsWriteProtectedInAS>true</IsWriteProtectedInAS>", "", "", "", "IsWriteProtectedInAS"},
 		"in load memory":   {"<IsOnlyStoredInLoadMemory>true</IsOnlyStoredInLoadMemory>", "", "", "", "IsOnlyStoredInLoadMemory"},
 	} {
+		marker, err := gen.Marker(read(t, export(test.block, test.structure, test.value, test.element, "")), m, "A")
+		if err != nil {
+			t.Fatal(err)
+		}
+		words := ""
+		for i, w := range marker {
+			words += fmt.Sprintf(`<Subelement Path="%d"><StartValue>16#%08X</StartValue></Subelement>`, i, w)
+		}
 		code, err := gen.Generate(read(t, export(test.block, test.structure, test.value, test.element, words)), m, gen.Options{Writable: []string{"A.s.a"}})
 		if (test.want == "") != (err == nil) || err != nil && (code != nil || !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want)) {
 			t.Errorf("%s: %v, want %q", name, err, test.want)
@@ -302,6 +306,67 @@ func TestNotUnderstood(t *testing.T) {
 	}
 }
 
+// Something that is not understood in any type of the data block refuses it, however
+// deep the type lies, and also when the data block or another thing has its name: data
+// blocks and types have names of their own.
+func TestNotUnderstoodInTypes(t *testing.T) {
+	export := func(words string) project.Input {
+		return project.Input{Name: "A.xml", Data: []byte(`<Document><Engineering version="V18" /><SW.Blocks.GlobalDB ID="0"><AttributeList><Interface>` +
+			`<Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5"><Section Name="Static">` +
+			`<Member Name="v" Datatype="Int" /><Member Name="x" Datatype="&quot;ABC&quot;" /><Member Name="LayoutMarker" Datatype="Array[0..4] of DWord">` + words + `</Member>` +
+			`</Section></Sections></Interface><MemoryLayout>Standard</MemoryLayout><Name>abc</Name><Number>5</Number><ProgrammingLanguage>DB</ProgrammingLanguage></AttributeList></SW.Blocks.GlobalDB></Document>`)}
+	}
+	// ABC is a type, and for TIA Portal the data block has the same name. In Go it has
+	// not, so there is code for both. B is a type in a structure, C one in an array, and
+	// D is in two of them.
+	types := map[string]string{
+		"ABC": "s : Struct b : B; END_STRUCT; d : D;", "B": "c : Array[0..1] of C;", "C": "d : D;", "D": "w : Int;", "Unused": "w : Int;",
+	}
+	source := func(in, attribute string) project.Input {
+		var b strings.Builder
+		for _, name := range slices.Sorted(maps.Keys(types)) {
+			list := ""
+			if name == in {
+				list = attribute
+			}
+			fmt.Fprintf(&b, "TYPE %s %s STRUCT %s END_STRUCT END_TYPE\n", name, list, types[name])
+		}
+		return project.Input{Name: "t.udt", Data: []byte(b.String())}
+	}
+	m := manifest(t, "m.json", []byte(`{"format": "s7-manifest/1", "source": "a test", "family": "S7-1500", "blocks": {"abc": {"number": 5, "size": 28, "offsets": {`+
+		`"v": "0.0", "x": "2.0", "x.s": "2.0", "x.s.b": "2.0", "x.s.b.c": "2.0", "x.s.b.c[1]": "4.0", "x.s.b.c[0].d": "2.0", "x.s.b.c[0].d.w": "2.0", "x.d": "6.0", "x.d.w": "6.0", "LayoutMarker": "8.0"}}}}`))
+	for _, attribute := range []string{"{ LockedForOthers := 'True' }", "{ UserReadOnly := 'True' }"} {
+		seen := map[[5]uint32]string{}
+		for _, in := range []string{"", "Unused", "ABC", "B", "C", "D"} {
+			marker, err := gen.Marker(read(t, []project.Input{export(""), source(in, attribute)}), m, "abc")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if other, there := seen[marker]; there != (in == "Unused") {
+				t.Errorf("%s in %q has the marker of %q", attribute, in, other)
+			}
+			seen[marker] = in
+			words := ""
+			for i, w := range marker {
+				words += fmt.Sprintf(`<Subelement Path="%d"><StartValue>16#%08X</StartValue></Subelement>`, i, w)
+			}
+			// v is in no type. So a restriction of one does not count for it, and only
+			// what is not understood refuses the whole data block.
+			refused := in != "" && in != "Unused" && strings.Contains(attribute, "Locked")
+			code, err := gen.Generate(read(t, []project.Input{export(words), source(in, attribute)}), m, gen.Options{Writable: []string{"abc.v"}})
+			if refused != errors.Is(err, gen.ErrNotWritable) || refused != (code == nil) || refused && !strings.Contains(err.Error(), "not understood") {
+				t.Errorf("%s in %q: %v", attribute, in, err)
+			}
+		}
+	}
+	// What is not understood in the file as a whole can be about each data block.
+	whole := export("")
+	whole.Data = bytes.Replace(whole.Data, []byte("<Document>"), []byte(`<Document Locked="true">`), 1)
+	if _, err := gen.Generate(read(t, []project.Input{whole, source("", "")}), m, gen.Options{Writable: []string{"abc.v"}}); !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "not understood") {
+		t.Errorf("something of the whole file: %v", err)
+	}
+}
+
 // Two revisions of the data block with one length: two members of one type changed
 // places. The marker has to be renewed before there is code.
 func TestRevision(t *testing.T) {
@@ -345,6 +410,126 @@ func TestRevision(t *testing.T) {
 	}
 }
 
+// A revision that only changes who may write has another marker, with the same layout. So
+// a program from before finds that its marker is gone, also for the values that nobody
+// restricted, and there is no code until somebody renewed it.
+func TestPolicy(t *testing.T) {
+	const (
+		setpoint = `<Member Name="Setpoint" Datatype="Real" />`
+		ramp     = `<Member Name="Ramp" Datatype="Real" />`
+		hold     = `<Member Name="Hold" Datatype="Time">`
+		grid     = `<Member Name="Grid" Datatype="Array[0..1, -1..1] of Int" />`
+		joint    = `&quot;UT_Joint&quot;" />`
+		db       = "<ProgrammingLanguage>DB</ProgrammingLanguage>"
+	)
+	no := func(name, value string) string {
+		return `<AttributeList><BooleanAttribute Name="` + name + `">` + value + `</BooleanAttribute></AttributeList>`
+	}
+	with := func(member, in string) string { return strings.Replace(member, " />", ">"+in+"</Member>", 1) }
+	sources, m := drive(t)
+	digest := func(p *project.Project) string {
+		l, err := p.Layout("Drive", m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.Digest
+	}
+	marker := func(name string, p *project.Project) [5]uint32 {
+		words, err := gen.Marker(p, m, "Drive")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return words
+	}
+	base := read(t, sources)
+	seen := map[[5]uint32]string{marker("", base): "the project before"}
+	for name, test := range map[string]struct{ from, to string }{
+		"a value":                        {setpoint, with(setpoint, no("ExternalWritable", "false"))},
+		"another value":                  {ramp, with(ramp, no("ExternalWritable", "false"))},
+		"another restriction":            {setpoint, with(setpoint, no("UserReadOnly", "true"))},
+		"one that is no word":            {setpoint, with(setpoint, no("ExternalWritable", "maybe"))},
+		"as an XML attribute":            {setpoint, strings.Replace(setpoint, " />", ` ExternalVisible="false" />`, 1)},
+		"an array":                       {joint, strings.Replace(joint, " />", ">"+no("ExternalWritable", "false")+"</Member>", 1)},
+		"an element":                     {grid, with(grid, `<Subelement Path="0,1">`+no("ExternalWritable", "false")+`</Subelement>`)},
+		"a use of a type":                {joint, strings.Replace(joint, " />", `><Sections><Section Name="None"><Member Name="Target" Datatype="LReal" ExternalWritable="false" /></Section></Sections></Member>`, 1)},
+		"a member of a type":             {"Target : LReal", "Target { ExternalWritable := 'False'} : LReal"},
+		"a member of a type in it":       {"Number : USInt", "Number { ExternalWritable := 'False'} : USInt"},
+		"a type":                         {"TYPE \"UT_Joint\"\n", "TYPE \"UT_Joint\"\n{ UserReadOnly := 'True' }\n"},
+		"a type in it":                   {"TYPE \"UT_Tool\"\n", "TYPE \"UT_Tool\"\n{ UserReadOnly := 'True' }\n"},
+		"one that goes":                  {"Actual { ExternalWritable := 'False'} : LReal", "Actual : LReal"},
+		"the data block":                 {db, db + "<IsWriteProtectedInAS>true</IsWriteProtectedInAS>"},
+		"the data block, only loaded":    {db, db + "<IsOnlyStoredInLoadMemory>true</IsOnlyStoredInLoadMemory>"},
+		"a safety program":               {db, "<ProgrammingLanguage>F_DB</ProgrammingLanguage>"},
+		"no word about it":               {db, ""},
+		"something that is not known":    {db, db + "<IsLockedForOthers>true</IsLockedForOthers>"},
+		"something not known in a value": {setpoint, with(setpoint, no("LockedForOthers", "true"))},
+	} {
+		changed := change(t, sources, test.from, test.to)
+		p := read(t, changed)
+		if digest(p) != digest(base) {
+			t.Fatalf("%s: the layout is another one, so this shows nothing", name)
+		}
+		words := marker(name, p)
+		if other, there := seen[words]; there {
+			t.Errorf("%s: the marker of %q", name, other)
+		}
+		seen[words] = name
+		if again := marker(name, read(t, mark(t, changed, words))); again != words {
+			t.Errorf("%s: the marker depends on itself", name)
+		}
+		// Hold is restricted by none of these but those of the whole data block.
+		if code, err := gen.Generate(p, m, gen.Options{Writable: []string{"Drive.Hold"}}); code != nil || !errors.Is(err, gen.ErrNotWritable) {
+			t.Errorf("%s: code with the marker from before: %v", name, err)
+		}
+	}
+	// What restricts nothing, and nothing more, leaves the marker as it is.
+	for name, test := range map[string]struct{ from, to string }{
+		"the default in words": {setpoint, with(setpoint, no("ExternalWritable", "true")+`<Comment><MultiLanguageText Lang="en-US">x</MultiLanguageText></Comment>`)},
+		"a set point":          {setpoint, with(setpoint, no("SetPoint", "true"))},
+		"a start value":        {hold + "<StartValue>T#5s", hold + "<StartValue>T#6s"},
+		"another way to write": {"Actual { ExternalWritable := 'False'}", "Actual { ExternalWritable := 'false'; ExternalVisible := 'TRUE'}"},
+		"the block, in words":  {db, db + "<IsWriteProtectedInAS>false</IsWriteProtectedInAS><ModifiedDate>2026-01-01</ModifiedDate>"},
+	} {
+		p := read(t, change(t, sources, test.from, test.to))
+		if marker(name, p) != marker("", base) {
+			t.Errorf("%s: another marker", name)
+		}
+		generate(t, p, m, gen.Options{Writable: []string{"Drive.Setpoint"}})
+	}
+}
+
+// Two types with one structure, of which one is restricted, change places: every type is
+// still there, and used as often.
+func TestPolicyOfTypes(t *testing.T) {
+	const types = `TYPE T STRUCT a : Int; END_STRUCT END_TYPE TYPE U STRUCT a { ExternalWritable := 'False'} : Int; END_STRUCT END_TYPE TYPE V STRUCT a { ExternalWritable := 'False'} : Int; END_STRUCT END_TYPE `
+	m := manifest(t, "m.json", []byte(`{"format": "s7-manifest/1", "source": "a test", "family": "S7-1500", "blocks": {"A": {"number": 1, "size": 26, "offsets": {"x": "0.0", "x.a": "0.0", "y": "2.0", "y.a": "2.0", "z": "4.0", "z.a": "4.0", "LayoutMarker": "6.0"}}}}`))
+	marker := func(x, y, z string) [5]uint32 {
+		t.Helper()
+		words, err := gen.Marker(read(t, text(types+"DATA_BLOCK A"+std+"STRUCT x : "+x+"; y : "+y+"; z : "+z+"; LayoutMarker : Array[0..4] of DWord; END_STRUCT; END_DATA_BLOCK")), m, "A")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return words
+	}
+	if marker("U", "U", "T") == marker("U", "T", "U") {
+		t.Error("the restriction moved, and the marker did not change")
+	}
+	keyword := func(k string) [5]uint32 {
+		t.Helper()
+		words, err := gen.Marker(read(t, text(types+"DATA_BLOCK A"+std+k+" STRUCT x : T; y : T; z : T; LayoutMarker : Array[0..4] of DWord; END_STRUCT; END_DATA_BLOCK")), m, "A")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return words
+	}
+	if none, one, other := keyword(""), keyword("READ_ONLY"), keyword("UNLINKED"); none == one || one == other || none == other {
+		t.Error("a keyword of the data block does not change the marker")
+	}
+	if marker("U", "T", "T") != marker("V", "T", "T") {
+		t.Error("another name for the same restrictions changes the marker")
+	}
+}
+
 // What a marker has to be in the project.
 func TestMarker(t *testing.T) {
 	sources, m := drive(t)
@@ -358,10 +543,10 @@ func TestMarker(t *testing.T) {
 		"as a DWord":       {first, "DWORD#" + first, ""},
 		"as a DW":          {first, "DW#" + strings.ToLower(first), ""},
 		"in decimal":       {first, fmt.Sprint(words[1]), ""},
-		"a bit":            {first, fmt.Sprintf("16#%08X", words[1]^1), "Its start values have to be 16#53374D01, " + first},
+		"a bit":            {first, fmt.Sprintf("16#%08X", words[1]^1), "Its start values have to be 16#53374D02, " + first},
 		"no value":         {`<Subelement Path="1"><StartValue>` + first + `</StartValue></Subelement>`, "", "Its start values have to be"},
 		"no number":        {first, "DW#17#1", "Its start values have to be"},
-		"another version":  {"16#53374D01", "16#53374D02", "Its start values have to be"},
+		"another version":  {"16#53374D02", "16#53374D01", "Its start values have to be"},
 	} {
 		_, err := gen.Generate(read(t, change(t, sources, test.from, test.to)), m, gen.Options{Writable: []string{"Drive.Setpoint"}})
 		if (test.want == "") != (err == nil) || err != nil && (!errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), test.want)) {

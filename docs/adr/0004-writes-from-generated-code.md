@@ -1,6 +1,6 @@
 # ADR 0004: Writes from generated code need a marker in the data block, and somebody who authorizes them
 
-- Status: Proposed. The maintainer approved the direction on 2026-12-30 and decided on 2026-12-31 that every doubt refuses the write (points 6 and 16), and that no document promises more than the library does (point 19); the review of the pull request accepts or refuses this text
+- Status: Accepted (maintainer, 2026-12-31), after three reviews. They approved the direction on 2026-12-30 and decided on 2026-12-31 that every doubt refuses the write (points 6 and 16), and that no document promises more than the library does (point 19). Their review of the merged code on the same day asked for the write policy in the marker (points 8 and 9) and for a reader that drops no restriction (point 7), and a second one for every container of an export and for types told apart by identity (points 6 and 7)
 - Date: 2026-12-30
 
 ## Context
@@ -45,8 +45,12 @@ So the project has to carry its own evidence, in bytes that can be read.
 
    Whole data blocks, structures and arrays are not written: that would put old values over those that the PLC program has changed since. Strings, characters, dates and times of day, and hardware identifiers come later, if at all.
 5. **A restriction counts for everything in it.** A value is refused when it, or any structure, array or type that it lies in, or its data block, has one of these: `ExternalWritable`, `ExternalAccessible` or `ExternalVisible` not true; `UserReadOnly`, `HmiReadOnly` or `CodeReadOnly` not false; the block attribute `IsWriteProtectedInAS` or `IsOnlyStoredInLoadMemory`; the keywords `READ_ONLY`, `UNLINKED` or `KNOW_HOW_PROTECT`. Whether a CPU enforces them for PUT/GET is not known here. It does not matter: the project says that nobody outside should write there.
-6. **A data block has to say that it is no part of a safety program. What says nothing is refused.** The library must not write to one. An export in XML has the attribute `ProgrammingLanguage`; for blocks of a safety program its value begins with `F_`, and [Siemens](https://docs.tia.siemens.cloud/r/en-us/v20/tia-portal-openness-api-for-automation-of-engineering-workflows/export/import/importing/exporting-data-of-a-plc-device/blocks/exporting-failsafe-blocks) describes that a block without the prefix is imported as a standard one. Only the value `DB` is accepted, and every other one is refused, known or not. **A source file (`.db`) does not have the attribute, so no data block from a source file can be written.** It can be read. There is no option to state it by hand.
-7. **What the reader did not understand refuses the block.** When `Project.Issues` has anything about the data block or a type in it, none of its values can be written.
+6. **A data block has to say that it is no part of a safety program. What says nothing is refused.** The library must not write to one. An export in XML has the attribute `ProgrammingLanguage`; for blocks of a safety program its value begins with `F_`, and [Siemens](https://docs.tia.siemens.cloud/r/en-us/v20/tia-portal-openness-api-for-automation-of-engineering-workflows/export/import/importing/exporting-data-of-a-plc-device/blocks/exporting-failsafe-blocks) describes that a block without the prefix is imported as a standard one. A public export of TIA Portal V19 has `F_DB`. Only the value `DB` is accepted, and every other one is refused, known or not. **A source file (`.db`) does not have the attribute, so no data block from a source file can be written.** It can be read. There is no option to state it by hand.
+7. **What the reader did not understand refuses the block.** When `Project.Issues` has anything about the data block or a type in it, none of its values can be written. For that the reader of XML exports drops nothing of a data block or a type without a word. It knows each container of the format, from the element of the block down to the text of a comment, with its elements and its XML attributes. What it does not know is an issue of that block or type; so is an attribute without a value, one that is there twice, and a restriction in a place that the model does not have. What it does not know of a file itself (`Document`, `Engineering`) counts for **every data block of the project, also for those from its other files**: nothing says what it is about. Among 919 public exports one has such an issue.
+
+   **Every type in the data block counts, however deep.** A data block and a type can have the same name, so the search tells types apart by what they are and not by their names. An issue has a name only: when a data block and a type share it, it counts for both.
+
+   Not covered: objects of the file that are neither a data block nor a type, such as a function block, are left out as a whole and listed as left out. That does not refuse a data block.
 
 ### The marker
 
@@ -60,13 +64,23 @@ So the project has to carry its own evidence, in bytes that can be read.
 
    | Element | Has |
    |---|---|
-   | 0 | `16#53374D01`: the letters `S7M`, and the version of the format, 1 |
-   | 1 to 4 | The first 128 bits of SHA-256 over `s7-marker/1`, a line feed, and the digest of the layout (`project.Layout.Digest`, format `s7-mapping/1`) in hexadecimal |
+   | 0 | `16#53374D02`: the letters `S7M`, and the version of the format, 2 |
+   | 1 to 4 | The first 128 bits of SHA-256 over `s7-marker/2`, a line feed, the digest of the layout (`project.Layout.Digest`, format `s7-mapping/1`), a line feed, and the digest of the write policy (format `s7-write-policy/1`), both in hexadecimal |
 
-   The digest covers the name, number and length of the data block, and the name, type and offset of every value, with the marker itself. It leaves start values out, so entering them does not change it.
+   **The policy is what the project says about who may write to the data block.** A project can forbid writes to a value and leave every offset as it was. Without the policy in the marker a program from before would find its marker and write. So every restriction of points 5 to 7 is in it, with the member, structure, array, type or data block that has it; the language of the block; and what the reader did not understand. One restriction that comes, goes or moves stops every program that was built before, also for the values that nobody restricted. A default that is written out, a comment, and the name of a type change nothing.
+
+   The digest of the policy is SHA-256 over this text, in hexadecimal. Strings are quoted as Go's `%q` does, names and values of restrictions are in lower case, and each line ends with a line feed:
+
+   - `s7-write-policy/1`;
+   - the restrictions of the data block itself, sorted: `name "value"`, or a keyword alone;
+   - for each issue in it: `issue "member" "reason" "text"`;
+   - `ProgrammingLanguage "value"`, when it is there;
+   - for each member with a restriction on it or in it, in the order of the declaration: `member "name" "its restrictions" inner`. `inner` is the SHA-256 of the same text for its type or its structure (restrictions, issues, members), and empty when that has none.
+
+   The digest of the layout covers the name, number and length of the data block, and the name, type and offset of every value, with the marker itself. It leaves start values out, so entering them does not change it.
 9. **The generator refuses a block whose marker is missing or is not the current one,** and the error has the values to enter. So the project, the manifest and the code cannot differ when the code is made.
 10. **Why 128 bits and not 32.** Among some 77,000 layouts the chance that two have the same 32 bits is one half. With 128 bits it is no longer a thing to plan for. The marker is made against accidents. It is no signature: everybody who can write to the data block can write the marker, and everybody can compute it.
-11. **Another format gets another version.** Code that knows version 1 refuses every other one. A change of the digest format is a new version too, because it is in the hash.
+11. **Another format gets another version.** Code that knows a version refuses every other one. A change of a digest format is a new version too, because it is in the hash. Version 1 had the layout only. It was in no release, and its markers are refused.
 12. **Why the last member.** A change that makes the block longer or shorter moves the marker, so old code no longer finds it, even when nobody renewed it. The block also gets an even length by it, and so one that `Block.Check` can compare.
 13. **Nothing here writes the marker.** The generator refuses it in the list, the runtime refuses a value that touches it, and there is no function that repairs one. It is put there with the project.
 14. **What is compared is the value at run time, not the start value.** The generator sees the start value in the project; the runtime reads what the data block holds now. The two can differ: the block was not loaded, it was loaded and kept its old values, the PLC program or an operator changed it. Every one of these refuses the write, and none is repaired. In the project the marker should have `ExternalWritable` off, and no program should write it.
@@ -89,7 +103,7 @@ So the project has to carry its own evidence, in bytes that can be read.
     | The right marker, and the controller does not tell the length, for whatever reason. That includes "service not implemented" (error `0x8104`) | Refused (`typed.ErrUnverified`) |
     | Another length | Refused (`typed.ErrBlock`) |
     | The controller says that there is no such block, or answers about another one, or the answer is not understood | Refused (`typed.ErrUnverified`) |
-    | No marker, a stale one, or one of another format | Refused (`typed.ErrMarker`) |
+    | No marker, a stale one (of another layout, or of other restrictions), or one of another format | Refused (`typed.ErrMarker`) |
     | The marker cannot be read | Refused (`typed.ErrUnverified`) |
 
     There is no option that turns one of these off. **What is not known refuses.** No recording of a real controller shows that `0x8104` means only that the service is missing, so it is no evidence for anything. Only S7-300 CPUs are recorded telling the length. A CPU of another family that does not tell it cannot be written to with this. That can be looked at again when there is reliable evidence for that family.
@@ -129,16 +143,17 @@ So the project has to carry its own evidence, in bytes that can be read.
 ## What this cannot prevent
 
 - **A change between the check and the write.** The marker is read in one request and the value is written in another. S7comm has no request that does both, so a download or a program that changes the block in between is not seen. The marker is read last to make that time short. It cannot be made zero.
-- **A layout with the old marker in it.** Somebody changes the order of two members of one length, does not renew the marker, and loads the block. New code cannot be made from that project (9). A program that was built before finds its marker and the right length, and writes to the wrong place. Only the people who load the project can prevent it: the marker is renewed with every change of the block, and the check of point 9 belongs in the release of the PLC project.
+- **A change with the old marker in it.** Somebody changes the order of two members of one length, or forbids writes to a value, does not renew the marker, and loads the block. New code cannot be made from that project (9). A program that was built before finds its marker and the right length, and writes: to the wrong place, or to the value that is now forbidden. Only the people who load the project can prevent it: the marker is renewed with every change of the block, and the check of point 9 belongs in the release of the PLC project.
 - **A repeated write after an unknown outcome** by a new `Writer`, after a restart, or past the `Writer` (19).
-- **A safety block that the export calls `DB`.** Point 6 rests on what Siemens documents. No export of a safety program was there to test with.
+- **A safety block that the export calls `DB`.** Point 6 rests on what Siemens documents, and on one public export that has `F_DB`.
+- **A decision that is not in the project.** The marker has what the project says. It does not have `gen.Options.Writable`: a program that was built with a longer list still writes what was in it. Whether a block can be reached with OPC UA or the web server (`DBAccessibleFromOPCUA`, `DBAccessibleFromWebserver`) is not taken for a restriction.
 - **The wrong controller.** Two machines with one project have one marker. It identifies a layout, and neither a controller nor a plant.
 - **Intent.** No part of this is authentication. S7comm has none, and whoever reaches the controller can write without this library.
 - **A value that fits its type and harms the process.** The project has no limits for values. The function of point 15 and the PLC program are the places for them.
 
 ## Commissioning
 
-Before a program writes to a controller, somebody who is responsible for it does this, and does it again after each change of a data block:
+Before a program writes to a controller, somebody who is responsible for it does this, and does it again after each change of a data block or of who may write to it:
 
 1. Enter the marker in TIA Portal, generate the code from an XML export of that same project, and load it.
 2. Check with the generated code that the marker in the controller is the right one (`typed.Block.CheckMarker`), and that known values are where they should be. That reads only.
@@ -151,6 +166,10 @@ Before a program writes to a controller, somebody who is responsible for it does
 - After every write all other bits of the data block are compared.
 - Two revisions of a project with blocks of one length and another order, with the marker renewed, stale and missing.
 - Restrictions at every level: block, structure, type, element, and the use of a type.
+- Some 65 places of an XML export where a restriction can be, every container among them: each gives an attribute or an issue of the right data block or type, or an error.
+- Something that is not understood in a type of a type, in a structure and in an array, with a data block that has the name of the outer type.
+- Some 20 revisions of a project that change a restriction and no offset: each has another marker, and there is no code before it is renewed. A program from before is refused by a server with the new marker.
+- The digest of the policy, and the marker, were worked out by another program from the description in point 8.
 - A controller that does not tell the length, with the right marker: refused.
 - A data block that is a safety block, one of another language, and one that says nothing, also as a source file: refused.
 - An answer that is lost: `unknown`, one Write Var job, and no other from that `Writer` until `Resolve`. Another `Writer` writes: a test shows it, so that a change of it does not go unseen.

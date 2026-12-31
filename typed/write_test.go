@@ -43,10 +43,12 @@ type limits struct {
 	High int16 `s7:"2.0" s7type:"Int" s7name:"High"`
 }
 
+const valvePolicy = "5d1f0f0c0f6bb0c2a3e2b1f7a9d86e54c7b8a9101112131415161718191a1b1c"
+
 const valveDigest = "bb337525069a1a44fbf3744afb876188c36b963b0489dedfb270d3b8ccf99917"
 
 func valveBlock() typed.Block {
-	return typed.Block{Name: "Valve", Number: 20, Size: 62, Layout: "verified", Digest: valveDigest}
+	return typed.Block{Name: "Valve", Number: 20, Size: 62, Layout: "verified", Digest: valveDigest, Policy: valvePolicy}
 }
 
 var (
@@ -63,7 +65,7 @@ var (
 
 func markerBytes(digest string) []byte {
 	var b []byte
-	for _, w := range marker.Of(digest) {
+	for _, w := range marker.Of(digest, valvePolicy) {
 		b = binary.BigEndian.AppendUint32(b, w)
 	}
 	return b
@@ -528,7 +530,7 @@ func TestCheckMarker(t *testing.T) {
 		t.Error(err)
 	}
 	for name, change := range map[string]func(*typed.Block){
-		"no digest": func(b *typed.Block) { b.Digest = "" }, "too short": func(b *typed.Block) { b.Size = 20 },
+		"no digest": func(b *typed.Block) { b.Digest = "" }, "no policy": func(b *typed.Block) { b.Policy = "" }, "too short": func(b *typed.Block) { b.Size = 20 },
 		"too long": func(b *typed.Block) { b.Size = 65536 }, "no number": func(b *typed.Block) { b.Number = 0 },
 	} {
 		b := valveBlock()
@@ -565,7 +567,7 @@ func TestWritableMapping(t *testing.T) {
 		Set float32 `s7:"0.0" s7type:"Real" s7name:"Set"`
 	}
 	small := func(size int) typed.Block {
-		return typed.Block{Name: "B", Number: 1, Size: size, Layout: "verified", Digest: valveDigest}
+		return typed.Block{Name: "B", Number: 1, Size: size, Layout: "verified", Digest: valveDigest, Policy: valvePolicy}
 	}
 	attempt := func(w typed.Writable[float32]) error {
 		o, err := w.Write(context.Background(), typed.NewWriter(nil, always), 1)

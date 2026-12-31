@@ -5,7 +5,7 @@
 //
 // It was made from:
 //
-//	Drive.xml, SHA-256 41621c65c1dcab468f186e3a8d5e6309906182ef6eb8a833ca9fc17d065ca49c
+//	Drive.xml, SHA-256 ac9ac1c6ac0cd67a9a72c249d5a89e30288012d974906be5e9745a897da7cce5
 //	types.udt, SHA-256 391bfbc432d244a1bdcd959e13c97c5d3d461fe635459b373d34ffba66fd37d0
 //	manifest.json, a manifest: worked out by hand for the tests
 package writes
@@ -21,6 +21,7 @@ import (
 var Drive = typed.Whole[DriveDB](typed.Block{
 	Name: "Drive", Number: 20, Size: 102, Layout: "verified",
 	Digest: "440a5573e6958d767fbb3c75b0b982cddca0f3a29485fec399b29df8e3dc3eb5",
+	Policy: "e4320ce0c343a5f4f035d3718f6971c661c28e55604d75d8dd0f3eadac6c08d9",
 })
 
 // The members of Drive.

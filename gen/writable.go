@@ -27,7 +27,9 @@ const MarkerName = marker.Name
 
 // Marker returns the start values for the member LayoutMarker of a data block. A
 // person enters them in TIA Portal, and again after each change of the data block:
-// they stand for its layout, with the member itself, and not for its start values.
+// they stand for its layout, with the member itself, and for every restriction of who
+// may write to it. They do not stand for its start values. Take them from the same
+// export that the code is made from: a source file does not have all restrictions.
 //
 // The error matches ErrNotWritable when the layout is not a verified one with a
 // number, or when the data block does not end with such a member.
@@ -43,7 +45,7 @@ func Marker(p *project.Project, m *project.Manifest, block string) ([marker.Word
 	if why != "" {
 		return [marker.Words]uint32{}, fmt.Errorf("%w: %s: %s", ErrNotWritable, quoted(l.Block), why)
 	}
-	return marker.Of(l.Digest), nil
+	return marker.Of(l.Digest, newPolicy(p).of(p.Block(block))), nil
 }
 
 func unverified(l *project.Layout) string {
@@ -166,6 +168,12 @@ var restrictions = map[string]string{
 	"iswriteprotectedinas": "false", "isonlystoredinloadmemory": "false", "isknowhowprotected": "false",
 }
 
+// restricting are the keywords of a source file that do the same.
+var restricting = map[string]bool{"READ_ONLY": true, "UNLINKED": true, "KNOW_HOW_PROTECT": true}
+
+// language is the attribute that says whether a data block is one of a safety program.
+const language = "ProgrammingLanguage"
+
 // restricted says which attribute or keyword restricts a member, a type or a block.
 func restricted(as []project.Attribute, keywords []string) string {
 	for _, a := range as {
@@ -174,7 +182,7 @@ func restricted(as []project.Attribute, keywords []string) string {
 		}
 	}
 	for _, k := range keywords {
-		if k == "READ_ONLY" || k == "UNLINKED" || k == "KNOW_HOW_PROTECT" {
+		if restricting[k] {
 			return "it is " + k
 		}
 	}
@@ -186,51 +194,60 @@ func restricted(as []project.Attribute, keywords []string) string {
 // Openness, "Exporting failsafe blocks"). A source file has none. That is no permission:
 // only DB, in words, is.
 func unclassified(as []project.Attribute) string {
-	const name = "ProgrammingLanguage"
 	found := false
 	for _, a := range as {
-		if a.Name != name {
+		if a.Name != language {
 			continue
 		}
 		if found = true; a.Value != "DB" {
-			return "it has " + name + " := " + quoted(a.Value) + ", and only DB is known to be no part of a safety program"
+			return "it has " + language + " := " + quoted(a.Value) + ", and only DB is known to be no part of a safety program"
 		}
 	}
 	if !found {
-		return "nothing says that it is no part of a safety program: a source file cannot, and an export in XML has " + name
+		return "nothing says that it is no part of a safety program: a source file cannot, and an export in XML has " + language
 	}
 	return ""
 }
 
 // unexplained returns what the project did not understand of a data block and of the
 // types in it. It may be a restriction.
+//
+// A data block and a type can have the same name. So a type that was visited is known
+// by itself and not by its name. An issue has only a name: one of a type with the name
+// of the data block, or the other way round, counts for both.
 func (g *generator) unexplained(b *project.DataBlock) string {
-	in := map[string]bool{fold(b.Name): true}
+	in, visited := map[string]bool{fold(b.Name): true}, map[*project.UserType]bool{}
 	var add func(ms []project.Member)
 	add = func(ms []project.Member) {
 		for i := range ms {
 			t := &ms[i].Type
-			if t.Kind == project.KindUser {
-				if in[fold(t.Name)] {
-					continue
-				}
-				in[fold(t.Name)] = true
+			if t.Kind != project.KindUser {
+				add(t.Members)
+				continue
 			}
-			add(membersOf(g.p, t))
+			if u := g.p.Type(t.Name); !visited[u] {
+				visited[u] = true
+				in[fold(u.Name)] = true
+				add(u.Members)
+			}
 		}
 	}
 	add(b.Members)
 	for _, i := range g.p.Issues {
-		if in[fold(i.In)] {
+		if in[fold(i.In)] || ofFile(i) {
 			return "the project has something in it that is not understood: " + quoted(i.String())
 		}
 	}
 	return ""
 }
 
+// ofFile says that an issue is about a whole file, and so about everything in it.
+// What was left out has no name either, but it is a thing of its own.
+func ofFile(i project.Issue) bool { return i.In == "" && i.Reason == project.ReasonAttribute }
+
 // stale compares the start values of the marker with the layout.
 func (g *generator) stale(b *block) string {
-	want, i, same := marker.Of(b.layout.Digest), 0, true
+	want, i, same := marker.Of(b.layout.Digest, g.policy.of(b.decl)), 0, true
 	for v := range b.layout.Variables() {
 		if v.Member != &b.decl.Members[len(b.decl.Members)-1] {
 			continue
@@ -246,7 +263,7 @@ func (g *generator) stale(b *block) string {
 	for _, w := range want {
 		words = append(words, fmt.Sprintf("16#%08X", w))
 	}
-	return fmt.Sprintf("its %s is not the one of this layout. Its start values have to be %s", marker.Name, strings.Join(words, ", "))
+	return fmt.Sprintf("its %s is not the one of this layout with its restrictions. Its start values have to be %s", marker.Name, strings.Join(words, ", "))
 }
 
 // doubleWord reads a start value such as 16#53374D01.
