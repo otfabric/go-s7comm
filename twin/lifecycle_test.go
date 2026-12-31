@@ -104,7 +104,9 @@ func TestEventsThatEndBadly(t *testing.T) {
 }
 
 func TestEventKind(t *testing.T) {
-	for k, want := range map[twin.EventKind]string{twin.BehaviourAssumed: "BehaviourAssumed", twin.TaskFailed: "TaskFailed", twin.StepsMissed: "StepsMissed", 0: "EventKind(0)"} {
+	for k, want := range map[twin.EventKind]string{twin.BehaviourAssumed: "BehaviourAssumed", twin.TaskFailed: "TaskFailed", twin.StepsMissed: "StepsMissed", twin.FaultBegan: "FaultBegan", twin.FaultHappened: "FaultHappened",
+		twin.FaultEnded: "FaultEnded", twin.SimulatedRestart: "SimulatedRestart", twin.ProjectChanged: "ProjectChanged", twin.NamesMissing: "NamesMissing", twin.CPUStateChanged: "CPUStateChanged",
+		0: "EventKind(0)", -1: "EventKind(-1)"} {
 		if k.String() != want {
 			t.Errorf("%s, want %s", k, want)
 		}

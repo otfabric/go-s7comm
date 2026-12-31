@@ -3,6 +3,7 @@
 package twin
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"iter"
@@ -30,11 +31,13 @@ type block struct {
 	layout   *project.Layout
 	readOnly bool
 	data     []byte
+	keep     []byte // the bits that a restart keeps; nil is none
 }
 
 type area struct {
 	area server.Area
 	size int // in bytes
+	keep []byte
 }
 
 func (c *content) omit(name, why string) error {
@@ -120,13 +123,123 @@ func (c *content) start(p *project.Project, codePage func(rune) (byte, bool)) er
 	return nil
 }
 
-// units has the areas with the number of bytes that one of AreaSizes stands for.
-var units = []struct {
+// retain finds what a restart keeps.
+func (c *content) retain(p *project.Project, r Retentive) error {
+	says := &retention{p: p, types: map[string]said{}}
+	for i := range c.blocks {
+		b := &c.blocks[i]
+		decl := p.Block(b.layout.Block)
+		switch {
+		case slices.Contains(decl.Keywords, "NON_RETAIN"):
+			continue
+		case slices.Contains(decl.Keywords, "RETAIN"):
+			b.keep = bytes.Repeat([]byte{0xFF}, len(b.data))
+			continue
+		}
+		has := says.members(decl.Members)
+		if has.retain {
+			b.keep = keepOf(b.layout)
+		}
+		why := ""
+		switch {
+		case has.other != "":
+			why = fmt.Sprintf("a member has Remanence := %.80q", has.other)
+		case !has.retain && !says.always(decl):
+			why = "the source file has neither RETAIN nor NON_RETAIN"
+		default:
+			continue
+		}
+		name, why := b.layout.Block, "taken as not retentive: "+why
+		c.report.Assumed = append(c.report.Assumed, Assumed{name, why})
+		if err := c.said(name, why); err != nil {
+			return err
+		}
+	}
+	for _, a := range []struct {
+		area    server.Area
+		n, unit int
+	}{{server.AreaMerkers, r.Markers, 1}, {server.AreaTimers, r.Timers, 2}, {server.AreaCounters, r.Counters, 2}} {
+		if a.n < 0 {
+			return fmt.Errorf("%w: %d retentive ones of the area %s", ErrOptions, a.n, a.area)
+		}
+		for i := range c.areas {
+			if to := &c.areas[i]; to.area == a.area && a.n > 0 {
+				to.keep = append(bytes.Repeat([]byte{0xFF}, min(a.n, to.size/a.unit)*a.unit), make([]byte, to.size)...)[:to.size]
+			}
+		}
+	}
+	return nil
+}
+
+// said is what members say about what is retentive.
+type said struct {
+	retain bool   // one is
+	other  string // a Remanence that is not known, or that is given somewhere else
+}
+
+// retention asks each type once.
+type retention struct {
+	p     *project.Project
+	types map[string]said
+}
+
+// always reports whether the file of a data block says of each member what it is: an export in
+// XML does, where one that says nothing is not retentive.
+func (r *retention) always(b *project.DataBlock) bool {
+	return slices.ContainsFunc(r.p.Sources, func(s project.Source) bool { return s.Name == b.Pos.Source && s.Format == project.FormatXML })
+}
+
+func (r *retention) members(ms []project.Member) (all said) {
+	for i := range ms {
+		m := &ms[i]
+		var in said
+		switch m.Type.Kind {
+		case project.KindStruct:
+			in = r.members(m.Type.Members)
+		case project.KindUser:
+			var known bool
+			if in, known = r.types[m.Type.Name]; !known {
+				in = r.members(r.p.Type(m.Type.Name).Members)
+				r.types[m.Type.Name] = in
+			}
+		}
+		if other, ok := m.Attribute("Remanence"); ok {
+			in.other = other
+		}
+		all.retain = all.retain || m.Retain || in.retain
+		if all.other == "" {
+			all.other = in.other
+		}
+	}
+	return all
+}
+
+// keepOf returns the bits of the values that are declared as retentive.
+func keepOf(l *project.Layout) []byte {
+	keep := make([]byte, l.Size)
+	for v := range l.Values() {
+		switch at := keep[v.Offset.Byte():]; {
+		case !v.Retain:
+		case v.Type.Name == "Bool":
+			at[0] |= 1 << v.Offset.Bit()
+		default:
+			for i := range v.Size {
+				at[i] = 0xFF
+			}
+		}
+	}
+	return keep
+}
+
+// unit is an area with the number of bytes that one of AreaSizes stands for.
+type unit struct {
 	tag  project.Area
 	area server.Area
 	unit int
 	size func(AreaSizes) int
-}{
+}
+
+var units = []unit{
 	{project.AreaInput, server.AreaInputs, 1, func(s AreaSizes) int { return s.Inputs }},
 	{project.AreaOutput, server.AreaOutputs, 1, func(s AreaSizes) int { return s.Outputs }},
 	{project.AreaMemory, server.AreaMerkers, 1, func(s AreaSizes) int { return s.Markers }},
@@ -165,7 +278,7 @@ func (c *content) reach(p *project.Project, sizes AreaSizes) error {
 			left -= size
 		}
 		if has[u.tag] = size; size > 0 {
-			c.areas = append(c.areas, area{u.area, size})
+			c.areas = append(c.areas, area{area: u.area, size: size})
 		}
 	}
 	for t := range tags(p) {

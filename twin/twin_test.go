@@ -61,6 +61,11 @@ func db(name, members string) string {
 	return "DATA_BLOCK " + name + " { S7_Optimized_Access := 'FALSE' } STRUCT " + members + " END_STRUCT; END_DATA_BLOCK\n"
 }
 
+// brief is db for a data block that says what is retentive: nothing.
+func brief(name, members string) string {
+	return strings.Replace(db(name, members), "} STRUCT", "} NON_RETAIN STRUCT", 1)
+}
+
 // numbered is a manifest for a family that numbers data blocks from 1 on.
 func numbered(family project.Family, names ...string) *project.Manifest {
 	m := &project.Manifest{Name: "m.json", Source: "a test", Family: family}
@@ -93,20 +98,36 @@ func shut(t testing.TB, tw *twin.Twin) {
 // dial serves a twin on the loopback interface, and returns a client of it.
 func dial(t testing.TB, tw *twin.Twin) *client.Client {
 	t.Helper()
+	return connect(t, serve(t, tw))
+}
+
+// serve serves a twin on the loopback interface, and returns the port.
+func serve(t testing.TB, tw *twin.Twin) int {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- tw.Server().Serve(context.Background(), ln) }()
-	c := client.New("127.0.0.1", client.WithPort(ln.Addr().(*net.TCPAddr).Port), client.WithRackSlot(0, 2), client.WithTimeout(time.Minute))
 	t.Cleanup(func() {
-		_ = c.Close()
 		shut(t, tw)
 		if err := <-done; !errors.Is(err, server.ErrServerClosed) {
 			t.Errorf("serve: %v", err)
 		}
 	})
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func newClient(t testing.TB, port int) *client.Client {
+	c := client.New("127.0.0.1", client.WithPort(port), client.WithRackSlot(0, 2), client.WithTimeout(time.Minute))
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func connect(t testing.TB, port int) *client.Client {
+	t.Helper()
+	c := newClient(t, port)
 	if err := c.Connect(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +335,7 @@ func TestFamilies(t *testing.T) {
 	if got := must(t, p, nil, twin.Options{}).Report().Omitted; len(got) != 1 {
 		t.Errorf("omitted %+v", got)
 	}
-	if s := twin.EventKind(7).String(); s != "EventKind(7)" {
+	if s := twin.EventKind(11).String(); s != "EventKind(11)" {
 		t.Error(s)
 	}
 }
@@ -376,7 +397,7 @@ func TestReportNamesTheType(t *testing.T) {
 
 // Start values and data blocks with a limited function are on one budget.
 func TestReportBytesOfAllEntries(t *testing.T) {
-	p, m := read(t, db("A", "a : Array[0..32767] of Int := [1, x, y];")), numbered(project.FamilyS7300, "A")
+	p, m := read(t, brief("A", "a : Array[0..32767] of Int := [1, x, y];")), numbered(project.FamilyS7300, "A")
 	r := must(t, p, m, twin.Options{ZeroUnknown: true}).Report()
 	if len(r.Unused) == 0 || len(r.Limited) != 1 || len(r.Omitted) != 0 {
 		t.Fatalf("%+v", r)
@@ -717,8 +738,8 @@ func TestIdentity(t *testing.T) {
 
 // Each limit at it, and one over it.
 func TestLimits(t *testing.T) {
-	blocks, m := read(t, db("A", "a : Array[1..10] of Byte;")+db("B", "a : Array[1..6] of Byte;")), numbered(project.FamilyS71500, "A", "B")
-	timers, one := read(t, db("A", "a : Array[1..2] of IEC_TIMER;")), numbered(project.FamilyS71500, "A")
+	blocks, m := read(t, brief("A", "a : Array[1..10] of Byte;")+brief("B", "a : Array[1..6] of Byte;")), numbered(project.FamilyS71500, "A", "B")
+	timers, one := read(t, brief("A", "a : Array[1..2] of IEC_TIMER;")), numbered(project.FamilyS71500, "A")
 	declared, lost := read(t, "DATA_BLOCK A { S7_Optimized_Access := 'TRUE' } STRUCT a : Int; END_STRUCT; END_DATA_BLOCK"), tags(t, [3]string{"m", "Int", "%MD0"})
 	marks := tags(t, [3]string{"m", "Int", "%MW10"}, [3]string{"c", "Counter", "%C3"}) // 12 bytes and 8
 	for name, tc := range map[string]struct {
@@ -749,8 +770,10 @@ func TestLimits(t *testing.T) {
 		"no number, one over":    {blocks, one, twin.Options{Limits: twin.Limits{ReportBytes: 96}}, true},
 		"a tag that is omitted":  {lost, nil, twin.Options{Limits: twin.Limits{ReportBytes: 75}}, false},
 		"the same tag, over":     {lost, nil, twin.Options{Limits: twin.Limits{ReportBytes: 74}}, true},
-		"a limited block":        {read(t, db("A", "a : Array[0..32767] of Int;")), numbered(project.FamilyS7300, "A"), twin.Options{Limits: twin.Limits{ReportBytes: 162}}, false},
-		"the same block, over":   {read(t, db("A", "a : Array[0..32767] of Int;")), numbered(project.FamilyS7300, "A"), twin.Options{Limits: twin.Limits{ReportBytes: 161}}, true},
+		"a limited block":        {read(t, brief("A", "a : Array[0..32767] of Int;")), numbered(project.FamilyS7300, "A"), twin.Options{Limits: twin.Limits{ReportBytes: 162}}, false},
+		"the same block, over":   {read(t, brief("A", "a : Array[0..32767] of Int;")), numbered(project.FamilyS7300, "A"), twin.Options{Limits: twin.Limits{ReportBytes: 161}}, true},
+		"assumed":                {read(t, db("A", "a : Int;")), one, twin.Options{Limits: twin.Limits{ReportBytes: 74}}, false},
+		"assumed, one over":      {read(t, db("A", "a : Int;")), one, twin.Options{Limits: twin.Limits{ReportBytes: 73}}, true},
 		"timers that would wrap": {blocks, m, twin.Options{Areas: twin.AreaSizes{Timers: int(^uint(0) >> 1)}}, true},
 	} {
 		tw, err := twin.New(tc.p, tc.m, tc.o)

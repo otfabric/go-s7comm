@@ -13,9 +13,11 @@ type Event struct {
 	// Number counts the events of a twin from 1 on. It gives two events of one moment an
 	// order, and one that is missing did not reach Options.Events.
 	Number uint64
-	Time   time.Duration // when it happened, since New
+	Time   time.Duration // when it happened: that of [Twin.Now]
 	Kind   EventKind
 	Task   string // the name of the task that it is about, or ""
+	Fault  string // the name of the fault that it is about, or ""
+	Conn   uint64 // of FaultHappened: the connection, as server.Peer has it; 0 otherwise
 	Text   string // what it is about
 	Err    error  // why, for TaskFailed: what the function of the task returned, as it is
 }
@@ -35,16 +37,32 @@ const (
 	// passed without a step. TaskStats.Missed counts them. The signals of a scenario are the
 	// task "scenario".
 	StepsMissed EventKind = 3
+	// FaultBegan is a fault whose time has come. Of one for requests it says that it can
+	// happen from now on.
+	FaultBegan EventKind = 4
+	// FaultHappened is a request that a fault happened to.
+	FaultHappened EventKind = 5
+	// FaultEnded is a fault that was there and is over.
+	FaultEnded EventKind = 6
+	// SimulatedRestart is a restart as [Twin.SimulateRestart] says. Events after it have times
+	// from zero on.
+	SimulatedRestart EventKind = 7
+	// ProjectChanged is another project, as [Twin.ChangeProject] says.
+	ProjectChanged EventKind = 8
+	// NamesMissing are names of the scenario or of faults that the other project does not
+	// have. What is for them does nothing from now on. Report.Missing has them.
+	NamesMissing EventKind = 9
+	// CPUStateChanged is another CPU state that the controller shows. Nothing else is
+	// another one: see [Twin.SetCPUState].
+	CPUStateChanged EventKind = 10
 )
 
+var eventNames = [...]string{BehaviourAssumed: "BehaviourAssumed", TaskFailed: "TaskFailed", StepsMissed: "StepsMissed", FaultBegan: "FaultBegan", FaultHappened: "FaultHappened",
+	FaultEnded: "FaultEnded", SimulatedRestart: "SimulatedRestart", ProjectChanged: "ProjectChanged", NamesMissing: "NamesMissing", CPUStateChanged: "CPUStateChanged"}
+
 func (k EventKind) String() string {
-	switch k {
-	case BehaviourAssumed:
-		return "BehaviourAssumed"
-	case TaskFailed:
-		return "TaskFailed"
-	case StepsMissed:
-		return "StepsMissed"
+	if k > 0 && int(k) < len(eventNames) {
+		return eventNames[k]
 	}
 	return fmt.Sprintf("EventKind(%d)", int(k))
 }

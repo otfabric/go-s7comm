@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/otfabric/go-s7comm/internal/startval"
+	"github.com/otfabric/go-s7comm/server"
 )
 
 // DefaultCycle is how often a scenario sets its signals when it does not say so.
@@ -40,9 +41,10 @@ const scenarioTask = "scenario"
 //	}
 //
 // A name is one of a value in a data block, or of a PLC tag, as for [Get]. "values" are set
-// once, by [New], over the start values of the project. A signal is set in every cycle, the
+// over the start values of the project, by [New], a simulated restart and another project: they
+// are start values too. A signal is set in every cycle, the
 // first at the time zero, also when a client wrote the value. All signals are set at one
-// moment. The value of a signal depends on the time since [New] and on nothing else:
+// moment. The value of a signal depends on the time, [Twin.Now], and on nothing else:
 //
 //	constant  "value"
 //	steps     "points" with "at" and "value", the first at 0s; "repeat" begins again after that time
@@ -57,11 +59,24 @@ const scenarioTask = "scenario"
 // beyond them. A counter reaches "to" when the steps lead there as the file has the numbers,
 // in decimal: from 0 to 0.3 by 0.1 has 0.3. Otherwise it ends before.
 //
-// A value is true or false for a Bool; a number for a number, a whole one for an integer or
-// a bit string. A Real and an LReal have the nearest value to a number with a point or an
-// exponent, and one without has to be exact: 16777217 is no Real. It is a text for a String, WString, Char or WChar; a text such as "1.5s" for a
-// time or a time of day; and one such as "2026-01-31T08:00:00Z" for a date. Z stands for the
-// clock of the controller, which has no time zone.
+// A value is true or false for a Bool; a number for a number, a whole one for an integer or a
+// bit string. A Real and an LReal have the nearest value to a number with a point or an
+// exponent, and one without has to be exact: 16777217 is no Real. It is a text for a String,
+// WString, Char or WChar; a text such as "1.5s" for a time or a time of day; and one such as
+// "2026-01-31T08:00:00Z" for a date. Z stands for the clock of the controller, which has no
+// time zone.
+//
+// Things that go wrong are in "faults", in the words of [Fault]:
+//
+//	"faults": [
+//	  {"name": "not now", "kind": "refuse", "code": "0x03", "symbols": ["Press.Limits"], "operations": ["write"], "from": "20s", "until": "30s"},
+//	  {"name": "slow", "kind": "delay", "delay": "2s", "areas": ["DB"], "after": 10, "times": 1},
+//	  {"name": "power", "kind": "restart", "from": "5m"}
+//	]
+//
+// The kinds are refuse, delay, silence, lose answer, disconnect, cut answer, unreachable, stop and
+// restart. Another project is not one of them: [Twin.SetFault] has that. The areas are DB, I,
+// Q, M, T and C, and the operations read, write and other.
 //
 // The format is that of go-ads where the thing is the same. A name in the file that is not
 // known here is an error, and so are the parts of that format that are for ADS.
@@ -69,6 +84,7 @@ type Scenario struct {
 	cycle   time.Duration
 	values  []given
 	signals []signal
+	faults  []Fault
 }
 
 // ScenarioLimits bound what [ParseScenario] reads. A field that is not positive is the
@@ -79,6 +95,8 @@ type ScenarioLimits struct {
 	Values  int // in "values"; 10,000
 	Signals int // 10,000
 	Points  int // of all signals together; 50,000
+	Faults  int // 1000
+	Names   int // in "symbols", "areas" and "operations" of all faults together; 1000
 }
 
 // given is a name with its value: a bool, a json.Number or a text.
@@ -111,7 +129,7 @@ func ParseScenario(b []byte, l ScenarioLimits) (*Scenario, error) {
 	for _, f := range []struct {
 		field *int
 		usual int
-	}{{&l.Size, 1 << 20}, {&l.Values, 10_000}, {&l.Signals, 10_000}, {&l.Points, 50_000}} {
+	}{{&l.Size, 1 << 20}, {&l.Values, 10_000}, {&l.Signals, 10_000}, {&l.Points, 50_000}, {&l.Faults, 1000}, {&l.Names, 1000}} {
 		if *f.field <= 0 {
 			*f.field = f.usual
 		}
@@ -178,6 +196,20 @@ func (r *reader) scenario() (*Scenario, error) {
 				}
 				g, err := r.signal()
 				s.signals = append(s.signals, g)
+				return err
+			})
+		case "faults":
+			names := map[string]bool{}
+			err = r.list(func() error {
+				if err := count(&r.limits.Faults, "Faults"); err != nil {
+					return err
+				}
+				f, err := r.fault()
+				if err == nil && names[f.Name] {
+					err = fmt.Errorf("there are two faults with the name %.80q", f.Name)
+				}
+				names[f.Name] = true
+				s.faults = append(s.faults, f)
 				return err
 			})
 		default:
@@ -294,6 +326,118 @@ func (r *reader) signal() (signal, error) {
 		return g, fmt.Errorf("%.80q: %w", g.symbol, err)
 	}
 	return g, nil
+}
+
+var (
+	kindsByName = map[string]FaultKind{}
+	areasByName = map[string]server.Area{server.AreaDB.String(): server.AreaDB}
+	operations  = map[string]server.Operation{}
+)
+
+func init() {
+	for k, name := range faultNames {
+		if k != FaultProject {
+			kindsByName[name] = k
+		}
+	}
+	for _, u := range units {
+		areasByName[u.area.String()] = u.area
+	}
+	for o := server.OperationRead; o <= server.OperationOther; o++ {
+		operations[o.String()] = o
+	}
+}
+
+func (r *reader) fault() (Fault, error) {
+	var f Fault
+	whole := func(name string) (int, error) {
+		text, err := of[json.Number](r, "a number")
+		if err != nil {
+			return 0, err
+		}
+		n, err := strconv.ParseUint(text.String(), 10, 31)
+		if err != nil {
+			return 0, fmt.Errorf("%q is a whole number of 0 to %d", name, math.MaxInt32)
+		}
+		return int(n), nil
+	}
+	err := r.object(func(name string) (err error) {
+		switch name {
+		case "name":
+			f.Name, err = of[string](r, "a text")
+		case "kind":
+			f.Kind, err = named(r, "kind", kindsByName)
+		case "code":
+			var text string
+			if text, err = of[string](r, `a text such as "0x03"`); err == nil {
+				var n uint64
+				if n, err = strconv.ParseUint(text, 0, 8); err != nil {
+					err = fmt.Errorf(`the code %.80q is no text such as "0x03"`, text)
+				}
+				f.Code = byte(n)
+			}
+		case "delay":
+			f.Delay, err = r.period()
+		case "symbols":
+			err = r.names(func() error {
+				name, err := of[string](r, "a text")
+				f.Symbols = append(f.Symbols, name)
+				return err
+			})
+		case "areas":
+			err = r.names(func() error {
+				a, err := named(r, "area", areasByName)
+				f.Areas = append(f.Areas, a)
+				return err
+			})
+		case "operations":
+			err = r.names(func() error {
+				o, err := named(r, "operation", operations)
+				f.Operations = append(f.Operations, o)
+				return err
+			})
+		case "from":
+			f.From, err = r.duration()
+		case "until":
+			f.Until, err = r.period()
+		case "after":
+			f.After, err = whole(name)
+		case "times":
+			f.Times, err = whole(name)
+		default:
+			err = unknown(name)
+		}
+		return err
+	})
+	if err == nil {
+		err = f.check()
+	}
+	return f, err
+}
+
+// names reads a list for a fault. An empty one says nothing, and it would mean everything.
+func (r *reader) names(each func() error) error {
+	n := 0
+	err := r.list(func() error {
+		n++
+		if err := count(&r.limits.Names, "Names"); err != nil {
+			return err
+		}
+		return each()
+	})
+	if err == nil && n == 0 {
+		err = errors.New("an empty list")
+	}
+	return err
+}
+
+func named[T any](r *reader, what string, all map[string]T) (T, error) {
+	name, err := of[string](r, "a text")
+	v, ok := all[name]
+	if err == nil && !ok {
+		err = fmt.Errorf("the %s %.80q is not known", what, name)
+	}
+	return v, err
 }
 
 func (r *reader) point() (point, error) {
@@ -575,52 +719,88 @@ type form struct {
 	at    func(time.Duration) []byte
 }
 
-// play compares the scenario with the project, sets its values, and adds its signals as a
-// task. A mistake is found here, and not when its time comes.
-func (s *Scenario) play(t *Twin) error {
-	c := compiler{store: t.store, left: t.limits.ScenarioBytes}
+// fit compares the scenario with a project, puts its values over the start values, and makes its
+// signals. A mistake is found here, and not when its time comes. What does not fit is an error, or
+// is left out and in the report when strict is false.
+func (s *Scenario) fit(g *program, c *content, strict bool) error {
+	k := compiler{store: g.store, left: c.limits.ScenarioBytes}
+	left := func(what, name string, err error) error {
+		if strict || errors.Is(err, ErrLimit) {
+			return misfit(what, err)
+		}
+		m := Missing{Name: name, For: what, Why: err.Error()}
+		c.report.Missing = append(c.report.Missing, m)
+		return c.said(m.Name+m.For, m.Why)
+	}
+	data := map[key][]byte{} // of the areas, with a key without a place
+	for _, a := range g.content.Areas {
+		data[key{area: a.Area, db: a.DB}] = a.Data
+	}
 	seen := map[key]bool{}
-	for _, g := range s.values {
-		v, err := t.settable(g.name)
+	for _, x := range s.values {
+		v, err := g.settable(x.name)
 		if err == nil && seen[v.key] {
-			err = twice(g.name)
+			err = twice(x.name)
 		}
 		var b []byte
 		if err == nil {
 			seen[v.key] = true
-			b, err = c.literal(v, g.name, g.value)
-		}
-		if err == nil {
-			err = t.srv.WriteSpans(v.span(b))
+			b, err = k.literal(v, x.name, x.value)
 		}
 		if err != nil {
-			return misfit("values", err)
+			if err := left("values", x.name, err); err != nil {
+				return err
+			}
+			continue
 		}
+		span := v.span(b)
+		to := data[key{area: v.area, db: v.db}][span.Start:]
+		if span.Mask != nil {
+			to[0] = to[0]&^span.Mask[0] | span.Data[0]&span.Mask[0]
+			continue
+		}
+		copy(to, span.Data)
 	}
-	if len(s.signals) == 0 {
-		return nil
-	}
-	if len(s.signals) > t.limits.Values {
-		return fmt.Errorf("%w: %d signals, and Limits.Values is %d", ErrLimit, len(s.signals), t.limits.Values)
+	if len(s.signals) > c.limits.Values {
+		return fmt.Errorf("%w: %d signals, and Limits.Values is %d", ErrLimit, len(s.signals), c.limits.Values)
 	}
 	clear(seen)
-	forms := make([]form, len(s.signals))
 	for i := range s.signals {
-		g := &s.signals[i]
-		v, err := t.settable(g.symbol)
+		x := &s.signals[i]
+		v, err := g.settable(x.symbol)
 		if err == nil && seen[v.key] {
-			err = twice(g.symbol)
+			err = twice(x.symbol)
 		}
+		var f form
 		if err == nil {
 			seen[v.key] = true
-			forms[i], err = c.form(g, v)
+			f, err = k.form(x, v)
 		}
 		if err != nil {
-			return misfit(fmt.Sprintf("signal %d", i+1), err)
+			if err := left(fmt.Sprintf("signal %d", i+1), x.symbol, err); err != nil {
+				return err
+			}
+			continue
+		}
+		g.signals = append(g.signals, f)
+	}
+	return nil
+}
+
+// begin adds the signals as a task, and the faults. New calls it with t.mu held.
+func (s *Scenario) begin(t *Twin) error {
+	if s == nil {
+		return nil
+	}
+	if len(s.signals) > 0 {
+		t.tasks = append(t.tasks, &Task{t: t, name: scenarioTask, order: orderSignals, period: s.cycle, on: true})
+	}
+	for i, f := range s.faults {
+		if err := t.setFaultLocked(f, nil); err != nil {
+			return misfit(fmt.Sprintf("fault %d", i+1), err)
 		}
 	}
-	_, err := t.add(&Task{t: t, name: scenarioTask, order: orderSignals, period: s.cycle, play: forms})
-	return err
+	return nil
 }
 
 func twice(name string) error {

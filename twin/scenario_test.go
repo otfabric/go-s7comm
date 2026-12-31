@@ -149,7 +149,7 @@ func TestParseScenarioErrors(t *testing.T) {
 		`{}`: `version ""`, `{"version": 2}`: `version "2"`, `{"version": "1"}`: "a number expected", `{"version": 1.0}`: `version "1.0"`,
 		`{"version": 1} 2`: "after the end", `{"version": 1}}`: "after the end", `{"version": 1}` + "\x00": "after the end",
 		`{"version": 1, "version": 1}`: `"version" is there twice`, `{"version": 1, "Version": 1}`: `"Version" is not known`, `{"version": 1, "": 1}`: `"" is not known`,
-		"{\n\"version\": 1,\n\"faults\": [],\n\n\"values\": {}}\n\n": `line 3: "faults" is not known`, `{"version": 1, "persistent": {}}`: "not known", `{"version": 1, "methods": []}`: "not known",
+		"{\n\"version\": 1,\n\"methods\": [],\n\n\"values\": {}}\n\n": `line 3: "methods" is not known`, `{"version": 1, "persistent": {}}`: "not known", `{"version": 1, "methods": []}`: "not known",
 		`{"version": 1, "cycle": 5}`: "a time such as", `{"version": 1, "cycle": "5"}`: "no time", `{"version": 1, "cycle": "999us"}`: "less than 1ms", `{"version": 1, "cycle": "0s"}`: "zero",
 		`{"version": 1, "cycle": "-1s"}`: "not in", `{"version": 1, "cycle": "876001h"}`: "not in", `{"version": 1, "cycle": "9999999h"}`: "no time", `{"version": 1, "cycle": "1.0000000001s"}`: "parts of a nanosecond",
 		`{"version": 1, "values": []}`: "an object expected", `{"version": 1, "values": {"a": null}}`: "one value expected", `{"version": 1, "values": {"a": [1]}}`: "one value expected", `{"version": 1, "values": {"a": {}}}`: "one value expected",
@@ -364,8 +364,8 @@ const everyForm = `{"version": 1, "cycle": "7ms", "values": {"D.z": 5}, "signals
 	{"symbol": "D.t", "form": "toggle", "every": "14ms"}]}`
 
 // 100 runs have the same bytes after each move of the clock, and the same events with the
-// same numbers. The digest is also the same on arm64, amd64 and 386. The moves are of random lengths in half of the runs, which
-// changes nothing.
+// same numbers. The digest is also the same on arm64, amd64 and 386. The moves are of random
+// lengths in half of the runs, which changes nothing.
 func TestScenarioIsDeterministic(t *testing.T) {
 	src := db("D", "a : LReal; b : LReal; c : LReal; d : LReal; e : LReal; f : LReal; g : Int; h : Int; i : Int; t : Bool; x : LReal; y : Int; z : Int;")
 	p, m := read(t, src), numbered(project.FamilyS71500, "D")
@@ -475,6 +475,7 @@ func FuzzParseScenario(f *testing.F) {
 		f.Add(fmt.Appendf(nil, `{"version": 1, "values": {"D.a": %s}, "signals": [{"symbol": "D.a", "form": "counter", "from": 0, "to": %[1]s, "step": 1, "every": "1s"}, {"symbol": "D.b", "form": "counter", "from": %[1]s, "to": 1, "step": %[1]s, "every": "1s"}]}`, number))
 	}
 	f.Add([]byte(`{"version": 1, "values": {"D.t": "1.5s", "D.s": "x", "D.d": "2026-01-31T08:00:00Z"}}`))
+	f.Add([]byte(`{"version": 1, "faults": [{"name": "a", "kind": "refuse", "code": "0x03", "symbols": ["D.a", "D"], "operations": ["read"], "from": "1s", "until": "2s"}, {"name": "b", "kind": "delay", "delay": "1s", "areas": ["M", "DB"], "after": 1, "times": 2}, {"name": "c", "kind": "restart", "from": "1h"}, {"name": "d", "kind": "stop", "from": "1s"}, {"name": "e", "kind": "unreachable", "until": "1s"}]}`))
 	p, m := read(f, db("D", "a : LReal; b : Real; c : Int; d : Date_And_Time; e : USInt; f : LInt; g : Int; h : Word; i : ULInt; t : Time; s : String[4]; z : Bool;")), numbered(project.FamilyS71500, "D")
 	f.Fuzz(func(t *testing.T, b []byte) {
 		s, err := twin.ParseScenario(b, twin.ScenarioLimits{})
@@ -484,7 +485,7 @@ func FuzzParseScenario(f *testing.F) {
 			}
 			return
 		}
-		tw, err := twin.New(p, m, twin.Options{Scenario: s, Simulated: true})
+		tw, err := twin.New(p, m, twin.Options{Scenario: s, Simulated: true, CPUState: true, Limits: twin.Limits{Steps: 200_000}})
 		if err != nil {
 			if !errors.Is(err, twin.ErrScenario) && !errors.Is(err, twin.ErrLimit) {
 				t.Error(err)

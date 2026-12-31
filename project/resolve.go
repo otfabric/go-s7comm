@@ -394,6 +394,9 @@ type Variable struct {
 	// Member is the declaration that the variable comes from, also for an element
 	// of an array. It is nil in a block that is declared of an array.
 	Member *Member
+	// Retain says that it is declared as retentive, or something around it is. The keywords
+	// RETAIN and NON_RETAIN of the block are not in it.
+	Retain bool
 }
 
 // Variables returns every value of a block, in the order of the declaration, with
@@ -520,6 +523,7 @@ type place struct {
 	unclear bool         // something around it has a start value for all of it
 	by      int          // which of walker.given has that, or has the declaration with it
 	element bool         // it is the element of an array, for which the start value in the declaration is not
+	retain  bool         // it is retentive
 }
 
 // members walks a list of members. It returns false when the caller has stopped.
@@ -530,6 +534,7 @@ func (w *walker) members(ms []Member, in place) bool {
 		from, of.list = in.list.member(i)
 		of.at += from
 		of.starts = w.below(in.starts, m.Name, 0)
+		of.retain = in.retain || m.Retain
 		w.enter(step{name: m.Name})
 		if !w.typ(&m.Type, m, of) {
 			return false
@@ -554,7 +559,7 @@ func (w *walker) typ(t *Type, m *Member, in place) bool {
 	index := make([]int, len(t.Dimensions))
 	for i, d := range t.Dimensions {
 		if d.Text != "" {
-			return w.yield(Variable{Type: *t, From: StartFromUnclear, Member: m}, in.at)
+			return w.yield(Variable{Type: *t, From: StartFromUnclear, Member: m, Retain: in.retain}, in.at)
 		}
 		index[i] = d.Low
 	}
@@ -634,7 +639,7 @@ func (w *walker) one(t *Type, m *Member, in place) bool {
 		w.given = w.given[:len(w.given)-1]
 		return more
 	}
-	v := Variable{Type: *t, From: StartFromNone, Member: m}
+	v := Variable{Type: *t, From: StartFromNone, Member: m, Retain: in.retain}
 	if s, by := w.start(in); s != nil {
 		v.Start, v.From = s.Text, w.given[by].from
 	} else if in.unclear {

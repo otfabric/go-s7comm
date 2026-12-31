@@ -35,6 +35,16 @@ func TestWorkAtTheEnd(t *testing.T) {
 	}
 }
 
+// After Close no request has a fault, and no event comes: the server can still ask for one
+// while it ends.
+func TestDecideAfterTheEnd(t *testing.T) {
+	tw := &Twin{closed: true, limits: Limits{}.filled(), faults: []*fault{{Fault: Fault{Name: "f", Kind: FaultSilence}, phase: phaseIn, begun: true}}}
+	var state any
+	if f := tw.decide(server.FaultRequest{Operation: server.OperationRead, State: &state}); f.Kind != 0 || tw.observer.number != 0 || state != nil {
+		t.Errorf("%+v, %d events", f, tw.observer.number)
+	}
+}
+
 // The time of a step can be over in the moment in which it returns: then it has returned.
 func TestGiveUpTooLate(t *testing.T) {
 	tw := &Twin{}
@@ -58,11 +68,11 @@ func TestSignalsKeepOneList(t *testing.T) {
 	if err := srv.RegisterDB(1, make([]byte, 2), server.AreaOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	tw := &Twin{store: &store{srv: srv}}
 	f := form{value{key: key{area: server.AreaDB, db: 1, size: 2}}, func(time.Duration) []byte { return []byte{1, 2} }}
-	k := &Task{t: tw, name: "a", on: true, play: []form{f, f}}
+	tw := &Twin{srv: srv, has: &program{signals: []form{f, f}}}
+	k := &Task{t: tw, name: "a", on: true}
 	for range 3 {
-		s := &Step{t: tw, task: k, cancel: func() {}, left: make(chan struct{})}
+		s := &Step{t: tw, task: k, has: tw.has, cancel: func() {}, left: make(chan struct{})}
 		s.playSignals()
 		if len(k.spans) != 2 || s.err != nil {
 			t.Errorf("%d spans, %v", len(k.spans), s.err)
@@ -97,7 +107,7 @@ func TestWithoutGoroutineNumbers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tw := &Twin{store: &store{srv: srv}, limits: Limits{}.filled(), budget: time.Hour, began: time.Now(), wake: make(chan struct{}, 1), closers: map[uint64]bool{}, self: func() uint64 { return 0 }}
+		tw := &Twin{srv: srv, limits: Limits{}.filled(), budget: time.Hour, began: time.Now(), wake: make(chan struct{}, 1), turn: make(chan struct{}, 1), closers: map[uint64]bool{}, self: func() uint64 { return 0 }}
 		events := make(chan error, 1)
 		tw.observer = observer{most: 1, fn: func(Event) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -147,7 +157,7 @@ func TestCloseWithoutGoroutineNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tw := &Twin{store: &store{srv: srv}, limits: Limits{}.filled(), simulated: true, closers: map[uint64]bool{}, self: func() uint64 { return 0 }}
+	tw := &Twin{srv: srv, limits: Limits{}.filled(), simulated: true, closers: map[uint64]bool{}, self: func() uint64 { return 0 }}
 	entered, release := make(chan struct{}), make(chan struct{})
 	tw.observer = observer{most: 1, fn: func(Event) { close(entered); <-release }}
 	tw.ctx, tw.cancel = context.WithCancel(context.Background())

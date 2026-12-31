@@ -32,6 +32,11 @@ var (
 	ErrStillRunning = errors.New("twin: still running")
 	// ErrClosed: the twin is closed.
 	ErrClosed = errors.New("twin: closed")
+	// ErrReplaced: a simulated restart, or another project, came while the function of
+	// [Twin.Do] ran, and nothing of it was applied.
+	ErrReplaced = errors.New("twin: the project or its values were replaced during the step")
+	// ErrFault: a fault that cannot be, or that does not fit the project.
+	ErrFault = errors.New("twin: fault")
 	// ErrScenario: a scenario is not well formed, or does not fit the project.
 	ErrScenario = errors.New("twin: scenario")
 	// ErrTask: a task cannot be added, or [Twin.Do] has no function.
@@ -61,8 +66,10 @@ type Options struct {
 	Areas AreaSizes
 	// CodePage returns the byte of a character in a CHAR or STRING. No export names the
 	// code page. Without this function a start value with a character outside ASCII is not
-	// understood, and a step can neither get nor set one. Only [New] calls it, for the
-	// characters of the start values and for all up to U+FFFF.
+	// understood, and a step can neither get nor set one. [New] calls it, for the
+	// characters of the start values and for all up to U+FFFF, and [Twin.ChangeProject] and
+	// [Twin.SetFault] for the start values of another project. The last two can be called at
+	// the same time.
 	CodePage func(rune) (byte, bool)
 	// ZeroUnknown makes the bytes of a start value zero that is not understood, and lists
 	// it in [Report].Unused. Without it there is no twin.
@@ -71,6 +78,14 @@ type Options struct {
 	// say how many there are, also when no recording shows that a CPU of its family does.
 	// Then an event says so. See the package documentation.
 	BlockLengths bool
+	// CPUState makes the controller tell its CPU state, STOP or RUN, also when no recording
+	// shows that a CPU of its family answers that question. Then an event says so. See
+	// [Twin.SetCPUState].
+	CPUState bool
+	// Retentive says which markers, timers and counters keep their values in a simulated
+	// restart ([Twin.SimulateRestart]). That is in the hardware configuration, which is not in the
+	// exports. The zero value is none of them.
+	Retentive Retentive
 	// Scenario is behaviour without Go code; nil is none.
 	Scenario *Scenario
 	// Simulated lets time pass in [Twin.Advance] only. Without it the time is that since
@@ -99,6 +114,13 @@ type AreaSizes struct {
 	Timers, Counters         int
 }
 
+// Retentive is how much of the areas M, T and C is retentive, counted from the first marker
+// byte, timer and counter on. What an area does not have is left out.
+type Retentive struct {
+	Markers          int // in bytes
+	Timers, Counters int
+}
+
 // Limits bound what a twin takes. A field that is not positive is the default.
 type Limits struct {
 	Blocks     int // data blocks of the project, also those that are left out; 10,000
@@ -120,6 +142,10 @@ type Limits struct {
 	// signal of a scenario counts as one in each cycle.
 	Steps  int
 	Events int // that wait for Options.Events; 1024
+
+	Faults     int // that are set, whether they are there now or not; 1000
+	FaultNames int // in Symbols of all faults together; 1000
+	Projects   int // of faults that change the project and have not come; 10
 }
 
 func (l Limits) filled() Limits {
@@ -127,7 +153,8 @@ func (l Limits) filled() Limits {
 		field *int
 		usual int
 	}{{&l.Blocks, 10_000}, {&l.BlockBytes, 16 << 20}, {&l.AreaBytes, 1 << 20}, {&l.Unused, 100_000}, {&l.ReportBytes, 64 << 20},
-		{&l.Tasks, 1000}, {&l.Values, 100_000}, {&l.Bytes, 16 << 20}, {&l.ScenarioBytes, 16 << 20}, {&l.Steps, 10_000_000}, {&l.Events, 1024}} {
+		{&l.Tasks, 1000}, {&l.Values, 100_000}, {&l.Bytes, 16 << 20}, {&l.ScenarioBytes, 16 << 20}, {&l.Steps, 10_000_000}, {&l.Events, 1024},
+		{&l.Faults, 1000}, {&l.FaultNames, 1000}, {&l.Projects, 10}} {
 		if *f.field <= 0 {
 			*f.field = f.usual
 		}
@@ -146,6 +173,27 @@ type Report struct {
 	// Unused are the start values that were not understood. Zeros are there. It is empty
 	// without Options.ZeroUnknown.
 	Unused []Unused
+	// Assumed are the data blocks of which the export does not say whether their values are
+	// retentive. Then they are not: a simulated restart gives them their start values.
+	Assumed []Assumed
+	// Missing are the names that the project does not have, after [Twin.ChangeProject]: of
+	// the values and signals of the scenario, and of faults. What is for them does nothing.
+	// [New] and [Twin.SetFault] return an error instead.
+	Missing []Missing
+}
+
+// Assumed is something about a data block that the export does not say.
+type Assumed struct {
+	Name string
+	Why  string
+}
+
+// Missing is a name that the project does not have, or whose value does not fit its type
+// there.
+type Missing struct {
+	Name string
+	For  string // such as "signal 3", or the name of a fault
+	Why  string
 }
 
 // Omitted is a data block or a PLC tag that the twin does not have.
@@ -207,25 +255,33 @@ func (e *IncompleteError) Unwrap() error { return ErrIncomplete }
 // Twin is a simulated controller. Its methods may be called by several goroutines, and by
 // the functions of the program that it calls.
 type Twin struct {
-	*store
-	report    Report
+	srv       *server.Server
+	made      *maker
 	limits    Limits
 	simulated bool
 	budget    time.Duration
-	began     time.Time          // in real time
 	ctx       context.Context    // ends with Close
 	cancel    context.CancelFunc // of ctx
 	wake      chan struct{}      // another task has a next step
+	turn      chan struct{}      // another fault begins or ends next, in real time
 	self      func() uint64      // goroutine, or what a test has for it
 
-	// mu guards all that follows, the tasks and the steps. The server's lock is taken
-	// with mu held, and no other. No function of the program runs with mu held, and no method
-	// of its errors and panics either, so nothing here makes a text of one.
+	// mu guards all that follows, the tasks, the steps and the faults. The server's locks
+	// are taken with mu held, and never mu with one of them. No function of the program runs
+	// with mu held, and no method of its errors and panics either, so nothing here makes a
+	// text of one.
 	mu       sync.Mutex
+	has      *program      // that clients see
+	began    time.Time     // the time zero in real time
 	now      time.Duration // in simulated time
+	until    time.Duration // where Advance goes
 	moving   bool          // Advance runs
 	tasks    []*Task       // in the order in which they were added, with those of Do
 	onces    int           // of tasks, those of Do
+	faults   []*fault      // in the order in which they were set
+	stop     bool          // what SetCPUState said
+	shown    bool          // the server shows STOP
+	gone     bool          // the server cannot be reached
 	waits    *worker       // for a step; nil when there is none
 	active   int           // goroutines of the twin
 	closed   bool
@@ -238,101 +294,56 @@ type Twin struct {
 // Nothing listens yet: use [Twin.Server] for that. Close the twin when it is no longer
 // needed.
 //
-// The error matches [ErrIncomplete], [ErrLimit] or [ErrOptions]; or it is one of
+// The error matches [ErrIncomplete], [ErrLimit], [ErrScenario] or [ErrOptions]; or it is one of
 // [project.Project.Layout], for a manifest that does not fit the project, or of package
 // server.
 func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
-	if p == nil {
-		return nil, fmt.Errorf("%w: no project", ErrOptions)
-	}
 	if o.Budget < 0 {
 		return nil, fmt.Errorf("%w: a Budget of %v", ErrOptions, o.Budget)
 	}
 	if o.Budget == 0 {
 		o.Budget = DefaultBudget
 	}
-	c := &content{limits: o.Limits.filled()}
-	c.left = c.limits.ReportBytes
-	if err := c.place(p, m); err != nil {
+	made := newMaker(m, o)
+	has, err := made.first(p, m)
+	if err != nil {
 		return nil, err
 	}
-	if err := c.reach(p, o.Areas); err != nil {
-		return nil, err
-	}
-	if err := c.start(p, o.CodePage); err != nil {
-		return nil, err
-	}
-	if len(c.report.Unused) > 0 && !o.ZeroUnknown {
-		return nil, &IncompleteError{c.report.Unused}
-	}
-	if o.Identity == (model.DeviceInfo{}) {
-		o.Identity = model.DeviceInfo{OrderNumber: Name, SystemName: Name, ModuleName: Name, ModuleType: Name}
-	}
-	var family project.Family
-	if m != nil {
-		family = m.Family
-	}
-	lengths := families[family].lengths.recorded
-
 	s, err := server.New(o.Server)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
-	if err := c.fill(s, o.Identity, lengths || o.BlockLengths); err != nil {
+	if err := made.fill(s, has); err != nil {
 		return nil, err
 	}
-	t := &Twin{store: newStore(s, p, c, o.CodePage), report: c.report, limits: c.limits, simulated: o.Simulated, budget: o.Budget, began: time.Now(), wake: make(chan struct{}, 1), self: goroutine, closers: map[uint64]bool{}}
-	t.observer = observer{fn: o.Events, most: c.limits.Events}
+	t := &Twin{srv: s, made: made, has: has, limits: made.limits, simulated: o.Simulated, budget: o.Budget, began: time.Now(),
+		wake: make(chan struct{}, 1), turn: make(chan struct{}, 1), self: goroutine, closers: map[uint64]bool{}}
+	t.observer = observer{fn: o.Events, most: t.limits.Events}
 	t.ctx, t.cancel = context.WithCancel(context.Background())
-	if o.Scenario != nil {
-		if err := o.Scenario.play(t); err != nil {
-			t.cancel()
-			return nil, errors.Join(err, s.Close())
-		}
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !lengths && o.BlockLengths {
-		of := "a CPU of a family that is not given"
-		if family != "" {
-			of = "an " + string(family)
+	for _, x := range []struct {
+		assumed bool
+		what    string
+	}{{made.lengths && !made.known.lengths.recorded, "it tells the length of its data blocks, lists them and says how many there are"}, {made.state && !made.known.state.recorded, "it tells its CPU state"}} {
+		if x.assumed {
+			t.happenedLocked(Event{Kind: BehaviourAssumed, Text: x.what + "; no recording shows that " + made.familyName() + " does"})
 		}
-		t.happenedLocked(Event{Kind: BehaviourAssumed, Text: "it tells the length of its data blocks, lists them and says how many there are; no recording shows that " + of + " does"})
+	}
+	if made.state {
+		_ = s.SetCPUState(model.CPUStateRun, t.stampLocked()) // it is a state, and the time is in its range
+	}
+	if err := o.Scenario.begin(t); err != nil {
+		t.closed = true
+		t.cancel()
+		return nil, errors.Join(err, s.Close())
 	}
 	if !t.simulated {
-		t.active++
+		t.active += 2
 		go t.drive()
+		go t.watch()
 	}
 	return t, nil
-}
-
-// fill puts the content into a server, and closes the server when that fails.
-func (c *content) fill(s *server.Server, identity model.DeviceInfo, lengths bool) error {
-	if err := c.give(s, identity, lengths); err != nil {
-		return errors.Join(err, s.Close())
-	}
-	return nil
-}
-
-func (c *content) give(s *server.Server, identity model.DeviceInfo, lengths bool) error {
-	for _, b := range c.blocks {
-		if err := s.RegisterDB(b.layout.Number, b.data, server.AreaOptions{ReadOnly: b.readOnly}); err != nil {
-			return fmt.Errorf("twin: %s: %w", b.layout.Block, err)
-		}
-	}
-	for _, a := range c.areas {
-		if err := s.RegisterArea(a.area, make([]byte, a.size), server.AreaOptions{}); err != nil {
-			return fmt.Errorf("twin: the area %s: %w", a.area, err)
-		}
-	}
-	if err := s.SetIdentity(identity); err != nil {
-		return fmt.Errorf("%w: Identity: %w", ErrOptions, err)
-	}
-	if !lengths {
-		return nil
-	}
-	blocks, err := c.infos()
-	return errors.Join(err, s.SetBlocks(blocks))
 }
 
 // Server returns the server of the controller: serve clients with [server.Server.Serve] or
@@ -340,14 +351,17 @@ func (c *content) give(s *server.Server, identity model.DeviceInfo, lengths bool
 // [server.Server.Write].
 func (t *Twin) Server() *server.Server { return t.srv }
 
-// Report says what of the project the twin does not have, or has with less. Look at it before you rely on
-// the values.
+// Report says what of the project the twin does not have, or has with less. Look at it before
+// you rely on the values. After [Twin.ChangeProject] it is about the other project.
 func (t *Twin) Report() Report {
-	return Report{slices.Clone(t.report.Omitted), slices.Clone(t.report.Limited), slices.Clone(t.report.Unused)}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r := &t.has.report
+	return Report{slices.Clone(r.Omitted), slices.Clone(r.Limited), slices.Clone(r.Unused), slices.Clone(r.Assumed), slices.Clone(r.Missing)}
 }
 
-// Now returns the time since [New]: where [Twin.Advance] has moved the clock to, or in real
-// time what has passed.
+// Now returns the time since [New], or since the last simulated restart: where [Twin.Advance]
+// has moved the clock to, or in real time what has passed.
 func (t *Twin) Now() time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()

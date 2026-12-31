@@ -177,3 +177,65 @@ DATA_BLOCK B { S7_Optimized_Access := 'FALSE' } READ_ONLY STRUCT a : Int := 9; E
 		})
 	}
 }
+
+// TestTwinReferenceClientsFaults has what clients that others wrote make of a fault that comes
+// with their write, and whether the write took effect. The next client is served as before.
+func TestTwinReferenceClientsFaults(t *testing.T) {
+	refs := referenceClients(t)
+	source := func(text string) *project.Project {
+		p, err := project.Read(project.Input{Name: "a.db", Data: []byte("DATA_BLOCK A { S7_Optimized_Access := 'FALSE' } STRUCT " + text + " END_STRUCT; END_DATA_BLOCK")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	m := &project.Manifest{Family: project.FamilyS7300, Blocks: []project.ManifestBlock{{Name: "A", Number: 1}}}
+	src := gentest.Source{Project: source("a : Int := 7;"), Manifest: m}
+	step := func(operation, field string, value any, result any) map[string]any {
+		return map[string]any{"operation": operation, "area": map[string]any{"type": "db", "number": 1}, "offset": 0, field: value, "result": result}
+	}
+	const timeout Outcome = "timeout"
+	for _, tt := range []struct {
+		fault          twin.Fault
+		native, python Outcome
+		holds          []byte // the data block after it
+	}{
+		{twin.Fault{Name: "refused", Kind: twin.FaultRefuse, Code: 0x03}, outcomeRefused, OutcomeWriteProtected, []byte{0, 7}},
+		{twin.Fault{Name: "late", Kind: twin.FaultDelay, Delay: time.Second}, OutcomeSuccess, OutcomeSuccess, []byte{1, 2}},
+		{twin.Fault{Name: "never", Kind: twin.FaultSilence}, timeout, timeout, []byte{0, 7}},
+		{twin.Fault{Name: "done and the answer lost", Kind: twin.FaultLoseAnswer}, timeout, timeout, []byte{1, 2}},
+		{twin.Fault{Name: "disconnected", Kind: twin.FaultDisconnect}, timeout, OutcomeTransportFailure, []byte{0, 7}},
+		{twin.Fault{Name: "disconnected in the answer", Kind: twin.FaultCutAnswer}, timeout, OutcomeTransportFailure, []byte{1, 2}},
+		{twin.Fault{Name: "restart", Kind: twin.FaultRestart}, timeout, OutcomeTransportFailure, []byte{0, 7}},
+		// A client that looks at nothing writes into the other project, and hears that it
+		// worked. Generated code compares the data block before a write (ADR 0004).
+		{twin.Fault{Name: "another project", Kind: twin.FaultProject, Project: source("b : Int := 5;"), Manifest: m}, OutcomeSuccess, OutcomeSuccess, []byte{1, 2}},
+	} {
+		for _, ref := range refs {
+			t.Run(tt.fault.Name+"/"+ref.Name, func(t *testing.T) {
+				t.Parallel() // some of them wait for 5 seconds
+				tw, port := serveTwin(t, src, twin.Options{})
+				fault := tt.fault
+				fault.Operations, fault.Times = []server.Operation{server.OperationWrite}, 1
+				if err := tw.SetFault(fault); err != nil {
+					t.Fatal(err)
+				}
+				want := tt.native
+				if ref.Name == "python" {
+					want = tt.python
+				}
+				area := func(b []byte) []map[string]any {
+					return []map[string]any{{"type": "db", "number": 1, "size": 2, "access": "read-write", "dataBase64": base64.StdEncoding.EncodeToString(b)}}
+				}
+				got := runFixtureIn(t, ref, port, "fault", area([]byte{0, 7}), []map[string]any{step("write", "data", map[string]any{"hex": "0102"}, "accepted")})[0]
+				if got.Outcome != want || tw.FaultCount(fault.Name) != 1 {
+					t.Errorf("%s %s, want %s; the fault came %d times", got.Outcome, got.Error, want, tw.FaultCount(fault.Name))
+				}
+				after := runFixtureIn(t, ref, port, "after", area(tt.holds), []map[string]any{step("read", "length", 2, map[string]any{"hex": hex.EncodeToString(tt.holds)})})[0]
+				if after.Outcome != OutcomeSuccess || after.BytesHex != hex.EncodeToString(tt.holds) {
+					t.Errorf("the next client: %s %s %s, want %x", after.Outcome, after.Error, after.BytesHex, tt.holds)
+				}
+			})
+		}
+	}
+}

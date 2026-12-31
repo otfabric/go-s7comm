@@ -20,20 +20,27 @@ import (
 	"github.com/otfabric/go-s7comm/server"
 )
 
-// store has the values of a project in a server, by their names.
+// store knows the values of a project by their names, and where they are.
 type store struct {
-	srv   *server.Server
-	p     *project.Project
-	names *project.Names
-	page  *page
+	p       *project.Project
+	names   *project.Names
+	page    *page
+	numbers map[string]int      // of the data blocks that are there, by the name in the project
+	sizes   map[server.Area]int // of the other areas, in bytes
 }
 
-func newStore(s *server.Server, p *project.Project, c *content, codePage func(rune) (byte, bool)) *store {
+func newStore(p *project.Project, c *content, page *page) *store {
+	s := &store{p: p, page: page, numbers: map[string]int{}, sizes: map[server.Area]int{}}
 	layouts := make([]*project.Layout, len(c.blocks))
 	for i, b := range c.blocks {
 		layouts[i] = b.layout
+		s.numbers[b.layout.Block] = b.layout.Number
 	}
-	return &store{s, p, project.NamesOf(layouts...), pageOf(codePage)}
+	for _, a := range c.areas {
+		s.sizes[a.area] = a.size
+	}
+	s.names = project.NamesOf(layouts...)
+	return s
 }
 
 // value is one value of the project with its place.
@@ -106,8 +113,8 @@ func (s *store) tag(g *project.Tag) (value, error) {
 	if k.area == server.AreaTimers || k.area == server.AreaCounters {
 		k.at = project.Offset(at.start * 8)
 	}
-	if _, err := s.srv.Read(k.area, 0, k.at.Byte(), k.size); err != nil {
-		return value{}, err // Report has it
+	if size := s.sizes[k.area]; k.at.Byte()+k.size > size {
+		return value{}, fmt.Errorf("the area %s has %d bytes, and Report has the tag: %w", k.area, size, server.ErrOutOfRange)
 	}
 	return value{key: k, typ: e, base: g.Type.Base()}, nil
 }
@@ -119,8 +126,9 @@ func isMarker(ms []project.Member, m *project.Member) bool {
 	return n > 1 && m == &ms[n-1] && m.Name == marker.Name && m.Type.Of == "" && plctype.Text(m.Type) == marker.Type
 }
 
-// get returns the value that the controller has now, as the Go type of package typed.
-func (s *store) get(name string, as reflect.Type) (any, error) {
+// get returns the value that the controller has now, as the Go type of package typed. read
+// reads the bytes.
+func (s *store) get(name string, as reflect.Type, read func(key) ([]byte, error)) (any, error) {
 	v, err := s.find(name)
 	if err != nil {
 		return nil, err
@@ -128,7 +136,7 @@ func (s *store) get(name string, as reflect.Type) (any, error) {
 	if v.typ.Type != as {
 		return nil, bad(name, fmt.Errorf("it is a %s, which is %s in Go and not %s", v.base, v.typ.Go, as))
 	}
-	b, err := s.srv.Read(v.area, v.db, v.at.Byte(), v.size)
+	b, err := read(v.key)
 	if err == nil && v.typ.Bool() {
 		return b[0]>>v.at.Bit()&1 == 1, nil
 	}

@@ -64,6 +64,21 @@ jobs:
           go-version: "1.26.x"
       - run: make generate-check
 
+  # An arm64 processor can add a product without rounding it first. The digests of
+  # package twin notice that, and only there (TESTING.md, "Simulated controller").
+  twin-arm64:
+    name: Simulated controller (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - name: Check the processor
+        run: test "$(go env GOARCH)" = arm64
+      - run: go test -race -count=1 ./twin/...
+
   # go-ci gates the total; this gates each package (COVER_PKG_MIN).
   coverage-floor:
     name: Per-package coverage
