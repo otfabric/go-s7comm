@@ -157,7 +157,12 @@ func TestPollEnds(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					err = PollExample(ctx, s, v, func(time.Time, int, []Result) error { n++; return nil })
+					err = PollExample(ctx, s, v, func(_ time.Time, _ int, results []Result) error {
+						if n++; len(results) != len(v) {
+							t.Errorf("round %d is reported with %d outcomes", n, len(results))
+						}
+						return nil
+					})
 					took = time.Since(start)
 				}()
 				time.Sleep(tt.after)
@@ -203,6 +208,47 @@ func TestPollStale(t *testing.T) {
 			t.Errorf("requests: %q", log)
 		}
 	})
+}
+
+// The time of a round, or the session, ends while Read asks for the access level. The
+// round has outcomes by then: the application gets them, ErrStale included, and the
+// error of poll has why it ended and what the application said.
+func TestPollOutcomesWithAnError(t *testing.T) {
+	for name, want := range map[string]error{"time": context.DeadlineExceeded, "connection": ErrDisconnected} {
+		for _, says := range []error{nil, errEnough} {
+			t.Run(fmt.Sprint(name, " ", says), func(t *testing.T) {
+				p := ints(2)
+				polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+					p.change(func() {
+						p.names[1] = "Other"
+						delete(p.values, "1.101")
+						p.answered = func(request, payload string) string {
+							if request == "level" {
+								if name == "connection" {
+									_ = s.transport.Close()
+								}
+								time.Sleep(time.Minute)
+							}
+							return payload
+						}
+					})
+					var got []Result
+					n := 0
+					err := PollExample(t.Context(), s, v, func(_ time.Time, _ int, results []Result) error {
+						n++
+						got = results
+						return says
+					})
+					if n != 1 || len(got) != 2 || !errors.Is(got[0].Err, ErrStale) || !isRefusal(got[1].Err) {
+						t.Errorf("%d reports, %s", n, outcomes(got))
+					}
+					if !errors.Is(err, want) || !isRefusal(err) || errors.Is(err, errEnough) != (says != nil) {
+						t.Error(err)
+					}
+				})
+			})
+		}
+	}
 }
 
 // Known limit: it is no subscription. A value that changes and changes back

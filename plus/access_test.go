@@ -650,6 +650,50 @@ func TestWithoutAccessInterrupted(t *testing.T) {
 	}
 }
 
+// replied is a context that holds a request between its reply and the end of its wait,
+// until the session is over.
+type replied struct {
+	context.Context
+	asked, ended <-chan struct{}
+}
+
+func (c replied) Done() <-chan struct{} {
+	select {
+	case <-c.asked:
+		<-c.ended
+	default:
+	}
+	return c.Context.Done()
+}
+
+// A CPU that refuses the level and is gone. When the session is over by the time that
+// the refusal is looked at, the error is why it ended, and not the second refusal. The
+// first is beside it.
+func TestLevelRefusedAndGone(t *testing.T) {
+	const tries = 100
+	for range tries {
+		asked := make(chan struct{})
+		s := opened(t, pinned(), func(c *cpu) {
+			r := c.expect(wire.FuncGetVarSubStreamed)
+			close(asked)
+			c.reply(r, refused)
+		})
+		first := &RefusedError{Request: "first"}
+		needed, err := newBrowser(s).needsLogin(replied{t.Context(), asked, s.Done()}, first)
+		if needed {
+			t.Fatal("no level says so")
+		}
+		if err == nil {
+			continue // the session was not yet over
+		}
+		if want := s.Err().Error() + "; before that: " + first.Error(); !errors.Is(err, ErrDisconnected) || !errors.Is(err, first) || err.Error() != want {
+			t.Errorf("%v; want %s", err, want)
+		}
+		return
+	}
+	t.Errorf("the session was never over in time, in %d tries", tries)
+}
+
 // Nothing but the requests of this package is sent to a CPU that needs a login:
 // no request for a challenge, and no other session.
 func TestNothingElseIsTriedWithoutAccess(t *testing.T) {

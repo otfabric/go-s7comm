@@ -66,7 +66,7 @@ When the CPU refuses to say, or answers with something that is no level, there i
 
 **This module does not log in.** It has no parameter, field or option for a password, and when a CPU wants one it tries nothing else: no session key, no older form of login, no classic S7comm.
 
-`Browse` and `Read` ask for the level when the CPU refused and gave nothing good beside it. `ErrAuthenticationRequired` says that it advertises `AccessNone`, and no more. It comes from that level only: no code of a refusal is taken for a missing login, and at any other level, or when the level is not known, the refusal stands alone. It is always added to what the CPU answered and takes the place of nothing, so `errors.Is` and `errors.As` find each of these:
+`Browse` and `Read` ask for the level when the CPU refused, or showed neither a block nor a tag, and gave nothing good beside it. `ErrAuthenticationRequired` says that it advertises `AccessNone`, and no more. It comes from that level only: no code of a refusal is taken for a missing login, and at any other level, or when the level is not known, the refusal stands alone. It is always added to what the CPU answered and takes the place of nothing, so `errors.Is` and `errors.As` find each of these:
 
 | Situation | In the error of the call | In the `Err` of each variable, block or area | Result |
 |---|---|---|---|
@@ -124,7 +124,7 @@ if listed, missing := program.ListedBlocks(); listed != plus.ListingFull {
 | `Listing` | What it says | What it does not say |
 |---|---|---|
 | `ListingFull` | All that the CPU listed is there and understood | That the CPU listed everything |
-| `ListingPartial` | A part of what the CPU listed was refused or is not understood. The error beside it has each part with its reason | |
+| `ListingPartial` | Not all that was asked for is known: a part was refused or is not understood. The error beside it has each part with its reason | That there is something in that part: `Browse` asks every CPU for the same areas, and one that is refused may have no tags |
 | `ListingEmpty` | The CPU gave its list, and nothing is in it | That there is nothing |
 
 What a CPU does not list it does not mention either: whether something is hidden cannot be told from the answer, and nothing here concludes that, nor anything about access. So a CPU that lists no block and shows tags gives a `Program` with `ListingEmpty` for the blocks and no error, at every access level (`TestBrowseLimitationHiddenBlocks`). Only when there is neither a block nor a tag does `Browse` fail, with `ErrEmptyProgram`, and the `Program` comes with the error. The names of code blocks are all that this module asks for, so a missing interface is no missing part.
@@ -205,7 +205,7 @@ There is no function for it: a loop around `Read` in the application is short, a
 
 - **A round is one `Read`,** with its time and an outcome for each variable. There is one round at a time.
 - **No burst.** When a round and what is done with it take longer than the interval, the rounds that were due meanwhile are left out and counted, and not made up for. So a slow application makes the polling slower. Results do not pile up, since nothing is kept but the round that is worked on.
-- **It ends** with the context, with the session, or when the application says so. It does not open a session or browse again. After `ErrStale`, the application decides.
+- **It ends** with the context, with the session, or when the application says so. When `Read` gives an error and outcomes, the application gets the outcomes first, so that an `ErrStale` in them is not lost. It does not open a session or browse again. After `ErrStale`, the application decides.
 - **A round has a time limit.** A CPU that does not answer would hold it for as long as the connection lasts. After the limit the session is still open, and the next request waits for the late reply.
 
 **It is no subscription.** A value that changes and changes back between two rounds is not seen (`TestPollLimitationChangeBetweenRounds`). And each round has the [limits of `Read`](#when-the-program-of-the-cpu-changes), the best-effort check included: repeating it makes them no smaller (`TestPollLimitationChangedBackInARound`).

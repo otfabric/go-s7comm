@@ -27,7 +27,8 @@ const (
 // poll reads the variables every interval, the first time at once, and gives
 // report each round: when it began, how many were left out before it, and the
 // outcome for each variable. It ends with the error of report, of ctx, of Read or
-// of the session.
+// of the session. An error of Read can come with outcomes, such as plus.ErrStale for
+// one variable: report gets them before poll ends, and both errors are returned.
 //
 // report runs between two rounds, so there is never more than one round. When a
 // round and its report take longer than the interval, the rounds that were due
@@ -39,10 +40,10 @@ func poll(ctx context.Context, session *plus.Session, variables []*plus.Variable
 		round, cancel := context.WithTimeout(ctx, roundLimit)
 		results, err := session.Read(round, variables...)
 		cancel()
-		if err != nil {
+		if err != nil && results == nil {
 			return err
 		}
-		if err := report(began, missed, results); err != nil {
+		if err := errors.Join(err, report(began, missed, results)); err != nil {
 			return err
 		}
 		due, missed = due.Add(interval), 0

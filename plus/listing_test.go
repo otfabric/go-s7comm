@@ -5,9 +5,11 @@ package plus
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // What a CPU listed, how much of it is known, and which part is not. An empty list is
@@ -128,11 +130,56 @@ func TestListingManyParts(t *testing.T) {
 		t.Errorf("%d parts; those without a name in the text are to be as they came", len(parts))
 	}
 	text := err.Error()
-	if len(text) > maxNamedParts*(2*maxPartName+200) || !strings.HasSuffix(text, "\nand 4900 more") || strings.Count(text, "\n") != maxNamedParts {
+	if limit := maxNamedParts * (maxPartName + len("...: ") + len(ErrProtocol.Error()) + len("\n")); len(text) > limit+len("and 4900 more") || !strings.HasSuffix(text, "\nand 4900 more") || strings.Count(text, "\n") != maxNamedParts {
 		t.Errorf("%d octets: ...%s", len(text), text[max(0, len(text)-100):])
 	}
 	p.Blocks[0].Type.Members = members[:maxNamedParts]
 	if _, err = p.ListedBlocks(); strings.Contains(err.Error(), "more") {
 		t.Error("speaks of more parts, and has none")
+	}
+}
+
+// The name of a part is cut as a whole, and is written for the first parts only. A CPU
+// that sends long names, one in the other, and many parts gets no more memory for it.
+func TestListingLongNames(t *testing.T) {
+	const levels = 20
+	members := make([]Member, 1<<16)
+	for i := range members {
+		members[i] = Member{Name: strings.Repeat("ü", 50), Err: ErrProtocol}
+	}
+	in := &Type{Members: members}
+	for range levels {
+		in = &Type{Members: []Member{{Name: strings.Repeat("s", 300), Struct: in}}}
+	}
+	p := &Program{Blocks: []Block{{Class: ClassDataBlock, Name: "x" + strings.Repeat("ü", 1000), Type: in}}}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := p.ListedBlocks()
+	runtime.ReadMemStats(&after)
+	// With every name written it is more than 200 MiB.
+	if took := after.TotalAlloc - before.TotalAlloc; took > 40<<20 {
+		t.Errorf("%d MiB allocated for %d parts", took>>20, len(members))
+	} else {
+		t.Logf("%d KiB allocated for %d parts", took>>10, len(members))
+	}
+	lines := strings.Split(err.Error(), "\n")
+	name, _, _ := strings.Cut(lines[0], ": ")
+	if !strings.HasPrefix(name, `data block "xüü`) || !strings.HasSuffix(name, "...") || len(name) > maxPartName+len("...") || !utf8.ValidString(name) {
+		t.Errorf("%d octets: %s", len(name), name)
+	}
+
+	// A name that is not too long is there to its end, at any depth.
+	p = &Program{Blocks: []Block{{Class: 0, Name: "D", Type: &Type{Members: []Member{{Name: "a", Struct: &Type{Members: []Member{{Name: "b", Struct: &Type{Members: []Member{{Name: "c", Err: ErrProtocol}}}}}}}}}}}}
+	if _, err := p.ListedBlocks(); !strings.HasPrefix(err.Error(), `class 0 "D", member "a", member "b", member "c": `) {
+		t.Error(err)
+	}
+}
+
+// A technology object that is no data block has no type here, and counts as listed.
+func TestListingTechnologyObject(t *testing.T) {
+	p := &Program{Blocks: []Block{{Class: ClassTechnologyObject, Name: "T"}}}
+	if got, err := p.ListedBlocks(); got != ListingFull || err != nil {
+		t.Error(got, err)
 	}
 }
