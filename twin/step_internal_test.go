@@ -140,3 +140,28 @@ func TestWithoutGoroutineNumbers(t *testing.T) {
 		}
 	})
 }
+
+// Without numbers, Close from outside does not take itself for Options.Events, which hangs.
+func TestCloseWithoutGoroutineNumbers(t *testing.T) {
+	srv, err := server.New(server.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := &Twin{store: &store{srv: srv}, limits: Limits{}.filled(), simulated: true, closers: map[uint64]bool{}, self: func() uint64 { return 0 }}
+	entered, release := make(chan struct{}), make(chan struct{})
+	tw.observer = observer{most: 1, fn: func(Event) { close(entered); <-release }}
+	tw.ctx, tw.cancel = context.WithCancel(context.Background())
+	tw.mu.Lock()
+	tw.happenedLocked(Event{})
+	tw.mu.Unlock()
+	<-entered
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := tw.Close(ctx); !errors.Is(err, ErrStillRunning) {
+		t.Error(err)
+	}
+	close(release)
+	if err := tw.Close(context.Background()); err != nil {
+		t.Error(err)
+	}
+}

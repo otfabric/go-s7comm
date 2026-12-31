@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -477,4 +479,51 @@ func FuzzValue(f *testing.F) {
 			t.Errorf("%s := %q: %x, %v", at.Name, text, b, err)
 		}
 	})
+}
+
+// strconv.ParseFloat reads at most five digits of an exponent. Where that matters, Float has
+// the right number or none, and for all others it is the same.
+func TestFloat(t *testing.T) {
+	small, large := "0."+strings.Repeat("0", 9999)+"1", "1"+strings.Repeat("0", 9999)
+	if f, err := strconv.ParseFloat(small+"e100000000", 64); f != 1 || err != nil {
+		t.Logf("strconv has another answer now: %v, %v", f, err)
+	}
+	for text, want := range map[string]float64{
+		small + "e10000": 1, large + "e-9999": 1, "-" + large + "e-10000": -0.1, "+7": 7, "1.": 1, ".5": 0.5, "0": 0, "-0.0": math.Copysign(0, -1), "000.0e99999999999999999999": 0, "12.50E+3": 12500, "-120.05e-1": -12.005,
+		"1e308": 1e308, "4.9406564584124654e-324": 5e-324, "00000000001e000000000000000000000000002": 100, "1" + strings.Repeat("0", 200_000) + "e-200000": 1,
+	} {
+		if got, err := startval.Float(text, 64); err != nil || got != want || math.Signbit(got) != math.Signbit(want) {
+			t.Errorf("%.40s: %v, %v, want %v", text, got, err, want)
+		}
+	}
+	for text, want := range map[string]error{
+		small + "e100000000": strconv.ErrRange, small + "e99999999999999999999": strconv.ErrRange, large + "e-100000000": strconv.ErrRange, large + "e9223372036854775807": strconv.ErrRange, "1e309": strconv.ErrRange,
+		"": strconv.ErrSyntax, ".": strconv.ErrSyntax, "1e": strconv.ErrSyntax, "1.2.3": strconv.ErrSyntax, "+-1": strconv.ErrSyntax, "e5": strconv.ErrSyntax, "1e5.0": strconv.ErrSyntax,
+	} {
+		if got, err := startval.Float(text, 64); !errors.Is(err, want) {
+			t.Errorf("%.40s: %v, %v", text, got, err)
+		}
+	}
+	for text, want := range map[string]struct {
+		sign, digits string
+		power        int
+		ok           bool
+	}{
+		"1e399": {"", "1", 400, true}, "1e400": {"", "1", 0, false}, "1e-401": {"", "1", -400, true}, "1e-402": {"", "1", 0, false}, "-012.50e3": {"-", "125", 5, true}, "0.00120": {"", "12", -2, true}, "-0e5": {"-", "", 0, true},
+	} {
+		if sign, digits, power, ok := startval.Decimal(text); sign != want.sign || digits != want.digits || power != want.power || ok != want.ok {
+			t.Errorf("%s: %q %q %d %v", text, sign, digits, power, ok)
+		}
+	}
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 20_000 {
+		text := fmt.Sprintf("%d.%de%d", r.Int64N(1000)-500, r.Uint64(), r.IntN(660)-330)
+		for _, size := range []int{32, 64} {
+			got, err := startval.Float(text, size)
+			want, other := strconv.ParseFloat(text, size)
+			if got != want || (err == nil) != (other == nil) {
+				t.Errorf("%s: %v, %v, want %v, %v", text, got, err, want, other)
+			}
+		}
+	}
 }

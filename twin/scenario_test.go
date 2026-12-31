@@ -429,8 +429,51 @@ func TestScenarioIsDeterministic(t *testing.T) {
 	}
 }
 
+// A short file can have a number whose exponent asks for a lot of work, and strconv reads only
+// the first digits of a long exponent. So a number that is far from every float64 is refused
+// before anything is worked out with it, wherever it is.
+func TestNumbersFarFromAFloat64(t *testing.T) {
+	small, large := "0."+strings.Repeat("0", 9999)+"1", "1"+strings.Repeat("0", 9999)
+	far := []string{small + "e100000000", small + "e+99999999999999999999999", "-" + small + "e9223372036854775807", large + "e-100000000", large + "e-99999999999999999999999", large + "e-9223372036854775808",
+		"1e401", "1e-401", "1e309", "1e-400", "1e2147483648", "1e-2147483649", "1e99999999999999999999999", small, large, strings.Repeat("9", 1<<19)}
+	fields := []string{`"counter", "from": %s, "to": 1, "step": 1, "every": "1s"`, `"counter", "from": 0, "to": %s, "step": 1, "every": "1s"`, `"counter", "from": 0, "to": 1, "step": %s, "every": "1s"`,
+		`"ramp", "from": 0, "to": %s, "over": "1s"`, `"sine", "min": 0, "max": %s, "period": "1s"`, `"noise", "min": %s, "max": 1, "every": "1s", "seed": 1`}
+	var before, after runtime.MemStats
+	for _, number := range far {
+		for _, field := range fields {
+			src := fmt.Appendf(nil, `{"version": 1, "signals": [{"symbol": "D.r", "form": %s}]}`, fmt.Sprintf(field, number))
+			runtime.ReadMemStats(&before)
+			_, err := twin.ParseScenario(src, twin.ScenarioLimits{})
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, twin.ErrScenario) || !strings.Contains(err.Error(), "too large, or too near to zero") || len(err.Error()) > 300 {
+				t.Errorf("%.40s of %d characters in %.20s: %.300v", number, len(number), field, err)
+			}
+			if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20+20*uint64(len(src)) {
+				t.Errorf("%.40s in %.20s takes %d KiB for %d", number, field, n>>10, len(src)>>10)
+			}
+		}
+		s := scenario(t, `{"version": 1, "values": {"D.r": %s}}`, number)
+		if tw, err := twin.New(read(t, db("D", "r : LReal;")), numbered(project.FamilyS71500, "D"), twin.Options{Scenario: s}); tw != nil || !errors.Is(err, twin.ErrScenario) {
+			t.Errorf("%.40s as a value: %.300v", number, err)
+		}
+	}
+	// These are written in the same way, and are 1, 0 and -0.
+	for number, want := range map[string]float64{small + "e10000": 1, large + "e-9999": 1, "1" + strings.Repeat("0", 100_000) + "e-100000": 1, "0e999999999": 0, "0.000e-99999999999999999999999": 0, "-0.0e+99999999999999999999": math.Copysign(0, -1)} {
+		for _, src := range []string{`"signals": [{"symbol": "D.r", "form": "counter", "from": %s, "to": %[1]s, "step": 1, "every": "1s"}]`, `"values": {"D.r": %s}`} {
+			tw, _ := moved(t, db("D", "r : LReal;"), twin.Options{Scenario: scenario(t, `{"version": 1, `+src+`}`, number)}, "D")
+			advance(t, tw, 0)
+			if got := math.Float64frombits(binary.BigEndian.Uint64(memory(t, tw, server.AreaDB, 1, 8))); got != want || math.Signbit(got) != math.Signbit(want) {
+				t.Errorf("%.40s: %v, want %v", number, got, want)
+			}
+		}
+	}
+}
+
 func FuzzParseScenario(f *testing.F) {
 	f.Add([]byte(everyForm))
+	for _, number := range []string{"0." + strings.Repeat("0", 9999) + "1e100000000", "1" + strings.Repeat("0", 9999) + "e-100000000", "0e999999999", "1e99999999999999999999", "-0"} {
+		f.Add(fmt.Appendf(nil, `{"version": 1, "values": {"D.a": %s}, "signals": [{"symbol": "D.a", "form": "counter", "from": 0, "to": %[1]s, "step": 1, "every": "1s"}, {"symbol": "D.b", "form": "counter", "from": %[1]s, "to": 1, "step": %[1]s, "every": "1s"}]}`, number))
+	}
 	f.Add([]byte(`{"version": 1, "values": {"D.t": "1.5s", "D.s": "x", "D.d": "2026-01-31T08:00:00Z"}}`))
 	p, m := read(f, db("D", "a : LReal; b : Real; c : Int; d : Date_And_Time; e : USInt; f : LInt; g : Int; h : Word; i : ULInt; t : Time; s : String[4]; z : Bool;")), numbered(project.FamilyS71500, "D")
 	f.Fuzz(func(t *testing.T, b []byte) {

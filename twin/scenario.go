@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/otfabric/go-s7comm/internal/startval"
 )
 
 // DefaultCycle is how often a scenario sets its signals when it does not say so.
@@ -392,9 +394,9 @@ func (r *reader) float() (float64, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	f, err := strconv.ParseFloat(n.String(), 64)
-	mantissa, _, _ := strings.Cut(strings.ToLower(n.String()), "e")
-	if err != nil || f == 0 && strings.Trim(mantissa, "-.0") != "" {
+	f, err := startval.Float(n.String(), 64)
+	_, digits, _, _ := startval.Decimal(n.String())
+	if err != nil || f == 0 && digits != "" {
 		return 0, "", fmt.Errorf("%.80s is too large, or too near to zero", n)
 	}
 	return f, n.String(), nil
@@ -524,22 +526,18 @@ func stepsOf(texts [3]string) (n int64, exact bool, err error) {
 // mostDigits bounds the work for the numbers of a counter. Any float64 has fewer.
 const mostDigits = 1000
 
-// decimal returns a number of the file, which a float64 has room for, as digits and a power
-// of ten.
+// decimal returns a number of the file as digits and a power of ten. The number is one that
+// float took, so its power is small.
 func decimal(text string) (digits *big.Int, exponent int, err error) {
-	mantissa, power, _ := strings.Cut(strings.ToLower(text), "e")
-	whole, fraction, _ := strings.Cut(mantissa, ".")
-	all := strings.TrimRight(whole+fraction, "0")
-	zero := strings.Trim(all, "-0") == ""
-	if zero {
-		return new(big.Int), 0, nil // whatever its power
-	}
-	if len(strings.TrimLeft(all, "-0")) > mostDigits {
+	sign, all, power, _ := startval.Decimal(text)
+	if len(all) > mostDigits {
 		return nil, 0, fmt.Errorf("%.20s... has more than %d digits", text, mostDigits)
 	}
-	digits, _ = new(big.Int).SetString(all, 10)
-	exponent, _ = strconv.Atoi(power) // or none
-	return digits, exponent + len(whole) - len(all), nil
+	if all == "" {
+		return new(big.Int), 0, nil
+	}
+	digits, _ = new(big.Int).SetString(sign+all, 10)
+	return digits, power - len(all), nil
 }
 
 var errWide = errors.New("its numbers are too far apart")

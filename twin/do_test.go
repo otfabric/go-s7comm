@@ -277,9 +277,14 @@ func TestDoContext(t *testing.T) {
 		if err := tw.Do(t.Context(), func(*twin.Step) error { return nil }); !errors.Is(err, twin.ErrLimit) || !strings.Contains(err.Error(), "Limits.Tasks") {
 			t.Error(err)
 		}
+		for i, want := range []error{nil, nil, twin.ErrLimit} { // tasks are counted apart
+			if _, err := tw.Every(fmt.Sprint(i), time.Hour, func(*twin.Step) error { return nil }); !errors.Is(err, want) {
+				t.Errorf("task %d: %v", i, err)
+			}
+		}
 		ended, cancel := context.WithCancel(t.Context())
 		cancel()
-		if err := tw.Close(ended); !errors.Is(err, twin.ErrStillRunning) || !strings.Contains(err.Error(), "a function of Do and a function of Do:") {
+		if err := tw.Close(ended); !errors.Is(err, twin.ErrStillRunning) || !strings.Contains(err.Error(), "a function of Do and a function of Do") {
 			t.Error(err)
 		}
 		close(release)
