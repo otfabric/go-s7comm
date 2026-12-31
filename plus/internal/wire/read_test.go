@@ -182,12 +182,20 @@ func FuzzDecodeValues(f *testing.F) {
 		if len(items) != int(n) || len(in) < 5 || !bytes.HasSuffix(in, make([]byte, 4)) {
 			t.Errorf("%x: %d items", in, len(items))
 		}
-		answered := 0
+		// The least that this can take: an error has a number and a return value, a value has
+		// a number, flags and a type. Around them are the return value, two ends of lists, the
+		// integrity id and four octets.
+		least := 1 + 2 + 1 + 4
 		for _, i := range items {
-			if i.Answered {
-				answered++
-			} else if i.Refused != 0 || i.Value.Type != 0 {
-				t.Errorf("%x: %+v", in, i)
+			switch {
+			case !i.Answered:
+				if i.Refused != 0 || i.Value.Type != 0 {
+					t.Errorf("%x: %+v", in, i)
+				}
+			case i.Refused != 0:
+				least += 2
+			default:
+				least += 3
 			}
 			if i.Refused != 0 && (i.Value.Type != 0 || i.Value.Raw != nil) {
 				t.Errorf("%x: an error with a value: %+v", in, i)
@@ -196,8 +204,8 @@ func FuzzDecodeValues(f *testing.F) {
 				t.Errorf("%x: %+v", in, v)
 			}
 		}
-		if answered*3 > len(in) {
-			t.Errorf("%x: %d answers", in, answered)
+		if least > len(in) {
+			t.Errorf("%x: answers that take %d octets", in, least)
 		}
 	})
 }
