@@ -209,7 +209,7 @@ func TestStepsUnderWay(t *testing.T) {
 	for name, change := range map[string]func(*twin.Twin) error{
 		"restart": (*twin.Twin).SimulateRestart,
 		"project": func(tw *twin.Twin) error {
-			return tw.ChangeProject(read(t, db("D", "b : Int; a : Int := 7;")), numbered(project.FamilyS71500, "D"))
+			return tw.ChangeProject(read(t, db("D", "b : Int := 5; a : Int := 7;")), numbered(project.FamilyS71500, "D"))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -249,7 +249,7 @@ func TestStepsUnderWay(t *testing.T) {
 			want := []byte{0, 0, 0, 0}
 			kind := "0s SimulatedRestart"
 			if name == "project" {
-				want, kind = []byte{0, 0, 0, 7}, "0s ProjectChanged"
+				want, kind = []byte{0, 5, 0, 7}, "0s ProjectChanged"
 			}
 			if b := memory(t, tw, server.AreaDB, 1, 4); !bytes.Equal(b, want) {
 				t.Errorf("% x", b)

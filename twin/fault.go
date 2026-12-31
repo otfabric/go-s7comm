@@ -476,13 +476,14 @@ func (t *Twin) edgeLocked() (next edge) {
 		default:
 			continue
 		}
-		switch f.Kind { // these are what happens to the controller
-		case FaultProject:
-			e.order = orderProject
-		case FaultRestart:
-			e.order = orderRestart
-		case FaultStopState:
+		switch { // these are what happens to the controller
+		case f.Kind == FaultStopState:
 			e.order = orderState
+		case !f.moment(): // when a request brings it, only its time begins or ends here
+		case f.Kind == FaultProject:
+			e.order = orderProject
+		default:
+			e.order = orderRestart
 		}
 		if next.f == nil || e.at < next.at || e.at == next.at && e.order < next.order {
 			next = e
@@ -516,13 +517,14 @@ func (t *Twin) passLocked() {
 
 // costLocked is what an edge costs of Limits.Steps.
 func (t *Twin) costLocked(f *fault) int {
-	switch f.Kind {
-	case FaultRestart:
-		return 1 + t.has.bytes>>10 + len(t.tasks) + len(t.faults)
-	case FaultProject:
-		return 1 + f.next.bytes>>10 + len(t.tasks) + len(t.faults)
+	if !f.moment() {
+		return 1
 	}
-	return 1
+	bytes := t.has.bytes
+	if f.Kind == FaultProject {
+		bytes = f.next.bytes
+	}
+	return 1 + bytes>>10 + len(t.tasks) + len(t.faults)
 }
 
 // decide tells the server what happens to a request.

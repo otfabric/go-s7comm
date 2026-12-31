@@ -27,10 +27,17 @@ VAR RETAIN
 END_VAR
 END_DATA_BLOCK`
 
+const tankSignals = `{
+  "version": 1,
+  "signals": [
+    {"symbol": "Tank.Level", "form": "ramp", "from": 20, "to": 80, "over": "60s", "repeat": true}
+  ]
+}`
+
 const tankScenario = `{
   "version": 1,
   "signals": [
-    {"symbol": "Tank.Level", "form": "ramp", "from": 20, "to": 80, "over": "60s"}
+    {"symbol": "Tank.Level", "form": "ramp", "from": 20, "to": 80, "over": "60s", "repeat": true}
   ],
   "faults": [
     {"name": "not now", "kind": "refuse", "code": "0x03", "symbols": ["Tank.Batches"], "operations": ["write"], "from": "20s", "until": "30s"},

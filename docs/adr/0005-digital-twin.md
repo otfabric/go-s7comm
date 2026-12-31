@@ -83,6 +83,8 @@ go-ads has this for TwinCAT ([its ADR 0021](https://github.com/otfabric/go-ads/b
    | Restart | Every connection ends. What stays is in (12) |
    | Another project | Other data blocks, lengths or markers at one moment: what ADR 0004 has to refuse. `server` cannot take away or resize a data block today; it learns to do that |
 
+    Clarified 2026-12-31 while building 3.3, for "Not reachable": the TCP connection of a client is accepted and closed at once, without an answer. It is not refused: the listener goes on. So a client sees a connection that ends, and not one that it does not get.
+
     Clarified 2026-12-31 while building 3.3, for another project:
     - No value is carried over, also no retentive one. Every value is a start value of the other project. What a CPU keeps in a download is not in an export, and (12) does not model a download.
     - It is whole or nothing: a project that `twin.New` would refuse leaves the old one there, with the same error. No request has a part of both. The marker (ADR 0004) is that of the other project.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/otfabric/go-s7comm/project"
 	"github.com/otfabric/go-s7comm/twin"
 )
 
@@ -27,6 +28,21 @@ func TestGuide(t *testing.T) {
 		if source, err := os.ReadFile("../" + x[1]); err != nil || !strings.Contains(string(source), x[2]) {
 			t.Errorf("%s does not have this (%v):\n%s", x[1], err, x[2])
 		}
+	}
+	// Both files of a scenario are whole, and fit the project that the guide begins with.
+	for _, file := range []string{tankSignals, tankScenario} {
+		if !strings.Contains(guide, "```json\n"+file+"\n```") || !strings.Contains(guide, tankSource) {
+			t.Errorf("the guide does not have\n%s", file)
+		}
+		s, err := twin.ParseScenario([]byte(file), twin.ScenarioLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tw, err := twin.New(read(t, tankSource), numbered(project.FamilyS71500, "Tank"), twin.Options{Scenario: s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		shut(t, tw)
 	}
 	for k := twin.FaultRefuse; k <= twin.FaultStopState; k++ {
 		if !strings.Contains(guide, "\n| `"+k.String()+"` | `Fault") {

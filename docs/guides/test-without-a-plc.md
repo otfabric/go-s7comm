@@ -14,7 +14,7 @@ The package is experimental: its API may change in a minor release.
 
 The names, comments and start values of an export can say much about a machine. Look at who can read a repository or a CI log before you put it there.
 
-The example here is a tank:
+The example here is a tank, in a file `Tank.db`:
 
 <!-- twin/example_guide_test.go -->
 ```
@@ -31,6 +31,18 @@ END_DATA_BLOCK
 
 ## For a client in any language
 
+What the values do is in a second file, `scenario.json`. Here the level rises from 20 to 80 in a minute, and begins again:
+
+<!-- twin/example_guide_test.go -->
+```json
+{
+  "version": 1,
+  "signals": [
+    {"symbol": "Tank.Level", "form": "ramp", "from": 20, "to": 80, "over": "60s", "repeat": true}
+  ]
+}
+```
+
 This Go program is the simulated controller, on port 1102 of your own machine:
 
 <!-- twin/example_guide_test.go -->
@@ -46,7 +58,7 @@ This Go program is the simulated controller, on port 1102 of your own machine:
 	log.Fatal(plc.Server().ListenAndServe(context.Background(), "127.0.0.1:1102"))
 ```
 
-[example_guide_test.go](../../twin/example_guide_test.go) has all of it, with the lines that read the two files (`Example_forAnyClient`). A command that needs no Go comes later ([roadmap](../ROADMAP.md#m3-the-twin)).
+[example_guide_test.go](../../twin/example_guide_test.go) has all of it, with the lines that read the two files: put what is in `Example_forAnyClient` into the `main` of a module of your own, with the imports that it uses, and `go get github.com/otfabric/go-s7comm`. Start it where the two files are. A command that needs no Go comes later ([roadmap](../ROADMAP.md#m3-the-twin)).
 
 A client in Python, with [python-snap7](https://github.com/gijzelaerr/python-snap7):
 
@@ -63,18 +75,13 @@ print(snap7.util.get_int(plc.db_read(1, 4, 2), 0))
 plc.disconnect()
 ```
 
-It prints the level, which is another one each time, and 7.
+It prints the level at that moment, between 20 and 80, and 7. Run it again after some seconds and the level is another one.
 
 **Every client that reaches the port reads and writes everything.** Classic S7comm has no login. Keep it on `127.0.0.1`, or in a network of its own.
 
 ## Say what the values do
 
-A scenario is a JSON file. A signal is a value over time:
-
-<!-- twin/example_guide_test.go -->
-```json
-    {"symbol": "Tank.Level", "form": "ramp", "from": 20, "to": 80, "over": "60s"}
-```
+A signal in `scenario.json` is a value over time, as that of `Tank.Level` above. Without `"repeat": true` a ramp stays at its last value.
 
 The forms are `constant`, `steps`, `ramp`, `sine`, `toggle`, `counter` and `noise`. Noise is the same in every run: it depends on its `seed`. A signal is set again every 100 ms, over what a client wrote. All other values keep what a client writes.
 
@@ -82,16 +89,24 @@ A name or a value that does not fit the project is an error before anything runs
 
 ## Let something go wrong
 
-In the scenario, at a time that you know:
+In the scenario, at a time that you know. This is the whole file, in place of the one above:
 
 <!-- twin/example_guide_test.go -->
 ```json
+{
+  "version": 1,
+  "signals": [
+    {"symbol": "Tank.Level", "form": "ramp", "from": 20, "to": 80, "over": "60s", "repeat": true}
+  ],
+  "faults": [
     {"name": "not now", "kind": "refuse", "code": "0x03", "symbols": ["Tank.Batches"], "operations": ["write"], "from": "20s", "until": "30s"},
     {"name": "slow", "kind": "delay", "delay": "2s", "operations": ["read"], "from": "40s", "until": "50s"},
     {"name": "power", "kind": "restart", "from": "5m"}
+  ]
+}
 ```
 
-After a restart the time begins at zero, so this one comes every five minutes.
+The times count from the start of the simulated controller. With this file the Python client above has its write refused from 20 to 30 seconds, and waits 2 seconds for each read from 40 to 50 seconds. After a restart the time begins at zero, so that one comes every five minutes, and the other two again after it.
 
 In a test in Go, now. The next write is done, and its answer never comes:
 
@@ -148,7 +163,7 @@ It does not have the kinds of restart that the CPU families have, a memory reset
 
 ## Another project
 
-`Twin.ChangeProject`, or the fault `FaultProject`, is what a client sees when somebody loads another version of the program: other offsets, lengths or data blocks from one moment to the next, on the connection that it has. A client that looks at nothing goes on, and writes to the wrong place without an error. [Generated code](../../API.md#writes-from-generated-code) compares the length and the layout marker of the data block before a write, and this is how to test that it does.
+`Twin.ChangeProject`, or the fault `FaultProject`, is what a client sees when somebody loads another version of the program: other offsets, lengths or data blocks from one moment to the next, on the connection that it has. A client that looks at nothing goes on, and writes to the wrong place without an error. [Generated code](../../API.md#writes-from-generated-code) compares the length and the layout marker of the data block before a write, and this is how to test that it does. One window stays: S7comm has no request that compares and writes, so when the project changes between the last check and the write, the write is done in the other project ([ADR 0004](../adr/0004-writes-from-generated-code.md#what-this-cannot-prevent)).
 
 **No value is carried over, also no retentive one.** Every value is a start value of the other project. What a real controller keeps in a download depends on things that are not in an export.
 

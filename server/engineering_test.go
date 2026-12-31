@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -209,6 +210,7 @@ func TestEngineeringValuesChangeWhileServing(t *testing.T) {
 				return
 			default:
 				set(v)
+				runtime.Gosched() // the client has its turn on one processor too
 			}
 		}
 	}()
