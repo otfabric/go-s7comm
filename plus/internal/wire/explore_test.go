@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -110,8 +111,8 @@ func TestDecodeMember(t *testing.T) {
 		{"text, inner, numbers swapped", member(19, 0x2A80, "2200 2000"+twoOffsets), Member{Type: 19, Flags: 0x2A80, Length: 32}, ""},
 		{"wide text", member(62, 0x9AC0, "fe00 0001"+twoOffsets), Member{Type: 62, Flags: 0x9AC0, Length: 254}, ""},
 		{"text of length 0", member(19, 0x9AC0, "0000 0200"+twoOffsets), Member{Type: 19, Flags: 0x9AC0}, ""},
-		{"text with other numbers", member(19, 0x9AC0, "0a00 0d00"+twoOffsets), Member{Type: 19, Flags: 0x9AC0}, "numbers 10 and 13"},
-		{"text in the layout of a number", member(19, 0x8AC0, "0a00 0c00"), Member{Type: 19, Flags: 0x8AC0}, "numbers 10 and 12"},
+		{"text with other numbers", member(19, 0x9AC0, "0a00 0d00"+twoOffsets), Member{Type: 19, Flags: 0x9AC0}, "declared length"},
+		{"text in the layout of a number", member(19, 0x8AC0, "0a00 0c00"), Member{Type: 19, Flags: 0x8AC0}, "declared length"},
 		{"array", member(5, 0xAAC0, "0200 0200"+twoOffsets+"feffffff 05000000"),
 			Member{Type: 5, Flags: 0xAAC0, Dimensions: []Dimension{{-2, 5}}}, ""},
 		{"array, inner", member(5, 0x3A80, "0200 0200"+twoOffsets+"01000000 05000000"),
@@ -123,18 +124,18 @@ func TestDecodeMember(t *testing.T) {
 		{"array of the longest wide texts", member(62, 0xAAC0, "fe3f 0080"+twoOffsets+"00000000 02000000"),
 			Member{Type: 62, Flags: 0xAAC0, Length: 0x3FFE, Dimensions: []Dimension{{0, 2}}}, ""},
 		{"array of wide texts with a size in characters", member(62, 0xAAC0, "0400 0600"+twoOffsets+"00000000 02000000"),
-			Member{Type: 62, Flags: 0xAAC0, Dimensions: []Dimension{{0, 2}}}, "numbers 4 and 6"},
+			Member{Type: 62, Flags: 0xAAC0, Dimensions: []Dimension{{0, 2}}}, "declared length"},
 		{"array of two dimensions", member(5, 0xBAC0, "0200 0200"+matrix("06000000 ", "05000000 ffffffff 00000000 00000000 00000000 00000000 ", "03000000 02000000 00000000 00000000 00000000 00000000")),
 			Member{Type: 5, Flags: 0xBAC0, Dimensions: []Dimension{{-1, 2}, {5, 3}}}, ""},
 		{"array of six dimensions, inner", member(5, 0x4A80, "0200 0200"+matrix("40000000 ", noBounds, "02000000 02000000 02000000 02000000 02000000 02000000")),
 			Member{Type: 5, Flags: 0x4A80, Dimensions: []Dimension{{0, 2}, {0, 2}, {0, 2}, {0, 2}, {0, 2}, {0, 2}}}, ""},
 		{"dimensions that do not make the number", member(5, 0xBAC0, "0200 0200"+matrix("07000000 ", noBounds, "03000000 02000000 00000000 00000000 00000000 00000000")),
-			Member{Type: 5, Flags: 0xBAC0}, "array of 7 elements"},
+			Member{Type: 5, Flags: 0xBAC0}, "number of its elements"},
 		{"dimensions whose product wraps", member(5, 0xBAC0, "0200 0200"+matrix("00000000 ", noBounds, "00000080 00000080 00000080 00000080 00000080 00000080")),
-			Member{Type: 5, Flags: 0xBAC0}, "array of 0 elements"},
+			Member{Type: 5, Flags: 0xBAC0}, "number of its elements"},
 		{"a dimension left out", member(5, 0xBAC0, "0200 0200"+matrix("03000000 ", noBounds, "00000000 03000000 00000000 00000000 00000000 00000000")),
-			Member{Type: 5, Flags: 0xBAC0}, "array of 3 elements"},
-		{"no dimension", member(5, 0xBAC0, "0200 0200"+matrix("01000000 ", noBounds, noBounds)), Member{Type: 5, Flags: 0xBAC0}, "array of 1 elements"},
+			Member{Type: 5, Flags: 0xBAC0}, "number of its elements"},
+		{"no dimension", member(5, 0xBAC0, "0200 0200"+matrix("01000000 ", noBounds, noBounds)), Member{Type: 5, Flags: 0xBAC0}, "number of its elements"},
 		{"structure", member(17, 0xCAC0, "0000 0000"+twoOffsets+structID+fourSizes), Member{Type: 17, Flags: 0xCAC0, Struct: 0x9100000F}, ""},
 		{"structure, inner", member(17, 0x5A80, "0000 0000"+twoOffsets+structID+fourSizes), Member{Type: 17, Flags: 0x5A80, Struct: 0x9100000F}, ""},
 		{"array of structures", member(17, 0xDAC0, "0000 0000"+twoOffsets+"01000000 02000000 08000000 08000000"+structID+fourSizes),
@@ -145,6 +146,32 @@ func TestDecodeMember(t *testing.T) {
 			Member{Type: 17, Flags: 0xEAC0, Struct: 0x9100000F, Dimensions: []Dimension{{0, 2}, {0, 3}}}, ""},
 		{"structures in two dimensions, inner", member(17, 0x7A80, "0000 0000"+matrix("06000000 ", noBounds, "03000000 02000000 00000000 00000000 00000000 00000000")+"08000000 08000000"+structID+fourSizes),
 			Member{Type: 17, Flags: 0x7A80, Struct: 0x9100000F, Dimensions: []Dimension{{0, 2}, {0, 3}}}, ""},
+		{"array of texts, inner", member(19, 0x3A80, "0800 0a00"+twoOffsets+"00000000 02000000"),
+			Member{Type: 19, Flags: 0x3A80, Length: 8, Dimensions: []Dimension{{0, 2}}}, ""},
+		{"texts in two dimensions", member(19, 0xBAC0, "0800 0a00"+matrix("06000000 ", noBounds, "03000000 02000000 00000000 00000000 00000000 00000000")),
+			Member{Type: 19, Flags: 0xBAC0, Length: 8, Dimensions: []Dimension{{0, 2}, {0, 3}}}, ""},
+		{"wide texts in two dimensions", member(62, 0xBAC0, "0400 0c00"+matrix("06000000 ", noBounds, "03000000 02000000 00000000 00000000 00000000 00000000")),
+			Member{Type: 62, Flags: 0xBAC0, Length: 4, Dimensions: []Dimension{{0, 2}, {0, 3}}}, ""},
+		{"wide texts in two dimensions with a size in characters", member(62, 0xBAC0, "0400 0600"+matrix("06000000 ", noBounds, "03000000 02000000 00000000 00000000 00000000 00000000")),
+			Member{Type: 62, Flags: 0xBAC0, Dimensions: []Dimension{{0, 2}, {0, 3}}}, "declared length"},
+		{"text longer than there are", member(19, 0x9AC0, "ff00 0101"+twoOffsets), Member{Type: 19, Flags: 0x9AC0}, "declared length"},
+		{"wide text longer than there are", member(62, 0x9AC0, "ff3f 0140"+twoOffsets), Member{Type: 62, Flags: 0x9AC0}, "declared length"},
+		{"array of nothing", member(5, 0xAAC0, "0200 0200"+twoOffsets+"00000000 00000000"), Member{Type: 5, Flags: 0xAAC0}, "dimensions"},
+		{"array up to the last index", member(5, 0xAAC0, "0200 0200"+twoOffsets+"feffff7f 02000000"),
+			Member{Type: 5, Flags: 0xAAC0, Dimensions: []Dimension{{math.MaxInt32 - 1, 2}}}, ""},
+		{"array over the last index", member(5, 0xAAC0, "0200 0200"+twoOffsets+"ffffff7f 02000000"), Member{Type: 5, Flags: 0xAAC0}, "dimensions"},
+		{"array of all numbers there are", member(5, 0xAAC0, "0200 0200"+twoOffsets+"00000080 ffffffff"),
+			Member{Type: 5, Flags: 0xAAC0, Dimensions: []Dimension{{math.MinInt32, math.MaxUint32}}}, ""},
+		{"second dimension over the last index", member(5, 0xBAC0, "0200 0200"+matrix("06000000 ", "00000000 ffffff7f 00000000 00000000 00000000 00000000 ", "03000000 02000000 00000000 00000000 00000000 00000000")),
+			Member{Type: 5, Flags: 0xBAC0}, "dimensions"},
+		{"bound of a dimension that is not there", member(5, 0xBAC0, "0200 0200"+matrix("06000000 ", "00000000 00000000 01000000 00000000 00000000 00000000 ", "03000000 02000000 00000000 00000000 00000000 00000000")),
+			Member{Type: 5, Flags: 0xBAC0}, "dimensions"},
+		{"array of structures over the last index", member(17, 0xDAC0, "0000 0000"+twoOffsets+"ffffff7f 02000000 08000000 08000000"+structID+fourSizes),
+			Member{Type: 17, Flags: 0xDAC0, Struct: 0x9100000F}, "dimensions"},
+		{"structure without a type", member(17, 0xCAC0, "0000 0000"+twoOffsets+"00000000"+fourSizes), Member{Type: 17, Flags: 0xCAC0}, "without the type"},
+		{"structure in the layout of a number", member(17, 0x8AC0, "0000 0000"), Member{Type: 17, Flags: 0x8AC0}, "without the type"},
+		{"number in the layout of a text", member(5, 0x9AC0, "0a00 0c00"+twoOffsets), Member{Type: 5, Flags: 0x9AC0}, "does not fit"},
+		{"text in the layout of a structure", member(19, 0xCAC0, "0a00 0c00"+twoOffsets+structID+fourSizes), Member{Type: 19, Flags: 0xCAC0, Struct: 0x9100000F}, "does not fit"},
 		{"function block", member(21, 0xFAC0, "0000 0000"+twoOffsets+structID+fourSizes+"05000000 06000000"), Member{Type: 21, Flags: 0xFAC0, Struct: 0x9100000F}, ""},
 		{"array of function blocks", member(21, 0x0AC0, "0000 0000"+twoOffsets+structID+fourSizes+noBounds+noBounds+noBounds),
 			Member{Type: 21, Flags: 0x0AC0, Struct: 0x9100000F}, "function block instances"},
@@ -186,7 +213,7 @@ func block(content string) string {
 
 func TestDecodeExplore(t *testing.T) {
 	a, b := member(5, 0x8AC0, "0000 0000"), member(1, 0x8AC0, "0200 0200")
-	want := []Object{{ID: 0x92000001, Class: 511, Names: []string{"A", "Ü"},
+	want := []Object{{ID: 0x92000001, Class: 511, Names: []string{"A", "Ü"}, HasMembers: true, HasNames: true,
 		Members: []Member{{ID: 9, Type: 5, Flags: 0x8AC0, BitFlags: 0x88}, {ID: 9, Type: 1, Flags: 0x8AC0, BitFlags: 0x88}}}}
 	tests := []struct {
 		name, in string
@@ -195,14 +222,17 @@ func TestDecodeExplore(t *testing.T) {
 		{"one block", typeStart + "ab" + block("01000000"+a+b) + "0000 ac" + block("01 41 00 02 c39c 00") + "0000" + typeEnd, want},
 		{"two blocks", typeStart + "ab" + block("01000000"+a) + block(b) + "0000 ac" + block("01 41 00") + block("02 c39c 00") + "0000" + typeEnd, want},
 		{"no integrity id in front", "00 a1 92000001 837f 20 00 ab" + block("01000000"+a+b) + "0000 ac" + block("01 41 00 02 c39c 00") + "0000" + typeEnd + "8105", want},
-		{"no members", typeStart + "ab0000 ac0000" + typeEnd, []Object{{ID: 0x92000001, Class: 511}}},
+		{"no members", typeStart + "ab0000 ac0000" + typeEnd, []Object{{ID: 0x92000001, Class: 511, HasMembers: true, HasNames: true}}},
+		{"no lists", typeStart + typeEnd, []Object{{ID: 0x92000001, Class: 511}}},
+		{"objects in objects", "00 00000003 05 a1 00000001 01 00 00 a1 00000002 01 00 00 a1 00000003 01 00 00 a2 a2 a1 00000004 01 00 00 a2 a2 a1 00000005 01 00 00 a2 00000000",
+			[]Object{{ID: 1, Class: 1}, {ID: 2, Class: 1, Depth: 1}, {ID: 3, Class: 1, Depth: 2}, {ID: 4, Class: 1, Depth: 1}, {ID: 5, Class: 1}}},
 		{"nothing", "00 00000000 05 00000000", nil},
 		{"two objects side by side", "00 00000003 05 a1 00000001 01 00 00 a2 a1 00000002 02 00 05 07 a2 00000000", []Object{{ID: 1, Class: 1}, {ID: 2, Class: 2}}},
 		{"names and numbers", "00 00000003 05 a1 00000003 9358 00 00 a3 8169 0015 02 5859" +
 			"a1 8a0e0001 940e 00 00 a3 8169 0015 04 00410042 a3 9359 0003 0001 a2" + // UTF-16
 			"a1 8a0e0002 940e 00 00 a3 9359 0004 8100 a4 05 00000001 a3 01 0017 00000001 8169 0015 01 41 00 a2" + // a name in a structure is another thing
 			"a2 00000000",
-			[]Object{{ID: 3, Class: 2520, Name: "XY"}, {ID: 0x8A0E0001, Class: 2574, Name: "AB", Number: 1, HasNumber: true}, {ID: 0x8A0E0002, Class: 2574, Number: 128, HasNumber: true}}},
+			[]Object{{ID: 3, Class: 2520, Name: "XY"}, {ID: 0x8A0E0001, Class: 2574, Depth: 1, Name: "AB", Number: 1, HasNumber: true}, {ID: 0x8A0E0002, Class: 2574, Depth: 1, Number: 128, HasNumber: true}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -373,6 +403,14 @@ func FuzzDecodeExplore(f *testing.F) {
 				size += 2 + len(n)
 			}
 			for _, m := range o.Members {
+				for _, d := range m.Dimensions {
+					if d.Count == 0 || int64(d.Lower)+int64(d.Count)-1 > math.MaxInt32 {
+						t.Errorf("%x: %+v", in, m)
+					}
+				}
+				if m.Err == nil && hasMembers(m.Type) != (m.Struct != 0) {
+					t.Errorf("%x: %+v", in, m)
+				}
 				if len(m.Dimensions) > arrayRanks || m.Length != 0 && m.Type != memberString && m.Type != memberWString {
 					t.Errorf("%x: %+v", in, m)
 				}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"unicode/utf16"
 )
 
@@ -38,11 +39,25 @@ const (
 	arrayRanks = 6
 )
 
-// Codes of the two types of members that have a declared length.
+// Codes of the two types of members that have a declared length, with the
+// largest lengths that Siemens documents.
 const (
 	memberString  = 19
 	memberWString = 62
+	maxString     = 254
+	maxWString    = 16382
 )
+
+// hasMembers reports whether a member of the type has members itself, whose
+// type it then has to name: a structure, an instance of a function block, DTL,
+// or one of the IEC counters and timers.
+func hasMembers(typ byte) bool {
+	switch typ {
+	case 17, 21, 30, 31, 67, 68, 69, 70, 71, 72, 73, 74, 75:
+		return true
+	}
+	return false
+}
 
 // Explore returns the request for the object id with everything in it, and
 // for the attributes attrs of each object, or all of them when there are none.
@@ -114,6 +129,8 @@ func DecodeTypeID(payload []byte) (id uint32, refused ReturnValue, err error) {
 type Object struct {
 	ID    uint32
 	Class uint32
+	// Depth is the number of objects that this one is in.
+	Depth int
 	// Name is not checked in any way: quote it before showing it.
 	Name string
 	// Number is that of a block, when HasNumber is set.
@@ -121,9 +138,11 @@ type Object struct {
 	HasNumber bool
 
 	// Members and Names are the two lists of a type object. A member and its
-	// name have the same position in them.
-	Members []Member
-	Names   []string
+	// name have the same position in them. HasMembers and HasNames say that
+	// the list is there, though it may be empty.
+	Members              []Member
+	Names                []string
+	HasMembers, HasNames bool
 	// Err says what of the object is not understood. The other fields are good.
 	Err error
 }
@@ -141,9 +160,22 @@ type Member struct {
 	Length uint16
 	// Struct is the id of the type that the member has, or 0.
 	Struct uint32
-	// Err says what of the member is not understood. The other fields are good.
+	// Err says what of the member is not understood. It is one of the errors
+	// below. The other fields are good, except with ErrLayout.
 	Err error
 }
+
+// What may not be understood of a member. These do not have the numbers of the
+// member, so that a reply full of such members takes no memory for errors.
+var (
+	// ErrLayout marks a member whose fields are not those that its type has.
+	// Length, Dimensions and Struct are then not to be used.
+	ErrLayout     = fmt.Errorf("%w: a member with a layout that does not fit its type", ErrUnsupported)
+	errNoStruct   = fmt.Errorf("%w: a member with members of its own, without the type that has them", ErrUnsupported)
+	errText       = fmt.Errorf("%w: a text whose numbers do not give a declared length", ErrUnsupported)
+	errDimensions = fmt.Errorf("%w: an array whose dimensions do not make sense or do not make the number of its elements", ErrUnsupported)
+	errFBArray    = fmt.Errorf("%w: an array of function block instances: how it gives its dimensions is not known", ErrUnsupported)
+)
 
 // Dimension is one dimension of an array.
 type Dimension struct {
@@ -213,6 +245,7 @@ func (e *explored) object() {
 	}
 	e.push(elemObject)
 	if c.err == nil {
+		o.Depth = len(e.open)
 		e.open = append(e.open, len(e.objects))
 		e.objects = append(e.objects, o)
 	}
@@ -238,16 +271,26 @@ func (e *explored) element() {
 			o.set(id, s, single && !isStruct)
 		}
 	case code == elemMembers:
-		o.Members = append(o.Members, e.memberList()...)
+		o.once(o.HasMembers, "list of members")
+		o.Members, o.HasMembers = append(o.Members, e.memberList()...), true
 	case code == elemNames:
-		o.Names = append(o.Names, e.nameList()...)
+		o.once(o.HasNames, "list of names")
+		o.Names, o.HasNames = append(o.Names, e.nameList()...), true
 	default:
 		c.fail(ErrUnsupported, "element 0x%02X", code)
 	}
 }
 
+// once says that something is there again, which is not understood.
+func (o *Object) once(before bool, what string) {
+	if before && o.Err == nil {
+		o.Err = fmt.Errorf("%w: a second %s", ErrUnsupported, what)
+	}
+}
+
 // set keeps an attribute, or says why it cannot.
 func (o *Object) set(id uint32, s scalar, single bool) {
+	o.once(id == AttrName && o.Name != "" || id == AttrNumber && o.HasNumber, "name or number")
 	switch {
 	case single && id == AttrName && s.typ == typeWString && len(s.raw) <= maxName:
 		o.Name = text(s.raw)
@@ -370,18 +413,26 @@ func decodeMember(c *cursor) Member {
 
 	lengths := [2]uint16{c.le16(), c.le16()}
 	if layout == layoutPlain {
-		m.setLength(c, layout, lengths)
+		m.setLength(layout, lengths)
+		m.checkLayout(layout)
 		return m
 	}
 	c.bytes(8) // offsets
-	var count uint32
 	switch layout {
 	case layoutArray, layoutStructArray:
-		m.Dimensions = []Dimension{{int32(c.le32()), c.le32()}}
+		lower, count := int32(c.le32()), c.le32()
+		m.setDimensions(c, count, Dimension{lower, count})
 	case layoutMatrix, layoutStructs:
 		c.le32() // a lower bound; each dimension has its own below
-		count = c.le32()
-		m.setDimensions(c, count)
+		count := c.le32()
+		var dims [arrayRanks]Dimension
+		for i := range dims {
+			dims[i].Lower = int32(c.le32())
+		}
+		for i := range dims {
+			dims[i].Count = c.le32()
+		}
+		m.setDimensions(c, count, dims[:]...)
 	}
 	switch layout {
 	case layoutStructArray, layoutStructs:
@@ -396,44 +447,51 @@ func decodeMember(c *cursor) Member {
 		c.bytes(8)
 	case layoutFBArray:
 		c.bytes(6*4 + 2*4*arrayRanks)
-		m.refuse(c, "an array of function block instances: how it gives its dimensions is not known")
+		m.refuse(errFBArray)
 	}
-	m.setLength(c, layout, lengths)
+	m.setLength(layout, lengths)
+	m.checkLayout(layout)
 	return m
 }
 
 // refuse says what is not understood of m, unless something else was before.
-func (m *Member) refuse(c *cursor, format string, args ...any) {
-	if c.err == nil && m.Err == nil {
-		m.Err = fmt.Errorf("%w: %s", ErrUnsupported, fmt.Sprintf(format, args...))
+func (m *Member) refuse(err error) {
+	if m.Err == nil {
+		m.Err = err
 	}
 }
 
-// setDimensions reads the bounds and the counts of all dimensions, which come
-// with the last one of the declaration first. count is the number of elements.
-func (m *Member) setDimensions(c *cursor, count uint32) {
-	var dims [arrayRanks]Dimension
-	for i := range dims {
-		dims[i].Lower = int32(c.le32())
+// checkLayout refuses a layout that is for members of another type.
+func (m *Member) checkLayout(layout uint16) {
+	text := m.Type == memberString || m.Type == memberWString
+	switch {
+	case hasMembers(m.Type):
+		if m.Struct == 0 { // as in every layout without a type
+			m.refuse(errNoStruct)
+		}
+	case layout == layoutText && !text, layout >= layoutStruct, layout == layoutFBArray:
+		m.Err = ErrLayout
 	}
-	rank, product, gap := 0, uint64(1), false
-	for i := range dims {
-		n := c.le32()
-		dims[i].Count = n
-		if n == 0 {
+}
+
+// setDimensions sets the dimensions of an array of count elements. dims has
+// the last one of the declaration first, and zeros for those that the array
+// does not have. The last index of each has to be an index too.
+func (m *Member) setDimensions(c *cursor, count uint32, dims ...Dimension) {
+	rank, product, good := 0, uint64(1), c.err == nil
+	for i, d := range dims {
+		if d.Count == 0 {
+			good = good && d.Lower == 0
 			continue
 		}
-		gap = gap || rank != i
+		good = good && rank == i && int64(d.Lower)+int64(d.Count)-1 <= math.MaxInt32
 		rank++
 		if product <= uint64(count) { // so that it cannot wrap
-			product *= uint64(n)
+			product *= uint64(d.Count)
 		}
 	}
-	if c.err != nil {
-		return
-	}
-	if rank == 0 || gap || product != uint64(count) {
-		m.refuse(c, "an array of %d elements whose dimensions do not make that number", count)
+	if !good || rank == 0 || product != uint64(count) {
+		m.refuse(errDimensions)
 		return
 	}
 	m.Dimensions = make([]Dimension, rank)
@@ -446,22 +504,27 @@ func (m *Member) setDimensions(c *cursor, count uint32) {
 // length and the size with the two that stand in front of a text, and which
 // comes first differs between the layouts. So the smaller one is the length,
 // and only when the other one is that size: in characters, or in octets for
-// the elements of an array.
-func (m *Member) setLength(c *cursor, layout uint16, lengths [2]uint16) {
+// the elements of an array. For arrays of more than one dimension no recording
+// shows this: they are taken to be like those of one.
+func (m *Member) setLength(layout uint16, lengths [2]uint16) {
 	if m.Type != memberString && m.Type != memberWString {
 		return
 	}
 	low, high := min(lengths[0], lengths[1]), max(lengths[0], lengths[1])
+	longest := uint16(maxString)
+	if m.Type == memberWString {
+		longest = maxWString
+	}
 	switch layout {
 	case layoutText, layoutArray, layoutMatrix:
 		size := uint32(low) + 2
 		if m.Type == memberWString && layout != layoutText {
 			size *= 2
 		}
-		if uint32(high) == size {
+		if uint32(high) == size && low <= longest {
 			m.Length = low
 			return
 		}
 	}
-	m.refuse(c, "a text with the numbers %d and %d for its length", lengths[0], lengths[1])
+	m.refuse(errText)
 }

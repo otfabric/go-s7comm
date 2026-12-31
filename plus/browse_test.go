@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -72,7 +73,7 @@ func typeWith(id uint32, members ...string) string {
 	all, names := "01000000", ""
 	for i, m := range members {
 		all += m
-		names += fmt.Sprintf("01 %02x 00", 'A'+i)
+		names += fmt.Sprintf("01 %02x 00", 'A'+i%26)
 	}
 	size := func(s string) int { return len(unhex(s)) }
 	s := fmt.Sprintf("00 00000219 05 a1 %08x 837f 20 00 ab %04x %s 0000 ac", id, size(all), all)
@@ -178,8 +179,17 @@ func TestBrowseRecordings(t *testing.T) {
 				t.Errorf("\n got %s\nwant %s", got, tt.want)
 			}
 			for _, m := range b.Type.Members {
-				if want := FlagAccessible | FlagVisible; tt.id != 0x0200401F && tt.id != 0x9205006C && (m.Flags&(want|FlagReadOnly) != want || m.BitFlags&BitFlagRetain != 0) {
-					t.Errorf("%s has flags 0x%04X and 0x%02X, and its settings are the default ones", m.Name, m.Flags, m.BitFlags)
+				want := FlagAccessible | FlagVisible
+				if tt.id == 0x0200401F { // the timer has what a program may not change, or see
+					switch m.Name {
+					case "ST", "RU":
+						want = 0
+					case "ET", "Q":
+						want |= FlagReadOnly
+					}
+				}
+				if m.Flags&(FlagAccessible|FlagVisible|FlagReadOnly) != want || m.BitFlags&BitFlagRetain != 0 {
+					t.Errorf("%s has flags 0x%04X and 0x%02X, want 0x%04X and not retentive", m.Name, m.Flags, m.BitFlags, want)
 				}
 				var refused *RefusedError
 				if m.Err != nil && !errors.As(m.Err, &refused) {
@@ -209,11 +219,17 @@ func TestBrowseReports(t *testing.T) {
 	explore := map[uint32]string{
 		wire.ProgramID: programOf(dataBlock(1) + dataBlock(2) + dataBlock(3) + dataBlock(4) + dataBlock(5) + dataBlock(6) + dataBlock(7) +
 			"a1 8a120001 9412 00 00 a3 8169 0015 02 4642 a3 9359 0003 0001 a2" + // a function block
-			"a1 8a990001 01 00 00 a2" + // of an unknown class
-			"a1 00000007 940e 00 00 a2" + // a data block with another id
-			"a1 8a0e0008 940e 00 00 a3 9359 0003 0009 a2" + // and with another number
+			"a1 8a990001 01 00 00 a3 8169 0015 01 58 a2" + // of an unknown class
+			"a1 00000007 940e 00 00 a3 8169 0015 01 58 a2" + // a data block with another id
+			"a1 8a0e0008 940e 00 00 a3 8169 0015 01 58 a3 9359 0003 0009 a2" + // and with another number
 			"a1 8a0e0009 a378 00 00 a3 8169 0014 00 01 41 a2" + // a technology object whose name is a blob
-			"a1 00000008 a378 00 00 a2"), // and one that is no data block
+			"a1 00000008 a378 00 00 a3 8169 0015 01 58 a2" + // and one that is no data block
+			"a1 8a120002 9412 00 00 a2" + // a function block without a name
+			"a1 8a120003 9412 00 00 a3 8169 0015 00 a2" + // and with an empty one
+			"a1 8a120004 9412 00 00 a3 8169 0015 01 58 a1 8a130009 9413 00 00 a3 8169 0015 01 59 a1 8a13000a 9413 00 00 a2 a2 a2" + // with others in it
+			"a1 8a120004 9412 00 00 a3 8169 0015 01 5a a2" + // with the id of another one
+			"a1 8a0e000a 9412 00 00 a3 8169 0015 01 58 a2" + // and with that of a data block
+			"a1 8a120005 9412 00 00 a3 8169 0015 01 58 a3 8169 0015 01 59 a2"), // and with two names
 		fb + 1:     typeWith(fb+1, intMember(), structMember(fb+2), structMember(fb+3), structMember(fb+2), unknownType, fbArray, bare),
 		fb + 2:     typeWith(fb+2, intMember()),
 		fb + 4:     strings.Replace(typeWith(fb+4, intMember()), "01 41 00", "01 41 00 01 42 00", 1),
@@ -260,11 +276,17 @@ func TestBrowseReports(t *testing.T) {
 		`data block "D6" 6: no type: unexpected S7commPlus data: type 0x92000013 has 1 members and 2 names`,
 		`data block "D7" 7: no type: unexpected S7commPlus data: no type 0x92000014 in the reply for it`,
 		`function block "FB" 1: no type`,
-		`class 1 "" 0: no type: unexpected S7commPlus data: a block of the unknown class 1`,
-		`data block "" 0: no type: unexpected S7commPlus data: a data block with id 0x00000007`,
-		`data block "" 9: A : Int: unexpected S7commPlus data: number 9 for the data block with id 0x8A0E0008`,
+		`class 1 "X" 0: no type: unexpected S7commPlus data: a block of the unknown class 1`,
+		`data block "X" 0: no type: unexpected S7commPlus data: a data block with id 0x00000007`,
+		`data block "X" 9: A : Int: unexpected S7commPlus data: number 9 for the data block with id 0x8A0E0008`,
 		`technology object "" 0: A : Int: unexpected S7commPlus data: unsupported S7commPlus data: attribute 233 in an unknown form`,
-		`technology object "" 0: no type`,
+		`technology object "X" 0: no type`,
+		`function block "" 0: no type: unexpected S7commPlus data: a block without a name`,
+		`function block "" 0: no type: unexpected S7commPlus data: a block without a name`,
+		`function block "X" 0: no type: unexpected S7commPlus data: 2 objects inside the block`,
+		`function block "Z" 0: no type: unexpected S7commPlus data: a block with the id 0x8A120004 of another one`,
+		`function block "X" 0: no type: unexpected S7commPlus data: a function block with id 0x8A0E000A, which is for data blocks`,
+		`function block "Y" 0: no type: unexpected S7commPlus data: unsupported S7commPlus data: a second name or number`,
 		"inputs: no type: " + no, "outputs: no type: " + no, "bit memory: A : Int", "counters: no type: " + no, "timers: no type: " + no,
 	}
 	for i := range max(len(got), len(want)) {
@@ -276,7 +298,7 @@ func TestBrowseReports(t *testing.T) {
 	if members[1].Struct != members[3].Struct {
 		t.Error("two members of one type do not share it")
 	}
-	for i, want := range map[int]string{2: "refused Explore", 4: "unknown type 254", 5: "function block instances", 6: "without a type"} {
+	for i, want := range map[int]string{2: "refused Explore", 4: "unknown type", 5: "function block instances", 6: "without the type"} {
 		if err := members[i].Err; err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("member %d: %v; want %q", i, err, want)
 		}
@@ -352,14 +374,15 @@ func TestBrowseFails(t *testing.T) {
 		want   error
 		ended  bool // the session, with it
 	}{
-		"list refused":         {project{}.serve, nil, false},
-		"list unreadable":      {project{explore: map[uint32]string{3: "00 00000000 05 a2"}}.serve, ErrProtocol, false},
-		"list of nothing":      {project{explore: map[uint32]string{3: "00 00000000 05 00000000"}}.serve, ErrProtocol, false},
-		"list of another":      {project{explore: map[uint32]string{3: "00 00000000 05" + dataBlock(1) + "00000000"}}.serve, ErrProtocol, false},
-		"list with a warning":  {project{explore: map[uint32]string{3: "05" + programOf("")[2:]}}.serve, nil, false},
-		"types nested deeply":  {project{deep, first}.serve, ErrLimit, false},
-		"type that has itself": {project{inItself, first}.serve, ErrLimit, false},
-		"connection lost":      {func(p *cpu) { p.expect(wire.FuncExplore) }, ErrDisconnected, true},
+		"list refused":                    {project{}.serve, nil, false},
+		"list unreadable":                 {project{explore: map[uint32]string{3: "00 00000000 05 a2"}}.serve, ErrProtocol, false},
+		"list of nothing":                 {project{explore: map[uint32]string{3: "00 00000000 05 00000000"}}.serve, ErrProtocol, false},
+		"list of another":                 {project{explore: map[uint32]string{3: "00 00000000 05" + dataBlock(1) + "00000000"}}.serve, ErrProtocol, false},
+		"list with another object beside": {project{explore: map[uint32]string{3: strings.Replace(programOf(""), "a2 00000000", "a2"+dataBlock(1)+"00000000", 1)}}.serve, ErrProtocol, false},
+		"list with a warning":             {project{explore: map[uint32]string{3: "05" + programOf("")[2:]}}.serve, nil, false},
+		"types nested deeply":             {project{deep, first}.serve, ErrLimit, false},
+		"type that has itself":            {project{inItself, first}.serve, ErrLimit, false},
+		"connection lost":                 {func(p *cpu) { p.expect(wire.FuncExplore) }, ErrDisconnected, true},
 		"lost at the first block": {func(p *cpu) {
 			p.reply(p.expect(wire.FuncExplore), programOf(dataBlock(1)))
 			p.expect(wire.FuncGetMultiVariables)
@@ -417,6 +440,13 @@ func TestBrowseTotals(t *testing.T) {
 	}
 	if err := b.fetch(t.Context(), 1); !errors.Is(err, ErrLimit) {
 		t.Errorf("too many types: %v", err)
+	}
+	b = browser{s: opened(t, pinned(), project{explore: map[uint32]string{1: typeWith(1, intMember())}}.serve), types: map[uint32]*browsed{1: {}}, members: maxBrowseMembers - 1}
+	if err := b.fetch(t.Context(), 1); err != nil || b.types[1].err != nil {
+		t.Errorf("as many members as there may be: %v, %v", err, b.types[1].err)
+	}
+	if err := b.fetch(t.Context(), 1); !errors.Is(err, ErrLimit) {
+		t.Errorf("too many members: %v", err)
 	}
 	b = browser{s: s, types: map[uint32]*browsed{1: {}}, octets: maxBrowseOctets}
 	if err := b.fetch(t.Context(), 1); !errors.Is(err, ErrLimit) {
@@ -581,5 +611,204 @@ func TestNames(t *testing.T) {
 		if c.String() != want {
 			t.Errorf("%s, want %s", c, want)
 		}
+	}
+}
+
+// blockWith browses a program with one data block, whose type the CPU answers
+// with reply, and returns the block.
+func blockWith(t *testing.T, reply string) Block {
+	t.Helper()
+	s := opened(t, pinned(), project{map[uint32]string{wire.ProgramID: programOf(dataBlock(1)), 1000: reply}, map[uint32]string{0x8A0E0001: typeID(1000)}}.serve)
+	p, err := s.Browse(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.Blocks[0]
+}
+
+// A reply that is not a type with both of its lists, once, is no type. The
+// object is there in each of these, and can be read.
+func TestBrowseNotAType(t *testing.T) {
+	const members, names = "ab 0014 01000000 09000000 11223344 05 8ac0 08 0000 0000 0000", "ac 0003 01 41 00 0000"
+	object := func(id, class, content string) string { return "a1 " + id + class + " 00 00 " + content + " a2 " }
+	whole := object("000003e8", "837f", members+names)
+	for name, tt := range map[string]struct{ objects, want string }{
+		"no lists":                 {object("000003e8", "837f", ""), "no list"},
+		"no list of names":         {object("000003e8", "837f", "ab0000"), "no list"},
+		"no list of members":       {object("000003e8", "837f", "ac0000"), "no list"},
+		"a data block":             {object("000003e8", "940e", "a3 8169 0015 01 41"), "class 2574"},
+		"with lists and a class":   {object("000003e8", "940e", members+names), "class 2574"},
+		"twice":                    {whole + whole, "twice"},
+		"twice, one in the other":  {object("000003e8", "837f", members+names+whole), "twice"},
+		"two lists of members":     {object("000003e8", "837f", members+"ab0000"+names), "second list of members"},
+		"two lists of names":       {object("000003e8", "837f", members+names+"ac0000"), "second list of names"},
+		"more members than names":  {object("000003e8", "837f", members+"ac0000"), "1 members and 0 names"},
+		"a type with another id":   {object("000003e9", "837f", members+names), "no type"},
+		"nothing, and no error":    {object("000003e8", "837f", "ab0000 ac0000"), ""},
+		"in a container, no error": {object("00000219", "8416", whole), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := blockWith(t, "00 00000219 05 "+tt.objects+"00000000")
+			if tt.want == "" {
+				if b.Err != nil || b.Type == nil {
+					t.Errorf("%+v", b)
+				}
+			} else if b.Type != nil || !errors.Is(b.Err, ErrProtocol) || !strings.Contains(b.Err.Error(), tt.want) {
+				t.Errorf("%+v; want %q", b, tt.want)
+			}
+		})
+	}
+}
+
+// S7CommPlusDriver says that an area without tags has no lists. One without
+// the other is not understood there either.
+func TestBrowseEmptyArea(t *testing.T) {
+	area := func(lists string) string { return "00 00000219 05 a1 90010000 837f 20 00 " + lists + " a2 00000000" }
+	for lists, good := range map[string]bool{"": true, "ab0000 ac0000": true, "ab0000": false, "ac0000": false} {
+		s := opened(t, pinned(), project{explore: map[uint32]string{wire.ProgramID: programOf(""), 0x90010000: area(lists)}}.serve)
+		p, err := s.Browse(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := p.Areas[0]; (a.Err == nil) != good || (a.Type != nil) != good {
+			t.Errorf("%q: %+v", lists, a)
+		}
+	}
+}
+
+// Every type of member in every layout: what is shown without Err is only what
+// a member of the type has.
+func TestBrowseLayouts(t *testing.T) {
+	const (
+		offsets = "0a000000 14000000 "
+		sizes   = "01000000 02000000 03000000 04000000 "
+		other   = "e9030000 " // type 1001
+		one     = "00000000 02000000 "
+		zero    = "00000000 00000000 00000000 00000000 "
+		many    = "00000000 02000000 " + zero + "00000000 00000000 02000000 00000000 " + zero
+	)
+	rest := [16]string{0: offsets + other + sizes + zero + zero + zero + zero + "00000000 00000000", 1: "", 2: offsets, 3: offsets + one, 4: offsets + many, 5: offsets + other + sizes,
+		6: offsets + one + "08000000 08000000 " + other + sizes, 7: offsets + many + "08000000 08000000 " + other + sizes, 15: offsets + other + sizes + "05000000 06000000"}
+	copy(rest[8:15], rest[1:8])
+	// The layouts in which a type is understood.
+	number, text, struc := []int{1, 3, 4, 8, 10, 11}, []int{2, 3, 4, 9, 10, 11}, []int{5, 6, 7, 12, 13, 14, 15}
+	allowed := func(typ DataType) []int {
+		switch name := typ.String(); {
+		case !typ.known():
+			return nil
+		case name == "String" || name == "WString":
+			return text
+		case name == "Struct" || name == "function block" || name == "DTL" || strings.HasPrefix(name, "IEC_"):
+			return struc
+		}
+		return number
+	}
+	var members []string
+	for typ := range 256 {
+		for layout := range rest {
+			lengths := "0400 0600"
+			if DataType(typ).String() == "WString" && layout != 2 && layout != 9 {
+				lengths = "0400 0c00"
+			}
+			members = append(members, fmt.Sprintf("09000000 11223344 %02x %x ac0 08 %s %s", typ, layout, lengths, rest[layout]))
+		}
+	}
+	check := func(first int, list []Member) {
+		for i, m := range list {
+			typ, layout := DataType((first+i)/16), (first+i)%16
+			good := slices.Contains(allowed(typ), layout)
+			if m.DataType != typ || (m.Err == nil) != good {
+				t.Errorf("%s in layout %d: %+v", typ, layout, m)
+			}
+			isStruct, isText := layout == 0 || layout >= 5 && layout <= 7 || layout >= 12, slices.Contains(text, layout) && (typ == 19 || typ == 62)
+			if good && ((m.Struct != nil) != isStruct || (m.Length != 0) != isText || (len(m.Dimensions) > 0) != slices.Contains([]int{3, 4, 6, 7, 10, 11, 13, 14}, layout)) {
+				t.Errorf("%s in layout %d: %+v", typ, layout, m)
+			}
+			if !good && layout != 0 && (m.Struct != nil) && typ.known() {
+				t.Errorf("%s in layout %d has a type: %+v", typ, layout, m)
+			}
+		}
+	}
+	for first := 0; first < len(members); first += 512 {
+		explore := map[uint32]string{wire.ProgramID: programOf(dataBlock(1)), 1000: typeWith(1000, members[first:first+512]...), 1001: typeWith(1001, intMember())}
+		s := opened(t, pinned(), project{explore, map[uint32]string{0x8A0E0001: typeID(1000)}}.serve)
+		p, err := s.Browse(t.Context())
+		if err != nil || p.Blocks[0].Err != nil {
+			t.Fatal(err, p.Blocks[0].Err)
+		}
+		check(first, p.Blocks[0].Type.Members)
+	}
+}
+
+// Members are most of what Browse keeps. A CPU that sends as many as it may, in
+// the forms that take the most, does not make it keep more than this.
+func TestBrowseMemory(t *testing.T) {
+	const budget = 160 // octets for a member, with its name, dimensions and errors
+	heap := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	for name, raw := range map[string]wire.Member{
+		"of an unknown type":            {Type: 254},
+		"an array with six dimensions":  {Type: 5, Dimensions: make([]wire.Dimension, 6)},
+		"something that does not fit":   {Type: 5, Struct: 1000, Err: wire.ErrLayout},
+		"an array of what is not known": {Type: 21, Dimensions: make([]wire.Dimension, 6), Err: wire.ErrUnsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := wire.Object{ID: 1000, Members: make([]wire.Member, 1<<16), Names: make([]string, 1<<16)}
+			for i := range o.Members {
+				o.Members[i], o.Names[i] = raw, "Name"
+			}
+			b := browser{errs: map[error]error{}}
+			before := heap()
+			var types []*browsed
+			for range maxBrowseMembers / len(o.Members) {
+				types = append(types, &browsed{})
+				b.keep(types[len(types)-1], o)
+			}
+			if used := heap() - before; used > maxBrowseMembers*budget {
+				t.Errorf("%d members take %d octets, %d for each", maxBrowseMembers, used, used/maxBrowseMembers)
+			} else {
+				t.Logf("%d MiB, %d octets for each member", used>>20, used/maxBrowseMembers)
+			}
+			if len(b.errs) > 1 {
+				t.Errorf("%d errors", len(b.errs))
+			}
+			runtime.KeepAlive(types)
+			runtime.KeepAlive(o)
+		})
+	}
+}
+
+// A CPU that refuses and is gone: what counts is that the session has ended.
+func TestBrowseRefusedAndGone(t *testing.T) {
+	for range 40 {
+		s := opened(t, pinned(), func(c *cpu) {
+			c.reply(c.expect(wire.FuncExplore), programOf(dataBlock(1)))
+			c.reply(c.expect(wire.FuncGetMultiVariables), refused)
+		})
+		_, err := s.Browse(t.Context())
+		if refused := (*RefusedError)(nil); !errors.Is(err, ErrDisconnected) || errors.As(err, &refused) {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A member can have more than one thing that is missing, or no name.
+func TestBrowseMembersNotComplete(t *testing.T) {
+	refusedType := "0c000000 11223344 15 0ac0 08 0000 0000 00000000 00000000 e9030000" + strings.Repeat("00", 88) // an array of instances
+	reply := strings.Replace(typeWith(1000, refusedType, intMember()), "0006 01 41 0001 42 00", "0005 01 41 00 00 00", 1)
+	b := blockWith(t, reply)
+	if b.Err != nil || len(b.Type.Members) != 2 {
+		t.Fatalf("%+v", b)
+	}
+	array, noName := b.Type.Members[0].Err, b.Type.Members[1].Err
+	if refused := (*RefusedError)(nil); !errors.As(array, &refused) || !errors.Is(array, ErrProtocol) || !strings.Contains(array.Error(), "function block instances") {
+		t.Errorf("the array: %v", array)
+	}
+	if noName == nil || !strings.Contains(noName.Error(), "without a name") {
+		t.Errorf("the member without a name: %v", noName)
 	}
 }

@@ -64,7 +64,7 @@ for _, block := range program.Blocks {
 
 **Look at `Err`** of blocks, areas and members. It says what the CPU refused, or what this module does not understand, and the fields that are filled in are good. An empty result never stands for something that was left out.
 
-A program takes a request for each data block and each type, one after the other. Give `ctx` a deadline that suits the size. When `ctx` ends, `Browse` returns at once and the session goes on; the next `Browse` first waits for the reply that is still under way. `Close` during a `Browse` waits for that reply as well, within `Config.CloseTimeout`.
+A program takes a request for each data block and each type, one after the other. Give `ctx` a deadline that suits the size. When `ctx` ends, `Browse` returns at once and the session goes on; the next `Browse` first waits for the reply that is still under way. The exception is a CPU that does not even take the request: if that is still being written 0.1 s after `ctx` ended, the session ends, because nothing can follow a request that may be half written. The error then matches that of `ctx` and `ErrDisconnected`. `Close` during a `Browse` waits for that reply as well, within `Config.CloseTimeout`.
 
 ### Which CPUs
 
@@ -88,12 +88,12 @@ Every error of `Dial` and `Open` but `ErrConfig` comes in an `OpenError`, which 
 
 ## What this rests on
 
-Four classes of evidence, from strong to weak: recorded traffic of a CPU, a test with an implementation that was written elsewhere, the source of such an implementation, and own tests. **There is no recorded session over TLS, and no test with a CPU.** Of the first class there are only seven replies for browsing, which another project recorded and cut ([provenance](internal/wire/testdata/s7commplus-python/README.md)).
+Four classes of evidence, from strong to weak: recorded traffic of a CPU, an interoperability test with an external implementation, the source of such an implementation, and own tests. **There is no recorded session over TLS, and no test with a CPU.** Of the first class there are only seven replies for browsing, which another project recorded and cut ([provenance](internal/wire/testdata/s7commplus-python/README.md)).
 
 | What | State |
 |---|---|
 | Implementation and life of a session | tested |
-| Interoperability with a simulator | tested |
+| Interoperability with an external simulator | tested; no independent evidence, because of the common origin |
 | Agreement of the decoders | tested with the cases of a related implementation, and with seven recorded replies |
 | Interoperability with a Siemens CPU over S7commPlus | **not verified** |
 
@@ -121,11 +121,12 @@ The implementations are not independent of each other. s7commplus-python, s7comm
 | Function blocks, functions | no | declared | sources |
 | Organization blocks for the program cycle and for cyclic interrupts, data types, technology objects | no | no | sources, own tests |
 | Blocks of another class, such as other organization blocks | no | one made-up class | listed by name, with `Err`: the class is not known |
+| An area without tags | no | no | S7CommPlusDriver says that its type has no lists then. This is the one place where missing lists are not an `Err` |
 | Type of a data block | no | declared, replayed | sources |
 | Scalars: name, type | yes, 25 types in a standard block | declared, 16 types | cases |
 | String, WString with their length | yes | declared as [254] only, replayed | cases |
 | Arrays of one, two and three dimensions, their bounds | yes | **replayed only** | cases |
-| Arrays of String and WString, their length | yes, one dimension | **replayed only** | |
+| Arrays of String and WString, their length | yes, one dimension. **For more dimensions the length is extrapolated** from that | **replayed only** | |
 | Structures, structures in structures | yes | **replayed only** | cases |
 | Arrays of structures, one and two dimensions | yes | **replayed only** | cases |
 | User-defined types | yes, one | **replayed only** | cases. They look like structures: the CPU sends no name for them |
@@ -133,10 +134,11 @@ The implementations are not independent of each other. s7commplus-python, s7comm
 | `DTL` | as a member; not the type itself | the server refuses the type | sources |
 | Members of a structure, which have layouts of their own | scalars and arrays of structures | replayed, the same ones | texts, other arrays and structures: cases, sources |
 | Function block instances | no | no | cases, sources |
-| Arrays of function block instances | no | no | **Not supported.** `Err` says so: the sources do not know how the dimensions are given |
+| Arrays of function block instances | no | no | **Dimensions not supported.** `Err` says so: the sources do not know how the dimensions are given |
 | Arrays of more than three dimensions | no | no | sources, own tests |
 | Inputs, outputs, bit memory, counters, timers | no | the server refuses them | sources, own tests |
-| Settings: accessible, read only, visible, retentive | in the default state only | no | sources |
+| Settings: accessible, read only, visible | yes: the default state in data blocks; in the IEC timer `ST` and `RU` are neither accessible nor visible, `ET` and `Q` are read only | no | the names of the bits: sources |
+| Setting: retentive | never set | no | sources |
 | Refusals | no | yes | own tests |
 
 The bounds, types and lengths in the recordings were compared with the TIA Portal sources of the same blocks, as far as those are public. The recordings are the best evidence here, but of replies only: each request rests on the sources and on what the test server accepts. In the recordings all types were asked for at once. This module asks for one at a time, which keeps each reply small. Both lines of sources have that request, and s7commplus-python says that an S7-1500 with V2.9 and an S7-1200 with V4.7 answer it.
@@ -151,11 +153,12 @@ The bounds, types and lengths in the recordings were compared with the TIA Porta
 ### Not settled
 
 - **Offsets and bit positions** of members are not in the result. The sources disagree on which octets have them for which firmware, and on the distance between the elements of an array of structures. Nothing here needs them.
-- **The settings of a member.** `Flags` and `BitFlags` are what the CPU sent. The names of the four bits come from the sources; the recordings show them in their default state only, so what a changed setting looks like is not confirmed.
+- **The settings of a member.** `Flags` and `BitFlags` are what the CPU sent. The names of the four bits come from the sources; the recordings show them in their default state in data blocks, and changed in four members of an IEC timer, in a way that fits what these members are. No recording shows a setting that somebody changed in a project, nor a retentive member.
 - **The number of the first request that reads.** S7CommPlusDriver begins at 1 and the Python family at 0, and both say that CPUs answer. This module begins at 1. It does not check the number in a reply.
+- **The number after 65535.** Each request has a number of 16 bits. After the last one this module sends 0, as the Python family does; S7CommPlusDriver goes on with 1.
 - **A block without a type.** The sources say that the CPU gives 0 for a block that is only in the load memory, and leave such a block out. Here it is in the list, with `ErrNoType`.
+- **What fits a type.** A member is refused, with `Err`, when it has a layout that members of its type are not known to have: a number with the fields of a structure, or a structure without the id of a type. Double names or numbers of members within a type are not looked for.
 - **Names that are not ASCII.** A CPU sends UTF-8, according to s7commplus-python. Its test server sends UTF-16. This module takes a name with a zero octet for UTF-16. That fits every name of a CPU, but not a name of the test server without one letter below U+0100.
-
 - **The request that deletes the session.** S7CommPlusDriver sends the id of the session, a qualifier and a counter; the Python family sends four zero octets. This module sends the first form, since it names what to delete, as both lines do for a subscription. `Close` waits for the reply, within `Config.CloseTimeout`, logs it, and closes the connection whatever it says. If a CPU does not take the request, the session may keep its place in the CPU until the CPU notices that the connection is gone.
 - **Keep-alive.** No source has a message with which a client keeps a session alive. This module uses the keep-alive of TCP (`Config.KeepAlive`), and reads the system events that a CPU sends by itself. Whether a CPU ends a session in which nothing is asked for a long time is not known. If it does, there are two ways: a harmless read at an interval, once there are reads, or what a recording shows TIA Portal or a panel to do.
 - **Empty COTP data units.** Several S7 clients skip units without data as a keep-alive. go-cotp refuses them, so one would end the session. No recording with one is known.
@@ -185,13 +188,20 @@ Open an issue that describes the recording first, without attaching it. If a sec
 | Name of an object | 1,024 octets; of a member 255, by its layout |
 | All replies to one `Browse` | 64 MiB |
 | Types in one `Browse` | 16,384 |
+| Members in one `Browse`, of all types together | 524,288, which take up to 80 MiB, and their names more |
 | Types inside each other | 32. A type that has itself as a member is over it |
 | Opening | `Config.OpenTimeout`, 10 s by default |
 | Closing | `Config.CloseTimeout`, 2 s by default |
 
 Every length is compared with the octets that are there before it is used. Data that arrives in the clear behind the reply that starts TLS ends the opening.
 
-`Browse` fails with `ErrLimit` when a program is over a limit, and does not give a part of it. It does not expand arrays or shared types, so the result grows with the replies and not with what is declared. A program that walks it and expands them should have a limit of its own.
+What happens above a limit of `Browse`:
+
+- **The session ends** when a message is over 4 MiB.
+- **`Browse` fails** with `ErrLimit`, gives no part of the program, and the session goes on: the limits for one `Browse`, types inside each other, and every limit in the list of the blocks but the length of a name.
+- **One item has an `Err`**: a type whose reply has too many members, names or objects, or too many levels in it, and a block with a name that is too long.
+
+`Browse` does not expand arrays or shared types, so the result grows with the replies and not with what is declared. A program that walks it and expands them should have a limit of its own.
 
 `Info.Device`, all names from `Browse` and the text of a system event come from the CPU as they are. Quote them before you show them.
 

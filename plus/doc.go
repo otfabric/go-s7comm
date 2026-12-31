@@ -24,7 +24,8 @@
 //
 // Siemens has published no specification of S7commPlus. This package was
 // tested with a test server and with cases for its decoders, both from other
-// projects, and with a few recorded replies of a CPU that one of them has
-// published. It was not tested with a CPU, and no recorded TLS session of a CPU
-// was available. The README says what each part rests on.
+// projects, which share their ancestry, and with seven recorded replies of one
+// CPU that one of them has published. Whether those came over TLS is not known.
+// It was not tested with a CPU, and no recorded TLS session of a CPU was
+// available. The README says what each part rests on.
 package plus

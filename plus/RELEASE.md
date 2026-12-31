@@ -18,5 +18,5 @@ The first version: a session over TLS, and browsing in it. It does not read or w
 
 ### Known limits
 
-- Not tested with a CPU, and there is no recorded TLS session of one to test with. The types were tested with replies of one CPU that another project recorded. [README.md](README.md#what-this-rests-on) says what each part rests on.
+- Not tested with a CPU, and there is no recorded TLS session of one to test with. The types were tested with seven replies of one CPU that another project recorded; whether they came over TLS is not known. [README.md](README.md#what-this-rests-on) says what each part rests on.
 - Arrays of function block instances are listed without their dimensions, and the names of user-defined types are not known. Offsets are not in the result: the sources disagree on them.

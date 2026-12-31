@@ -62,7 +62,7 @@ Recorded traffic that anybody may use: a handful of captures of S7-1200 and S7-1
    Writes of values come after all of these, with an ADR of their own. Program blocks, firmware, protection settings, start and stop: never under this roadmap.
 9. **A server side only for what clients were seen to do.** The twin of M3 gets an S7commPlus face for slices 1 to 3, tested with s7commplus-python's and s7commplus-go's clients. It is our own code, so what it shows is that our client and our server agree with those clients, and no more.
 10. **The harness gets a second suite.** `s7commplus`, with its own capabilities and fixtures, beside `classic`. Adapters: s7commplus-python (server, and client against our twin) first. An adapter of the classic suite is `skip-unsupported` here.
-11. **Every claim names its class.** With this plan, S7commPlus will have own tests and independent implementations, and **no recorded device traffic over TLS and no test with a CPU**. The feature matrix says exactly that, by slice. The documents ask users for reports and recordings, as go-ads does.
+11. **Every claim names its class.** With this plan, S7commPlus will have own tests and interoperability tests with external implementations, which share their ancestry and so are no independent evidence, and **no recorded device traffic over TLS and no test with a CPU**. The feature matrix says exactly that, by slice. The documents ask users for reports and recordings, as go-ads does. (Wording corrected on 2026-12-31: this said "independent implementations". The decision is unchanged.)
 
 ### What the maintainer decides
 

@@ -8,15 +8,13 @@ import "fmt"
 // number that the CPU sends. String has its name in TIA Portal.
 type DataType uint8
 
-const typeStruct DataType = 17
-
 // dataTypes has the numbers that a source names and that TIA Portal has a type
 // for. Two of them are Bool: 1 is one bit, and 40 is a whole octet, as an
 // optimized block has it.
 var dataTypes = map[DataType]string{
 	1: "Bool", 2: "Byte", 3: "Char", 4: "Word", 5: "Int", 6: "DWord", 7: "DInt", 8: "Real",
 	9: "Date", 10: "Time_Of_Day", 11: "Time", 12: "S5Time", 14: "Date_And_Time",
-	typeStruct: "Struct", 19: "String", 20: "Pointer", 21: "function block", 22: "Any",
+	17: "Struct", 19: "String", 20: "Pointer", 21: "function block", 22: "Any",
 	23: "Block_FB", 24: "Block_FC", 25: "Block_DB", 26: "Block_SDB", 28: "Counter", 29: "Timer",
 	30: "IEC_COUNTER", 31: "IEC_TIMER", 40: "Bool",
 	48: "LReal", 49: "ULInt", 50: "LInt", 51: "LWord", 52: "USInt", 53: "UInt", 54: "UDInt", 55: "SInt",

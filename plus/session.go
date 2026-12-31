@@ -36,6 +36,11 @@ const (
 
 	keepAliveInterval = 10 * time.Second
 	keepAliveCount    = 3
+
+	// writeGrace is what a request that is being written gets after its context
+	// has ended. Without it, a cancel that falls together with a write would
+	// end a session in which nothing is wrong.
+	writeGrace = 100 * time.Millisecond
 )
 
 // Info describes an open session.
@@ -57,10 +62,14 @@ type Info struct {
 // than one goroutine.
 //
 // A session does not reconnect. It ends when Close is called, when the
-// connection is lost, or when the CPU sends something that is not expected.
+// connection is lost, or when the CPU sends something that is not expected,
+// such as a reply with another number or function than that of the request. It
+// also ends when the context of a call ends and its request cannot be written,
+// because the CPU does not read.
 type Session struct {
 	log          *slog.Logger
 	closeTimeout time.Duration
+	writeGrace   time.Duration
 	transport    *tsduConn
 	tls          *tls.Conn // nil until the CPU has agreed to start TLS
 	info         Info
@@ -87,6 +96,7 @@ type Session struct {
 
 // exchange is a request that waits for its reply.
 type exchange struct {
+	function  wire.Function
 	sequence  uint16
 	reply     chan wire.Response // has room for the one reply
 	abandoned bool               // nobody waits any more; whoever receives the reply gives the turn back
@@ -166,6 +176,7 @@ func open(ctx context.Context, conn net.Conn, cfg Config) (*Session, error) {
 	s := &Session{
 		log:          cfg.Logger,
 		closeTimeout: cfg.CloseTimeout,
+		writeGrace:   writeGrace,
 		transport:    newTSDUConn(iso),
 		done:         make(chan struct{}),
 		turn:         make(chan struct{}, 1),
@@ -317,7 +328,7 @@ func (s *Session) fragmentSize() int {
 //
 // A request whose ctx ends is on its way all the same, and there is nothing
 // that calls it back. Its reply is dropped when it comes, and the next request
-// waits for that.
+// waits for that. When it could not even be written, the session ends.
 func (s *Session) request(ctx context.Context, f wire.Function, version byte, build func(uint16) []byte) ([]byte, wire.ReturnValue, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
@@ -329,15 +340,16 @@ func (s *Session) request(ctx context.Context, f wire.Function, version byte, bu
 	case <-ctx.Done():
 		return nil, 0, ctx.Err()
 	}
-	x := &exchange{sequence: s.next(), reply: make(chan wire.Response, 1)}
+	x := &exchange{function: f, sequence: s.next(), reply: make(chan wire.Response, 1)}
 	s.mu.Lock()
 	s.pending = x
 	s.mu.Unlock()
-	for _, frame := range wire.Frames(version, build(x.sequence), s.fragmentSize()) {
-		if _, err := s.tls.Write(frame); err != nil {
-			s.end(readError(err)) // unless the reader has seen a better reason
-			return nil, 0, s.Err()
+	if err := s.write(ctx, wire.Frames(version, build(x.sequence), s.fragmentSize())); err != nil {
+		s.end(readError(err)) // unless there was a better reason before
+		if ended := ctx.Err(); ended != nil {
+			return nil, 0, fmt.Errorf("%w, and with it the session: %w", ended, s.Err())
 		}
+		return nil, 0, s.Err()
 	}
 	reply, err := s.wait(ctx, x)
 	if err != nil {
@@ -346,6 +358,31 @@ func (s *Session) request(ctx context.Context, f wire.Function, version byte, bu
 	<-s.turn
 	value, err := accepted(f, reply)
 	return reply.Payload, value, err
+}
+
+// errHalfWritten ends a session whose CPU does not read.
+var errHalfWritten = fmt.Errorf("%w by this side: the context of a request ended while the CPU did not take it, "+
+	"and nothing can follow a request that may be half written", ErrDisconnected)
+
+// write sends the frames of a request. When ctx ends and they are not through
+// writeGrace later, it ends the session.
+func (s *Session) write(ctx context.Context, frames [][]byte) error {
+	written := make(chan struct{})
+	defer close(written)
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-written:
+		case <-time.After(s.writeGrace):
+			s.end(errHalfWritten)
+		}
+	})
+	defer stop()
+	for _, frame := range frames {
+		if _, err := s.tls.Write(frame); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // wait returns the reply to x, or the reason why there is none.
@@ -430,6 +467,9 @@ func (s *Session) receive(m wire.Message) error {
 	s.in.SetLimit(maxMessage)
 	if x == nil || x.sequence != reply.Sequence {
 		return fmt.Errorf("%w: reply to %s, number %d, that nothing waits for", ErrProtocol, reply.Function, reply.Sequence)
+	}
+	if x.function != reply.Function && !reply.Function.IsError() {
+		return fmt.Errorf("%w: reply to %s in place of %s, with its number %d", ErrProtocol, reply.Function, x.function, reply.Sequence)
 	}
 	if abandoned {
 		<-s.turn
