@@ -845,6 +845,24 @@ func TestReadCost(t *testing.T) {
 		"1 variable of each of 20 blocks, own types":   {own, ownNames, 1, 60},
 		"100 variables of 20 blocks, five of each one": {own, slices.Repeat(ownNames, 5), 5, 60},
 	}
+	// A round in which nothing comes, because every variable is refused, asks for the
+	// level too. That is one more request in each round, and there is nothing to check.
+	t.Run("1 variable that is refused", func(t *testing.T) {
+		p := ints(1)
+		p.level = levelReply(1)
+		clear(p.values)
+		s, program := p.browsed(t)
+		v := variables(t, program, "D1.m0")
+		for range 2 {
+			results, err := s.Read(t.Context(), v...)
+			if err != nil || !isRefusal(results[0].Err) {
+				t.Fatal(outcomes(results), err)
+			}
+			if got := p.requests(); !slices.Equal(got, []string{"1.100", "level"}) {
+				t.Errorf("%q", got)
+			}
+		}
+	})
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			s, program := tt.p.browsed(t)

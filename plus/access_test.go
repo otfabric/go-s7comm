@@ -184,13 +184,24 @@ func checkLogin(t *testing.T, err error, login bool, reason error) {
 	}
 }
 
-// A protected CPU never gives an empty Program without an error, whatever it says
-// about its level.
+// A CPU that refuses the list, shows nothing, or lists its blocks and refuses the rest.
+// The first two are errors at every level. What the CPU did list is always there.
 func TestBrowseWithoutAccess(t *testing.T) {
 	for name, level := range levels {
 		t.Run(name, func(t *testing.T) {
-			for what, list := range map[string]string{"refused": refused, "empty": programOf("")} {
+			asked := []string{"00000003", "90050000", "90060000", "90030000", "90020000", "90010000", "level"}
+			for what, list := range map[string]string{"refused": refused, "empty": programOf(""), "empty with empty areas": programOf("")} {
 				p := &plant{level: level.reply}
+				requests := asked
+				switch what {
+				case "refused":
+					requests = []string{asked[0], "level"}
+				case "empty with empty areas":
+					p.types = map[uint32][]decl{}
+					for _, a := range areas {
+						p.types[a.kind] = nil
+					}
+				}
 				p.answered = func(request, payload string) string {
 					if request == "00000003" {
 						return list
@@ -199,11 +210,21 @@ func TestBrowseWithoutAccess(t *testing.T) {
 				}
 				s := opened(t, slow(), p.serve)
 				program, err := s.Browse(t.Context())
-				if program != nil || err == nil || s.Err() != nil {
+				if (program == nil) != (what == "refused") || err == nil || s.Err() != nil {
 					t.Fatalf("%s: %+v, %v; the session: %v", what, program, err, s.Err())
 				}
-				checkLogin(t, err, level.login, map[string]error{"empty": ErrNoBlocks}[what])
-				if log := p.requests(); !slices.Equal(log, []string{"00000003", "level"}) {
+				if program != nil {
+					for _, a := range program.Areas {
+						if isRefusal(a.Err) != (what == "empty") || errors.Is(a.Err, ErrAuthenticationRequired) != (what == "empty" && level.login) {
+							t.Errorf("%s: %s: %v", what, a.Name, a.Err)
+						}
+					}
+				}
+				checkLogin(t, err, level.login, map[string]error{"empty": ErrEmptyProgram, "empty with empty areas": ErrEmptyProgram}[what])
+				if isRefusal(err) != (what != "empty with empty areas") {
+					t.Errorf("%s: %v", what, err)
+				}
+				if log := p.requests(); !slices.Equal(log, requests) {
 					t.Errorf("%s: requests: %q", what, log)
 				}
 			}
@@ -212,19 +233,15 @@ func TestBrowseWithoutAccess(t *testing.T) {
 			p := oneBlock(decl{name: "x", id: 9, typ: 5})
 			p.level, p.types = level.reply, nil
 			program, err := opened(t, slow(), p.serve).Browse(t.Context())
-			if level.login {
-				if program != nil {
-					t.Errorf("%+v", program)
-				}
-				checkLogin(t, err, true, nil)
-				return
-			}
-			if err != nil {
+			if (err != nil) != level.login {
 				t.Fatal(err)
 			}
-			checkLogin(t, program.Blocks[0].Err, false, nil)
+			if level.login {
+				checkLogin(t, err, true, nil)
+			}
+			checkLogin(t, program.Blocks[0].Err, level.login, nil)
 			for _, a := range program.Areas {
-				checkLogin(t, a.Err, false, nil)
+				checkLogin(t, a.Err, level.login, nil)
 			}
 		})
 	}
@@ -251,17 +268,167 @@ func TestBrowseWithSomeAccess(t *testing.T) {
 	}
 }
 
-// Nothing understood is not nothing allowed.
-func TestBrowseNotUnderstoodIsNotRefused(t *testing.T) {
+// Limitation: a CPU that lists no block and shows tags gives a Program without blocks
+// and without an error, at every level. It may have none or hide them: nothing in it
+// says which.
+func TestBrowseLimitationHiddenBlocks(t *testing.T) {
+	for name, level := range levels {
+		p := &plant{level: level.reply, types: map[uint32][]decl{0x90030000: {{name: "Motor", id: 9, typ: 1}}}}
+		program, err := opened(t, slow(), p.serve).Browse(t.Context())
+		if err != nil || len(program.Blocks) != 0 || len(program.Areas) != len(areas) || program.Areas[2].Type.Members[0].Name != "Motor" {
+			t.Fatalf("%s: %+v, %v", name, program, err)
+		}
+		checkLogin(t, program.Areas[0].Err, false, nil)
+		if slices.Contains(p.requests(), "level") {
+			t.Errorf("%s: asked for the level without a reason", name)
+		}
+	}
+}
+
+// A list that cannot be read is no refusal, at level 4 either.
+func TestBrowseListNotUnderstood(t *testing.T) {
+	p := &plant{level: levelReply(4), answered: func(request, payload string) string {
+		if request == "00000003" {
+			return "00 00000219 05 a2"
+		}
+		return payload
+	}}
+	program, err := opened(t, slow(), p.serve).Browse(t.Context())
+	if program != nil || !errors.Is(err, ErrProtocol) || errors.Is(err, ErrAuthenticationRequired) || errors.Is(err, ErrEmptyProgram) || isRefusal(err) {
+		t.Errorf("%+v, %v", program, err)
+	}
+	if log := p.requests(); !slices.Equal(log, []string{"00000003"}) {
+		t.Errorf("requests: %q", log)
+	}
+}
+
+// What was too large did come, and so did what was not expected. A refusal beside it
+// is kept, and of each kind the first.
+func TestGivenSee(t *testing.T) {
+	first, second := &RefusedError{Return: 1}, &RefusedError{Return: 2}
+	for _, unclear := range []error{ErrLimit, ErrProtocol, ErrValue, ErrStale} {
+		g := given{}
+		for _, err := range []error{ErrNoType, first, unclear, second, fmt.Errorf("another %w", ErrProtocol)} {
+			g.see(err)
+		}
+		if g.types || g.unclear != unclear || g.refusal != error(first) {
+			t.Errorf("%v: %+v", unclear, g)
+		}
+	}
+}
+
+// With no block and no tag, the error has all of it: that, what the CPU refused, what
+// is not understood, and the missing login when the level says so.
+func TestBrowseEmptyErrorComposition(t *testing.T) {
+	for name, level := range levels {
+		p := &plant{level: level.reply, answered: func(request, payload string) string {
+			if request == "90010000" { // the last of the areas that is asked for
+				return "00 00000219 05 a2"
+			}
+			return payload
+		}}
+		program, err := opened(t, slow(), p.serve).Browse(t.Context())
+		if program == nil || !errors.Is(err, ErrEmptyProgram) || !errors.Is(err, ErrProtocol) || !isRefusal(err) || errors.Is(err, ErrAuthenticationRequired) != level.login {
+			t.Errorf("%s: %+v, %v", name, program, err)
+		}
+	}
+}
+
+// The error has the first refusal, and not a later one.
+func TestWithoutAccessFirstRefusal(t *testing.T) {
+	p := ints(3)
+	p.level = levelReply(4)
+	s, program := p.browsed(t)
+	v := variables(t, program, numbered(3)...)
+	n := uint64(0)
+	p.change(func() {
+		p.answered = func(request, payload string) string {
+			if request == "level" || request == "00000003" {
+				return payload
+			}
+			n++
+			return vlq(1<<62|n, false) + "00 00 05 00000000"
+		}
+	})
+	_, err := s.Read(t.Context(), v...)
+	refused := (*RefusedError)(nil)
+	// The first request was for all of them, and Read asked again for each.
+	if !errors.Is(err, ErrAuthenticationRequired) || !errors.As(err, &refused) || refused.Return != 1<<62|2 {
+		t.Errorf("Read: %v, %d refusals", err, n)
+	}
+	p.change(func() { n = 0 })
+	if _, err = s.Browse(t.Context()); !errors.Is(err, ErrAuthenticationRequired) || !errors.As(err, &refused) || refused.Return != 1<<62|1 {
+		t.Errorf("Browse: %v, %d refusals", err, n)
+	}
+}
+
+// A type that came and is not understood is beside types that were refused. Neither
+// hides the other, and Browse has a result: something came.
+func TestBrowseErrorComposition(t *testing.T) {
+	const unreadable = "00 00000219 05 a2"
+	for name, level := range levels {
+		for what, reply := range map[string][2]string{
+			"the type of a block":  {"92000001", unreadable},
+			"the type of an area":  {"90010000", unreadable},
+			"the number of a type": {"1.1", unreadable},
+			"another type":         {"92000001", typeWith(5, intMember())},
+		} {
+			p := oneBlock(decl{name: "x", id: 9, typ: 5})
+			p.level, p.types = level.reply, nil
+			p.answered = func(request, payload string) string {
+				if request == reply[0] {
+					return reply[1]
+				}
+				return payload
+			}
+			program, err := opened(t, slow(), p.serve).Browse(t.Context())
+			if err != nil {
+				t.Fatalf("%s, %s: %v", name, what, err)
+			}
+			unclear := 0
+			for _, err := range []error{program.Blocks[0].Err, program.Areas[0].Err, program.Areas[1].Err, program.Areas[2].Err, program.Areas[3].Err, program.Areas[4].Err} {
+				if errors.Is(err, ErrProtocol) {
+					unclear++
+					if errors.Is(err, ErrAuthenticationRequired) || isRefusal(err) {
+						t.Errorf("%s, %s: %v", name, what, err)
+					}
+					continue
+				}
+				checkLogin(t, err, level.login, nil)
+			}
+			if unclear != 1 {
+				t.Errorf("%s, %s: %d are not understood: %+v", name, what, unclear, program)
+			}
+		}
+	}
+
+	// A block can have a problem of its own beside the refusal of its type.
 	p := oneBlock(decl{name: "x", id: 9, typ: 5})
+	p.level, p.types = levelReply(4), nil
+	p.answered = func(request, payload string) string {
+		if request == "00000003" {
+			return programOf(strings.Replace(dataBlock(1), "a2", dataBlock(2)+"a2", 1)) // with an object inside
+		}
+		return payload
+	}
+	program, err := opened(t, slow(), p.serve).Browse(t.Context())
+	if !errors.Is(err, ErrAuthenticationRequired) || program == nil {
+		t.Fatal(program, err)
+	}
+	if err := program.Blocks[0].Err; !errors.Is(err, ErrProtocol) || !errors.Is(err, ErrAuthenticationRequired) || !isRefusal(err) {
+		t.Error(err)
+	}
+
+	// Nothing was refused: there is no reason to ask for the level.
+	p = oneBlock(decl{name: "x", id: 9, typ: 5})
 	p.level = levelReply(4)
 	p.answered = func(request, payload string) string {
 		if request == "level" || request == "00000003" || strings.HasSuffix(request, ".1") {
 			return payload
 		}
-		return "00 00000219 05 a2"
+		return unreadable
 	}
-	program, err := opened(t, slow(), p.serve).Browse(t.Context())
+	program, err = opened(t, slow(), p.serve).Browse(t.Context())
 	if err != nil || !errors.Is(program.Blocks[0].Err, ErrProtocol) {
 		t.Errorf("%+v, %v", program, err)
 	}
@@ -288,20 +455,16 @@ func TestReadWithoutAccess(t *testing.T) {
 					t.Errorf("%s: requests: %q", what, log)
 				}
 				if level.login {
-					if results != nil {
-						t.Errorf("%s: %s", what, outcomes(results))
-					}
 					checkLogin(t, err, true, nil)
-					continue
 				}
-				if err != nil || len(results) != 2 {
+				if (err != nil) != level.login || len(results) != 2 {
 					t.Fatalf("%s: %d, %v", what, len(results), err)
 				}
 				for _, r := range results {
 					if r.Value != nil {
 						t.Errorf("%s: %s", what, outcomes(results))
 					}
-					checkLogin(t, r.Err, false, nil)
+					checkLogin(t, r.Err, level.login, nil)
 				}
 			}
 		})
@@ -335,13 +498,82 @@ func TestReadWithSomeAccess(t *testing.T) {
 	}
 }
 
-// The context or the session ends while the level is asked for. That is the error
-// then, and not the refusal before it.
+// What was refused at a level that needs a login, beside a value that came and was
+// dropped: a program finds both with errors.Is and errors.As. Neither takes the place
+// of the other, and the results are never lost. Only level 4 says that a login is
+// needed, whatever the refusal is.
+func TestReadErrorComposition(t *testing.T) {
+	tests := map[string]struct {
+		change func(p *plant)
+		want   error
+		both   bool // the first variable has the refusal too
+	}{
+		"another name of the block, ErrStale": {func(p *plant) { p.names[1] = "Other" }, ErrStale, false},
+		"another type, ErrValue":              {func(p *plant) { p.values["1.100"] = "0004 01" }, ErrValue, false},
+		"no answer for it, ErrProtocol":       {func(p *plant) { p.values["1.100"] = "" }, ErrProtocol, false},
+		"description refused, ErrStale": {func(p *plant) {
+			p.answered = func(request, payload string) string {
+				if request == "level" || strings.HasPrefix(request, "1.") {
+					return payload
+				}
+				return refused
+			}
+		}, ErrStale, true},
+	}
+	for name, tt := range tests {
+		for of, level := range levels {
+			for count := 1; count <= 2; count++ {
+				t.Run(fmt.Sprintf("%s, %s, %d", name, of, count), func(t *testing.T) {
+					p := ints(2)
+					p.level = level.reply
+					delete(p.values, "1.101") // the second one is refused
+					s, program := p.browsed(t)
+					v := variables(t, program, numbered(count)...)
+					p.change(func() { tt.change(p) })
+					results, err := s.Read(t.Context(), v...)
+					if err != nil || len(results) != count {
+						t.Fatal(outcomes(results), err)
+					}
+					first := results[0]
+					if first.Value != nil || !errors.Is(first.Err, tt.want) || isRefusal(first.Err) != tt.both || errors.Is(first.Err, ErrAuthenticationRequired) != (tt.both && level.login) {
+						t.Error(first.Err)
+					}
+					if count == 2 {
+						if err := results[1].Err; !isRefusal(err) || errors.Is(err, ErrAuthenticationRequired) != level.login || errors.Is(err, tt.want) {
+							t.Error(err)
+						}
+					}
+					if asked := slices.Contains(p.requests(), "level"); asked != (tt.both || count == 2) {
+						t.Errorf("asked for the level: %v", asked)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A variable that Program.Variable did not make keeps its own error beside a refusal,
+// and is nothing that the CPU gave.
+func TestReadErrorCompositionWithoutAName(t *testing.T) {
+	p := ints(1)
+	p.level = levelReply(4)
+	clear(p.values)
+	s, program := p.browsed(t)
+	results, err := s.Read(t.Context(), nil, variables(t, program, "D1.m0")[0])
+	if !errors.Is(err, ErrAuthenticationRequired) || !errors.Is(results[0].Err, ErrName) || errors.Is(results[0].Err, ErrAuthenticationRequired) || !errors.Is(results[1].Err, ErrAuthenticationRequired) {
+		t.Error(outcomes(results), err)
+	}
+}
+
+// The context or the session ends while the level is asked for. The error has that and
+// the refusal before it, and what was found until then comes with it: the level was
+// the last question.
 func TestWithoutAccessInterrupted(t *testing.T) {
 	for name, want := range map[string]error{"context": context.Canceled, "connection": ErrDisconnected} {
-		for _, call := range []string{"browse", "read"} {
+		for _, call := range []string{"browse", "browse list", "read", "read stale"} {
 			t.Run(call+" "+name, func(t *testing.T) {
-				p := ints(1)
+				p := ints(2)
+				delete(p.values, "1.101")
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				returned := make(chan struct{})
@@ -368,22 +600,50 @@ func TestWithoutAccessInterrupted(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				v := variables(t, program, "D1.m0")
-				p.change(func() { p.answered = func(string, string) string { return refused } })
-				if call == "browse" {
-					program, err = s.Browse(ctx)
-					if program != nil {
-						t.Errorf("%+v", program)
+				v := variables(t, program, numbered(2)...)
+				p.change(func() {
+					if call == "read stale" {
+						p.names[1] = "Other"
+						return
 					}
-				} else {
+					p.answered = func(request, payload string) string {
+						if call == "browse" && request == "00000003" {
+							return payload
+						}
+						return refused
+					}
+				})
+				var kept []error
+				switch call {
+				case "browse", "browse list":
+					program, err = s.Browse(ctx)
+					if (program != nil) != (call == "browse") {
+						t.Fatalf("%+v", program)
+					}
+					if program != nil {
+						kept = []error{program.Blocks[0].Err, program.Areas[4].Err}
+					}
+				default:
 					var results []Result
-					if results, err = s.Read(ctx, v...); results != nil {
-						t.Error(outcomes(results))
+					if results, err = s.Read(ctx, v...); len(results) != 2 {
+						t.Fatal(outcomes(results), err)
+					}
+					kept = []error{results[1].Err}
+					if call == "read stale" != errors.Is(results[0].Err, ErrStale) {
+						t.Error(results[0].Err)
 					}
 				}
 				close(returned)
-				if !errors.Is(err, want) || errors.Is(err, ErrAuthenticationRequired) {
-					t.Errorf("%v; want %v", err, want)
+				if !errors.Is(err, want) || !isRefusal(err) || errors.Is(err, ErrAuthenticationRequired) {
+					t.Errorf("%v; want %v and the refusal", err, want)
+				}
+				for _, err := range kept {
+					checkLogin(t, err, false, func() error {
+						if call == "read stale" { // another code than that of refused
+							return err
+						}
+						return nil
+					}())
 				}
 			})
 		}

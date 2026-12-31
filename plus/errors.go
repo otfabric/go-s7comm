@@ -54,11 +54,13 @@ var (
 	// read it: there is no good evidence for how its value travels.
 	ErrUnsupported = errors.New("reading this variable is not supported")
 
-	// ErrAuthenticationRequired means that the CPU gave nothing, and advertises a
-	// level at which it gives no access without a login: AccessNone. This package
-	// does not log in, and tries no other way. The error is not derived from the
-	// code of a refusal, whose meaning is not documented: a CPU that refuses, and
-	// whose level is another one or not known, gives the RefusedError alone.
+	// ErrAuthenticationRequired means that the CPU refused, or showed neither a block
+	// nor a tag, that nothing good came beside it, and that the CPU advertises a level
+	// at which it gives no access without a login: AccessNone. This package does not
+	// log in, and tries no other way. It is always beside what the CPU answered, and
+	// takes the place of no other error: errors.Is and errors.As find all of them. It
+	// is not derived from the code of a refusal, whose meaning is not documented: a
+	// refusal by a CPU whose level is another one or not known is a RefusedError alone.
 	ErrAuthenticationRequired = errors.New("the CPU advertises no access without a login, and this package does not log in")
 
 	// ErrNoAccessLevel means that the CPU did not say which access level it has: it
@@ -66,8 +68,10 @@ var (
 	// AccessUnknown, which is a level that the CPU did give.
 	ErrNoAccessLevel = errors.New("the CPU reports no access level")
 
-	// ErrNoBlocks means that the CPU listed no block at all. It does not say why.
-	ErrNoBlocks = errors.New("the CPU lists no block")
+	// ErrEmptyProgram means that Browse found nothing: the CPU listed no block, and
+	// no area has a tag. The CPU does not say why. When it refused an area, or this
+	// package did not understand one, the first reason of each kind is in the error.
+	ErrEmptyProgram = errors.New("the CPU shows no block and no tag")
 
 	// ErrStale means that the CPU does not describe a variable, after its value
 	// was read, as it did for Browse, or does not describe it any more. The

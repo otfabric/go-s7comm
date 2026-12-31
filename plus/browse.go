@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/otfabric/go-s7comm/plus/internal/wire"
 )
@@ -57,8 +58,10 @@ func (c Class) String() string {
 	return fmt.Sprintf("class %d", uint32(c))
 }
 
-// Program is what Browse found. All text in it comes from the CPU as it is:
-// quote it before you show it.
+// Program is what Browse found: what the CPU listed, as far as it gave it and this
+// package understands it. What is not in it was not listed, and may exist. See
+// ListedBlocks and ListedTags. All text in it comes from the CPU as it is: quote it
+// before you show it.
 type Program struct {
 	// Blocks are the objects of the program, in the order of the CPU.
 	Blocks []Block
@@ -170,16 +173,22 @@ var areas = []struct {
 // values.
 //
 // What the CPU refuses, and what this package cannot read, is in the result
-// with the reason in an Err field: check it. Browse itself fails when the list
-// of the blocks cannot be had, when ctx or the session ends, and with ErrLimit
-// when the program is larger than this package allows. It then returns no
-// Program.
+// with the reason in an Err field: check it, or ask Program.ListedBlocks and
+// Program.ListedTags. Browse itself fails with no Program when the list of the
+// blocks cannot be had, when ctx or the session ends, and with ErrLimit when the
+// program is larger than this package allows.
 //
-// A list without any block is not a result: it fails with ErrNoBlocks. When the
-// CPU refuses the list, lists nothing, or refuses every type, Browse asks for the
-// access level too. At AccessNone the error is ErrAuthenticationRequired, with
-// what the CPU answered. At any other level, known or not, that answer stands
-// alone.
+// Three errors come with the Program, because that is as far as it can be:
+//
+//   - ErrEmptyProgram, when the CPU shows no block and no tag of an area. One that
+//     lists no block and shows tags gives no error, whatever its access level is.
+//   - ErrAuthenticationRequired, when every type was refused or nothing was shown.
+//     Browse asks for the access level then, and it is AccessNone. When a type came
+//     that is not understood, there is a Program without an error. In both cases each
+//     Err with a refusal matches ErrAuthenticationRequired too. At any other level,
+//     known or not, the refusals stand alone.
+//   - The end of ctx or of the session while Browse asks for the level, with the
+//     first refusal beside it.
 //
 // It sends a request for each data block and each type, one after the other,
 // so a large program takes some thousands of round trips. A program that is
@@ -194,13 +203,8 @@ var areas = []struct {
 func (s *Session) Browse(ctx context.Context) (*Program, error) {
 	b := newBrowser(s)
 	p, err := b.program(ctx)
-	if reason := p.nothing(err); reason != nil {
-		if known := b.needsLogin(ctx, reason); known != nil {
-			err = known
-		}
-	}
-	if err != nil {
-		return nil, s.failed(ctx, "browse", err)
+	if err = b.askLogin(ctx, p, err); err != nil {
+		return p, s.failed(ctx, "browse", err)
 	}
 	s.log.Debug("s7commplus: browsed", "blocks", len(p.Blocks), "types", len(b.types), "members", b.members, "octets", b.octets)
 	return p, nil
@@ -208,10 +212,17 @@ func (s *Session) Browse(ctx context.Context) (*Program, error) {
 
 // failed is the error of a call that sends more than one request.
 func (s *Session) failed(ctx context.Context, call string, err error) error {
-	if ended := s.Err(); ended != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
-		err = ended // and not the refusal of one object that came before the end
+	return fmt.Errorf("s7commplus: %s: %w", call, s.endOr(ctx, err))
+}
+
+// endOr returns why the session ended, and not the refusal of one object that came
+// before that. It returns err when that has the reason, when ctx ended first, and
+// when the session goes on.
+func (s *Session) endOr(ctx context.Context, err error) error {
+	if ended := s.Err(); ended != nil && !errors.Is(err, ended) && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
+		return ended
 	}
-	return fmt.Errorf("s7commplus: %s: %w", call, err)
+	return err
 }
 
 // browsed is a type, or the reason why it is not there.
@@ -242,6 +253,7 @@ type browser struct {
 	types   map[uint32]*browsed
 	pending []uint32 // types that are still to be asked for
 	errs    map[error]error
+	given   given
 	octets  int
 	members int
 }
@@ -250,6 +262,7 @@ func newBrowser(s *Session) *browser {
 	return &browser{s: s, types: map[uint32]*browsed{}, errs: map[error]error{}}
 }
 
+// program returns the Program. There is none with an error but ErrEmptyProgram.
 func (b *browser) program(ctx context.Context) (*Program, error) {
 	objects, err := b.explore(ctx, wire.ProgramID, wire.AttrName, wire.AttrNumber)
 	if err != nil {
@@ -258,9 +271,6 @@ func (b *browser) program(ctx context.Context) (*Program, error) {
 	blocks, inside, err := blocksOf(objects)
 	if err != nil {
 		return nil, err
-	}
-	if len(blocks) == 0 {
-		return nil, ErrNoBlocks
 	}
 	p := &Program{Blocks: make([]Block, len(blocks)), Areas: make([]Area, len(areas))}
 	kinds := make([]uint32, len(blocks)) // the types of the blocks
@@ -306,7 +316,19 @@ func (b *browser) program(ctx context.Context) (*Program, error) {
 		p.Areas[i] = Area{ID: a.id, Name: a.name}
 		p.Areas[i].Type, p.Areas[i].Err = b.types[a.kind].get()
 	}
-	return p, nil
+	return p, b.empty(p)
+}
+
+// empty returns ErrEmptyProgram when p has no block and no tag, with what the CPU
+// refused and what is not understood, of each the first.
+func (b *browser) empty(p *Program) error {
+	if len(p.Blocks) > 0 || slices.ContainsFunc(p.Areas, func(a Area) bool { return a.Type != nil && len(a.Type.Members) > 0 }) {
+		return nil
+	}
+	if reason := join(b.given.refusal, b.given.unclear); reason != nil {
+		return fmt.Errorf("%w: %w", ErrEmptyProgram, reason)
+	}
+	return ErrEmptyProgram
 }
 
 // join is errors.Join, without a new error around a single one.
@@ -379,6 +401,7 @@ func (b *browser) block(ctx context.Context, o wire.Object) (Block, uint32, erro
 		if !b.goesOn(err) {
 			return Block{}, 0, err
 		}
+		b.given.see(err)
 		block.Err = join(block.Err, err)
 		return block, 0, nil
 	}
@@ -413,14 +436,17 @@ func (b *browser) fetch(ctx context.Context, id uint32) error {
 		if !b.goesOn(err) {
 			return err
 		}
+		b.given.see(err)
 		t.err = err
 		return nil
 	}
 	o, err := typeIn(objects, id)
 	if err != nil {
+		b.given.see(err)
 		t.err = err
 		return nil
 	}
+	b.given.types = true
 	if b.members += len(o.Members); b.members > maxBrowseMembers {
 		return fmt.Errorf("%w of %d members", errTooMuch, maxBrowseMembers)
 	}

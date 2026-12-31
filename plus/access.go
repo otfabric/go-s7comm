@@ -26,7 +26,7 @@ const (
 	// diagnostic data only, without a password.
 	AccessHMI AccessLevel = "HMI access"
 	// AccessNone is level 4, complete protection: not even HMI access without a
-	// password. Browse and Read need HMI access.
+	// password.
 	AccessNone AccessLevel = "no access"
 	// AccessUnknown is any other number. 0 is one of them: CPUs are said to
 	// send it, but no document says what it means. Take it for no permission.
@@ -100,19 +100,21 @@ func (b *browser) access(ctx context.Context) (Access, error) {
 	return Access{}, err
 }
 
-// needsLogin is called with a reason why nothing came. It asks for the access level,
-// and returns ErrAuthenticationRequired with the reason when that says so. It returns
-// nil when the level is another one, is not understood or cannot be had, and an error
-// when nothing can go on.
-func (b *browser) needsLogin(ctx context.Context, reason error) error {
+// needsLogin is called when the CPU refused, and gave nothing that is good. It asks for
+// the access level, and reports whether that says that a login is needed. The answer is
+// no when the level is another one, is not understood or cannot be had. The error has
+// what ended the call, when nothing can go on, and the refusal beside it.
+func (b *browser) needsLogin(ctx context.Context, refusal error) (bool, error) {
 	a, err := b.access(ctx)
-	switch {
-	case err == nil && a.Level == AccessNone:
-		return fmt.Errorf("%w: %w", ErrAuthenticationRequired, reason)
-	case err != nil && !b.goesOn(err):
-		return err
+	if err != nil && !b.goesOn(err) {
+		return false, fmt.Errorf("%w; before that: %w", b.s.endOr(ctx, err), refusal)
 	}
-	return nil
+	return err == nil && a.Level == AccessNone, nil
+}
+
+// loginNeeded is a refusal at AccessNone. Both are found in it.
+func loginNeeded(refusal error) error {
+	return fmt.Errorf("%w: %w", ErrAuthenticationRequired, refusal)
 }
 
 func isRefusal(err error) bool {
@@ -120,43 +122,95 @@ func isRefusal(err error) bool {
 	return errors.As(err, &refused)
 }
 
-// nothing returns the reason why Browse has nothing, when err or every type in p
-// says that the CPU refuses or lists nothing. Otherwise it returns nil.
-func (p *Program) nothing(err error) (reason error) {
-	if isRefusal(err) || errors.Is(err, ErrNoBlocks) {
-		return err
-	}
-	if err != nil {
-		return nil
-	}
-	found := false
-	see := func(t *Type, err error) {
-		found = found || t != nil
-		if reason == nil && isRefusal(err) {
-			reason = err
-		}
-	}
-	for _, b := range p.Blocks {
-		see(b.Type, b.Err)
-	}
-	for _, a := range p.Areas {
-		see(a.Type, a.Err)
-	}
-	if found {
-		return nil
-	}
-	return reason
+// isAnswer reports whether err is about something that the CPU did give: it was not
+// understood, was too large, or is not what was expected.
+func isAnswer(err error) bool {
+	return errors.Is(err, ErrStale) || errors.Is(err, ErrValue) || errors.Is(err, ErrProtocol) || errors.Is(err, ErrLimit)
 }
 
-// noValue is the same for Read.
-func noValue(results []Result) (reason error) {
-	for _, r := range results {
-		if r.Err == nil {
-			return nil
+// given is what Browse got from the CPU after the list of the blocks.
+type given struct {
+	types   bool  // at least one type
+	unclear error // the first thing that is not understood
+	refusal error // the first one
+}
+
+// see notes the outcome of a request for a type, or for the number of one.
+func (g *given) see(err error) {
+	switch {
+	case g.unclear == nil && isAnswer(err):
+		g.unclear = err
+	case g.refusal == nil && isRefusal(err):
+		g.refusal = err
+	}
+}
+
+// askLogin asks for the access level when p has no type because the CPU refused or
+// showed nothing. When a login is needed, that goes beside each refusal in p. It is
+// also in the error, unless something else came that is in p. err is that of program.
+func (b *browser) askLogin(ctx context.Context, p *Program, err error) error {
+	reason := err
+	switch {
+	case err == nil && !b.given.types:
+		reason = b.given.refusal
+	case !isRefusal(err) && !errors.Is(err, ErrEmptyProgram):
+		return err
+	}
+	if reason == nil {
+		return err
+	}
+	needed, ended := b.needsLogin(ctx, reason)
+	if ended != nil {
+		return ended
+	}
+	if !needed {
+		return err
+	}
+	if p != nil {
+		for i := range p.Blocks {
+			if refusal := p.Blocks[i].Err; isRefusal(refusal) {
+				p.Blocks[i].Err = loginNeeded(refusal)
+			}
 		}
-		if reason == nil && isRefusal(r.Err) {
-			reason = r.Err
+		for i := range p.Areas {
+			if refusal := p.Areas[i].Err; isRefusal(refusal) {
+				p.Areas[i].Err = loginNeeded(refusal)
+			}
 		}
 	}
-	return reason
+	if err == nil && b.given.unclear != nil {
+		return nil
+	}
+	return loginNeeded(reason)
+}
+
+// askLogin is the same for Read, when no value is good and at least one was refused.
+func (r *reader) askLogin(ctx context.Context) error {
+	var first error
+	answered := false
+	for _, result := range r.results {
+		if result.Err == nil {
+			return nil
+		}
+		answered = answered || isAnswer(result.Err)
+		if first == nil && isRefusal(result.Err) {
+			first = result.Err
+		}
+	}
+	if first == nil {
+		return nil
+	}
+	needed, ended := r.needsLogin(ctx, first)
+	if ended != nil || !needed {
+		return ended
+	}
+	for i := range r.results {
+		if refusal := r.results[i].Err; isRefusal(refusal) {
+			r.results[i].Err = loginNeeded(refusal)
+		}
+	}
+	if answered {
+		return nil
+	}
+	return loginNeeded(first)
 }

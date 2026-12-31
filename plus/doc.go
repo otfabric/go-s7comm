@@ -20,9 +20,12 @@
 // Session.Access gives the access level that the CPU advertises. That is about
 // authorization in the CPU, and apart from the certificate and the connection, which
 // are in Session.Info. This package does not log in, and has no option for a
-// password. When Browse or Read get nothing because the CPU refuses, and its level
-// says that a login is needed, the error is ErrAuthenticationRequired. Nothing else
-// is tried then.
+// password. When the CPU refuses, gives nothing good beside it, and advertises a level
+// that needs a login, ErrAuthenticationRequired is beside the refusal. Nothing else is
+// tried then.
+//
+// A Program is what the CPU listed. Program.ListedBlocks and Program.ListedTags say
+// whether all of that is known. Nothing says what the CPU did not list.
 //
 // There is no function for polling and no subscription. The example of
 // Session.Read with the name Poll has a loop to copy, and the README says how

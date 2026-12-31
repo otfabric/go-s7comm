@@ -115,6 +115,13 @@ func TestBrowse(t *testing.T) {
 			t.Errorf("%+v", a)
 		}
 	}
+	// So a part of what it lists is missing, and that is no empty list.
+	for of, listed := range map[string]func() (plus.Listing, error){"blocks": p.ListedBlocks, "tags": p.ListedTags} {
+		refused := (*plus.RefusedError)(nil)
+		if got, err := listed(); got != plus.ListingPartial || !errors.As(err, &refused) {
+			t.Errorf("%s: %s, %v", of, got, err)
+		}
+	}
 }
 
 // Arrays, structures and user-defined types, which the server only replays:

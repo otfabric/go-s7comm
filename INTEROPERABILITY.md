@@ -134,7 +134,7 @@ This is interoperability with a simulator. It is no validation with a real contr
 | A server without TLS. It says yes to the start of TLS and ends the connection at the first record | refused, `plus.ErrDisconnected` |
 | The server killed while a session is open | the session ends, `plus.ErrDisconnected` |
 | Browsing a data block that the server declares, with 16 scalar types, String and WString; a function block, a function and an object of an unknown class by name | pass |
-| Browsing a data block without a type, and the areas, which the server does not have | refused, and in the result with the return value |
+| Browsing a data block without a type, and the areas, which the server does not have | refused, and in the result with the return value; `ListingPartial` for the blocks and for the tags |
 | Reading a known value of each of the 18 types that the server can declare, in one request and in several | pass, but for Char: the server sends a Byte, where the source of S7CommPlusDriver has a USInt, and `plus` refuses that with `plus.ErrValue` |
 | Reading elements of arrays of one and two dimensions, and members of structures in arrays, in the replayed types of the next line, between items that the server refuses | pass. The server was told the numbers of the elements; it does not count them itself |
 | The access level that the server is told to report: 1, 3, 4, and two numbers that `plus` does not know, 0 and 70000. A server that is told none answers with something else | the same number, and `plus.AccessUnknown` for the last two; `plus.ErrNoAccessLevel`. The reply of the server ends without the four zero octets that end the recorded ones, and `plus` accepts both |

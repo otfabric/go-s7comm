@@ -64,7 +64,23 @@ fmt.Println("the CPU advertises:", access)
 
 When the CPU refuses to say, or answers with something that is no level, there is an error that matches `ErrNoAccessLevel`, and no level. That is not `AccessUnknown`, for which there was an answer. The zero value of `Access` is no level either.
 
-**This module does not log in.** It has no parameter, field or option for a password, and when a CPU wants one it tries nothing else: no session key, no older form of login, no classic S7comm. When `Browse` gets no list, an empty one, or not one type, or `Read` not one value, because the CPU refused, they ask for the level. At `AccessNone` the error is `ErrAuthenticationRequired`, with the refusal in it. At any other level, or when the level is not known, the refusal stands alone: no code of a refusal is taken for a missing login. An item that is refused beside others that are not keeps its own error, at any level.
+**This module does not log in.** It has no parameter, field or option for a password, and when a CPU wants one it tries nothing else: no session key, no older form of login, no classic S7comm.
+
+`Browse` and `Read` ask for the level when the CPU refused and gave nothing good beside it. `ErrAuthenticationRequired` says that it advertises `AccessNone`, and no more. It comes from that level only: no code of a refusal is taken for a missing login, and at any other level, or when the level is not known, the refusal stands alone. It is always added to what the CPU answered and takes the place of nothing, so `errors.Is` and `errors.As` find each of these:
+
+| Situation | In the error of the call | In the `Err` of each variable, block or area | Result |
+|---|---|---|---|
+| Refused, `AccessNone`, nothing else came | `ErrAuthenticationRequired`, `RefusedError` (the first) | `ErrAuthenticationRequired`, `RefusedError` | yes |
+| `Read`: some refused, `AccessNone`; of others a value came and was dropped | none | refused: `ErrAuthenticationRequired`, `RefusedError`; dropped: `ErrStale`, `ErrValue` or `ErrProtocol` | yes |
+| `Read`: a value came, then the CPU refused to describe the variable, `AccessNone` | none | `ErrStale`, `ErrAuthenticationRequired`, `RefusedError` | yes |
+| `Browse`: some types refused, `AccessNone`; others came and are not understood | none | refused: `ErrAuthenticationRequired`, `RefusedError`; the others: `ErrProtocol` or `ErrLimit` | yes |
+| `Browse`: no block and no tag | `ErrEmptyProgram`; with it the first `RefusedError` and the first `ErrProtocol`, if any; `ErrAuthenticationRequired` at `AccessNone` | as above | yes |
+| `Browse`: the list of the blocks refused | `RefusedError`; `ErrAuthenticationRequired` at `AccessNone` | | no |
+| Refused, and `ctx` or the session ended during the request for the level | that of `ctx` or of the session, and the first `RefusedError` | what was found before it | yes, but none without the list of the blocks |
+| Any of these at another level, or at one that is not known | as above, without `ErrAuthenticationRequired` | as above, without it | as above |
+| Refused, and something good beside it | none | `RefusedError`. The level is not asked for: `Session.Access` gives it | yes |
+
+"yes" means that the `Program` or the results come, with the error of the call if there is one. When `ctx` or the session ends earlier than in the table, there is no `Program` and there are no results: the values were not checked yet, and a part of a program would look like the whole.
 
 **The level is what the CPU advertises, and no more:**
 
@@ -97,7 +113,21 @@ for _, block := range program.Blocks {
 - **Areas:** inputs, outputs, bit memory, counters and timers, with the tags as members.
 - **Members:** the name, the number in the type, the data type, the dimensions of an array, the declared length of a text, the type of a structure, and two fields with settings. An array is one member: its elements are not listed.
 
-A list without a block is an error, `ErrNoBlocks`: a CPU may have its reasons for not showing them.
+**Is it complete?** `Program.ListedBlocks` answers for the blocks, and `Program.ListedTags` for the areas:
+
+```go
+if listed, missing := program.ListedBlocks(); listed != plus.ListingFull {
+	fmt.Println(listed, missing)
+}
+```
+
+| `Listing` | What it says | What it does not say |
+|---|---|---|
+| `ListingFull` | All that the CPU listed is there and understood | That the CPU listed everything |
+| `ListingPartial` | A part of what the CPU listed was refused or is not understood. The error beside it has each part with its reason | |
+| `ListingEmpty` | The CPU gave its list, and nothing is in it | That there is nothing |
+
+What a CPU does not list it does not mention either: whether something is hidden cannot be told from the answer, and nothing here concludes that, nor anything about access. So a CPU that lists no block and shows tags gives a `Program` with `ListingEmpty` for the blocks and no error, at every access level (`TestBrowseLimitationHiddenBlocks`). Only when there is neither a block nor a tag does `Browse` fail, with `ErrEmptyProgram`, and the `Program` comes with the error. The names of code blocks are all that this module asks for, so a missing interface is no missing part.
 
 **Look at `Err`** of blocks, areas and members. It says what the CPU refused, or what this module does not understand. The fields that are filled in are as the CPU sent them. Where this module knows that something is missing, there is an `Err` and not just an empty field.
 
@@ -116,14 +146,14 @@ if err != nil {
 }
 results, err := session.Read(ctx, speed, name)
 if err != nil {
-	return err // the session or ctx has ended, or it was too much
+	return err // the session or ctx has ended, a login is needed, or it was too much
 }
 value, err := plus.Value[float32](results[0]) // each has a value or an error of its own
 ```
 
 `Program.Variable` finds a variable by its name: the data block, and the members with points between them. An element of an array has its indices in brackets, with a comma between them, as the program declares them: `Motor.matrix[1,-2]`. A name with a point or an opening bracket in it has to be in quotation marks. Upper and lower case count. A `Variable` does not change, and may be used again.
 
-`Session.Read` reads any number of them and gives a `Result` for each. What the CPU refuses, and what is not understood, has an error there and does not take the others with it. If a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. When nothing comes at all because the CPU refuses, there is one more request, for the [access level](#access).
+`Session.Read` reads any number of them and gives a `Result` for each. What the CPU refuses, and what is not understood, has an error there and does not take the others with it. If a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. When no value is good and the CPU refused at least one variable, there is one more request, for the [access level](#access).
 
 **The values are not of one moment.** A request has 20 variables at most, and more take several requests. The values of one request need not be of one moment either: a source says that a CPU works on it for more than one cycle.
 
@@ -191,6 +221,9 @@ There is no function for it: a loop around `Read` in the application is short, a
 | 1 of each of 20 blocks, all of one type | 1 | 41 | 42 |
 | 1 of each of 20 blocks, each with a type of its own | 1 | 60 | 61 |
 | 5 of each of these 20 blocks | 5 | 60 | 65 |
+| 1 that the CPU refuses, and no other | 1 | 0, and 1 for the access level | 2 |
+
+The last row is for each round in which no value is good and something is refused: `Read` then asks for the access level again. When several variables are refused as a whole, it also asks for each of them by itself. So stop polling variables that are always refused.
 
 The reply for a type has all its members, also when one of them is polled. In the recorded replies that is 30 to 82 octets for a member, so about 30 to 80 KiB in each round for a block with 1,000 members.
 
@@ -208,9 +241,9 @@ TLS is the only kind of session here. When it cannot be opened, the program gets
 | `ErrSessionKey` | The CPU sent a frame of the form that is protected with a session key. This does not show what else it supports |
 | `ErrCertificate`, `CertificateError` | The certificate is not accepted |
 | `RefusedError` | The CPU refused a request; it has the return value |
-| `ErrAuthenticationRequired` | From `Browse` and `Read`: the CPU refused everything or listed nothing, and advertises `AccessNone`. This module does not log in |
+| `ErrAuthenticationRequired` | From `Browse` and `Read`, and in an `Err` of their results: the CPU refused, gave no good type or value beside it, and advertises `AccessNone`. It may have listed its blocks. This module does not log in. [What is beside it](#access) |
 | `ErrNoAccessLevel` | From `Session.Access`: the CPU did not say which level it has |
-| `ErrNoBlocks` | From `Browse`: the CPU listed no block |
+| `ErrEmptyProgram` | From `Browse`: the CPU listed no block and showed no tag. What it refused is in the error. The `Program` comes with it |
 | `ErrNoType` | In `Err` of a data block: the CPU names no type for it |
 | `ErrName`, `ErrUnsupported` | From `Program.Variable`: there is no such variable, or this module does not read it |
 | `ErrStale`, `ErrValue` | In a `Result`: the CPU does not describe the variable as it did for `Browse`; or what came is no value of its type |
@@ -229,7 +262,7 @@ These are different things, and none stands for another:
 |---|---|
 | Validation with a real controller | **none**, over TLS or otherwise |
 | Recording of a whole session over TLS | **none** that we know of |
-| Recorded single replies of CPUs, by the word of the projects that published them | seven for browsing, of one CPU, cut, TLS not known ([provenance](internal/wire/testdata/s7commplus-python/README.md)); nine for reading, of four CPUs, four of them said to be over TLS ([provenance](internal/wire/testdata/s7commplus-lean/README.md#recorded-replies-to-reads)); two with an access level, of two CPUs, both in sessions with a session key ([provenance](ACCESS.md#the-access-level)) |
+| Recorded single replies of CPUs, by the word of the projects that published them | seven for browsing, of one CPU, cut, TLS not known ([provenance](internal/wire/testdata/s7commplus-python/README.md)); nine for reading, of four CPUs, four of them said to be over TLS ([provenance](internal/wire/testdata/s7commplus-lean/README.md#recorded-replies-to-reads)); two with an access level, of two CPUs, both in sessions with a session key ([provenance](ACCESS.md#the-access-level)). They end with four zero octets; that a level without them is accepted too rests on the simulator alone |
 | Interoperability with a simulator: the test server of s7commplus-python | tested; no independent evidence, because of the common origin |
 | What other projects say that they saw on CPUs, without the traffic | used, and named as such |
 | Source code of other implementations, and made-up cases of s7commplus-lean | used, and named as such |

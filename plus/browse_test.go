@@ -388,7 +388,7 @@ func TestBrowseFails(t *testing.T) {
 		"list of another":                 {project{explore: map[uint32]string{3: "00 00000000 05" + dataBlock(1) + "00000000"}}.serve, ErrProtocol, false},
 		"list with another object beside": {project{explore: map[uint32]string{3: strings.Replace(programOf(""), "a2 00000000", "a2"+dataBlock(1)+"00000000", 1)}}.serve, ErrProtocol, false},
 		"list with a warning":             {project{explore: map[uint32]string{3: "05" + programOf(dataBlock(1))[2:]}}.serve, nil, false},
-		"list without a block":            {project{explore: map[uint32]string{3: programOf("")}}.serve, ErrNoBlocks, false},
+		"list without a block":            {project{explore: map[uint32]string{3: programOf("")}}.serve, ErrEmptyProgram, false},
 		"types nested deeply":             {project{deep, first}.serve, ErrLimit, false},
 		"type that has itself":            {project{inItself, first}.serve, ErrLimit, false},
 		"connection lost":                 {func(p *cpu) { p.expect(wire.FuncExplore) }, ErrDisconnected, true},
@@ -419,7 +419,7 @@ func TestBrowseFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := opened(t, pinned(), tt.script)
 			p, err := s.Browse(t.Context())
-			if p != nil || err == nil || !strings.HasPrefix(err.Error(), "s7commplus: browse: ") {
+			if (p != nil) != errors.Is(tt.want, ErrEmptyProgram) || err == nil || !strings.HasPrefix(err.Error(), "s7commplus: browse: ") {
 				t.Fatalf("%+v, %v", p, err)
 			}
 			if refused := (*RefusedError)(nil); tt.want == nil && !errors.As(err, &refused) || tt.want != nil && !errors.Is(err, tt.want) {
@@ -830,7 +830,8 @@ func TestBrowseMemory(t *testing.T) {
 	}
 }
 
-// A CPU that refuses and is gone: what counts is that the session has ended.
+// A CPU that refuses and is gone: what counts is that the session has ended. The
+// refusal may be beside it, and is never the error by itself.
 func TestBrowseRefusedAndGone(t *testing.T) {
 	for range 40 {
 		s := opened(t, pinned(), func(c *cpu) {
@@ -838,9 +839,34 @@ func TestBrowseRefusedAndGone(t *testing.T) {
 			c.reply(c.expect(wire.FuncGetMultiVariables), refused)
 		})
 		_, err := s.Browse(t.Context())
-		if refused := (*RefusedError)(nil); !errors.Is(err, ErrDisconnected) || errors.As(err, &refused) {
+		if !errors.Is(err, ErrDisconnected) || !strings.HasPrefix(err.Error(), "s7commplus: browse: "+s.Err().Error()) || errors.Is(err, ErrAuthenticationRequired) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestEndOr(t *testing.T) {
+	refusal := &RefusedError{}
+	p := ints(1)
+	s := opened(t, slow(), p.serve)
+	if got := s.endOr(t.Context(), refusal); got != error(refusal) {
+		t.Errorf("open: %v", got)
+	}
+	_ = s.Close()
+	if got := s.endOr(t.Context(), refusal); got != s.Err() || got == nil {
+		t.Errorf("ended: %v", got)
+	}
+	both := errors.Join(s.Err(), refusal)
+	if got := s.endOr(t.Context(), both); got != both {
+		t.Errorf("ended, and err says so: %v", got)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := s.endOr(ctx, ctx.Err()); got != context.Canceled {
+		t.Errorf("the context ended first: %v", got)
+	}
+	if got := s.endOr(ctx, refusal); got != s.Err() {
+		t.Errorf("the context ended, and err is another: %v", got)
 	}
 }
 
