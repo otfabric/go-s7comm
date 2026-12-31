@@ -23,4 +23,8 @@ The kinds for browsing are made in the same way, with names and ids that no CPU 
 
 Five more are in `TestDecodeValuesRecordings` itself, with the place where each was published: s7commplus-lean, `Tests.lean`, and s7commplus-python, `tests/test_s7_codec.py`. They are of a CPU 1511-1 PN V2.9.9 (two), a CPU 1512SP F-1 PN V1.8.4 (a String and a WString by name) and a CPU 1214C V4.2 (an array of DWord). s7commplus-lean lists the first four with its sessions with a key; a comment in s7commplus-python says that a reply of the CPU 1511-1 PN with the same end was over TLS. For the array nothing is said.
 
+## Recorded replies with an access level
+
+Two, and one request, are in `TestAccessLevelRecordings`: frames 8 and 9 of `fixtures/s7-1200-v4.2-sessionkey-session.json` (CPU 1214C DC/DC/DC, 6ES7 214-1AG40-0XB0, V4.2.2) and a reply of a CPU 1211C V4.5.2 in `Tests.lean`, both at commit `68dacdb`. They are from sessions with a session key, which this module does not open. None is over TLS.
+
 As for all of these, where they come from is known by the word of that project only.

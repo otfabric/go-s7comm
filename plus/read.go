@@ -180,7 +180,7 @@ func (p *Program) dataBlock(name string) (*Block, error) {
 			return nil, fmt.Errorf("%w: a tag of an area", ErrUnsupported)
 		}
 	}
-	return nil, fmt.Errorf("%w: no data block %q", ErrName, name)
+	return nil, fmt.Errorf("%w: the CPU listed no data block %q", ErrName, name)
 }
 
 // step returns the member of t that part names, and the type of what is in it.
@@ -365,14 +365,25 @@ func Value[T any](r Result) (T, error) {
 // the one that it runs. The README has the details.
 //
 // Read itself fails, with no results, when ctx or the session ends, and with
-// ErrLimit when there is too much to read. When ctx ends, it does what is
-// written for Browse.
+// ErrLimit when there is too much to read.
+//
+// When no value is good and the CPU refused at least one variable, Read asks for the
+// access level. At AccessNone the error of each refused variable matches
+// ErrAuthenticationRequired beside the RefusedError. The others keep theirs, such as
+// ErrStale and ErrValue. When the CPU gave no value at all, not even one that was
+// dropped, Read returns ErrAuthenticationRequired with the first refusal too. When ctx
+// or the session ends while Read asks for the level, it returns that with the first
+// refusal. In both cases the results come with the error. At any other level, known or
+// not, each variable has its own error only, and Session.Access may help to understand
+// them.
+//
+// When ctx ends, Read does what is written for Browse.
 func (s *Session) Read(ctx context.Context, variables ...*Variable) ([]Result, error) {
 	results, err := newReader(s, variables).read(ctx)
 	if err != nil {
-		return nil, s.failed(ctx, "read", err)
+		err = s.failed(ctx, "read", err)
 	}
-	return results, nil
+	return results, err
 }
 
 // reader is one Read.
@@ -420,7 +431,7 @@ func (r *reader) read(ctx context.Context) ([]Result, error) {
 			return nil, err
 		}
 	}
-	return r.results, nil
+	return r.results, r.askLogin(ctx)
 }
 
 // batches returns what goes in each request, as positions of the variables.

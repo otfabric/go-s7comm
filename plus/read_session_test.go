@@ -139,7 +139,8 @@ func TestReadLongRequests(t *testing.T) {
 }
 
 // How many requests a CPU can cause that refuses all of them: one for each
-// request that has several variables, and one for each variable alone.
+// request that has several variables, one for each variable alone, and one for the
+// access level.
 func TestReadRequestsOfARefusingCPU(t *testing.T) {
 	p := ints(45)
 	s, program := p.browsed(t)
@@ -153,7 +154,7 @@ func TestReadRequestsOfARefusingCPU(t *testing.T) {
 			t.Error(r)
 		}
 	}
-	if log := p.requests(); len(log) != 3+45 {
+	if log := p.requests(); len(log) != 3+45+1 || log[48] != "level" {
 		t.Errorf("%d requests: %q", len(log), log)
 	}
 
@@ -309,7 +310,7 @@ func TestReadOutcomes(t *testing.T) {
 	if err != nil || strings.Count(outcomes(results), "code -61") != 3 {
 		t.Error(outcomes(results), err)
 	}
-	if log := p.requests(); !slices.Equal(log, []string{all}) {
+	if log := p.requests(); !slices.Equal(log, []string{all, "level"}) {
 		t.Errorf("requests: %q", log)
 	}
 	if refused := (*RefusedError)(nil); !errors.As(results[0].Err, &refused) || refused.Return&0xFFFF != 0xFFC3 || refused.Request != "GetMultiVariables" {
@@ -375,6 +376,7 @@ func TestReadStale(t *testing.T) {
 				}
 			}
 			// A Program that is made now has the right variables again.
+			p.change(func() { p.names[2], p.kinds[2] = "D2", typeOfBlock })
 			if program, err = s.Browse(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -843,6 +845,24 @@ func TestReadCost(t *testing.T) {
 		"1 variable of each of 20 blocks, own types":   {own, ownNames, 1, 60},
 		"100 variables of 20 blocks, five of each one": {own, slices.Repeat(ownNames, 5), 5, 60},
 	}
+	// A round in which nothing comes, because every variable is refused, asks for the
+	// level too. That is one more request in each round, and there is nothing to check.
+	t.Run("1 variable that is refused", func(t *testing.T) {
+		p := ints(1)
+		p.level = levelReply(1)
+		clear(p.values)
+		s, program := p.browsed(t)
+		v := variables(t, program, "D1.m0")
+		for range 2 {
+			results, err := s.Read(t.Context(), v...)
+			if err != nil || !isRefusal(results[0].Err) {
+				t.Fatal(outcomes(results), err)
+			}
+			if got := p.requests(); !slices.Equal(got, []string{"1.100", "level"}) {
+				t.Errorf("%q", got)
+			}
+		}
+	})
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			s, program := tt.p.browsed(t)

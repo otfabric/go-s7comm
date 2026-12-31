@@ -43,15 +43,21 @@ const (
 	writeGrace = 100 * time.Millisecond
 )
 
-// Info describes an open session.
+// Info describes an open session: who the other side says it is, and how the
+// connection is protected. It says nothing about what the CPU allows. For that,
+// see Session.Access.
 type Info struct {
 	// Device is the text with which the CPU names itself, such as
 	// "1;6ES7 512-1DK01-0AB0 ;V2.9", or empty. It comes from the CPU as it is:
 	// quote it before you show it.
 	Device string
 
-	// Certificate is the certificate of the CPU, checked as Config says.
+	// Certificate is the certificate of the CPU.
 	Certificate *x509.Certificate
+
+	// CertificateChecked says whether it was checked, as Config says. It is false
+	// with Config.InsecureAcceptAnyCertificate.
+	CertificateChecked bool
 
 	// TLSVersion and CipherSuite have the numbers of crypto/tls.
 	TLSVersion  uint16
@@ -212,7 +218,8 @@ func (s *Session) open(ctx context.Context, cfg Config) (Stage, error) {
 	}
 	s.tls, s.in = conn, wire.NewReader(conn, maxMessage)
 	state := conn.ConnectionState()
-	s.info = Info{Certificate: state.PeerCertificates[0], TLSVersion: state.Version, CipherSuite: state.CipherSuite}
+	s.info = Info{Certificate: state.PeerCertificates[0], CertificateChecked: !cfg.InsecureAcceptAnyCertificate,
+		TLSVersion: state.Version, CipherSuite: state.CipherSuite}
 	s.reading.Go(s.read)
 
 	version, err := s.create(ctx)

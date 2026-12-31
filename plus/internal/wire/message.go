@@ -27,6 +27,7 @@ const (
 	FuncDeleteObject      Function = 0x04D4
 	FuncSetMultiVariables Function = 0x0542
 	FuncGetMultiVariables Function = 0x054C
+	FuncGetVarSubStreamed Function = 0x0586
 	FuncInitSSL           Function = 0x05B3
 	// funcError and funcError2 answer a request that the CPU refuses as a whole.
 	funcError  Function = 0x04B1
@@ -45,6 +46,8 @@ func (f Function) String() string {
 		return "SetMultiVariables"
 	case FuncGetMultiVariables:
 		return "GetMultiVariables"
+	case FuncGetVarSubStreamed:
+		return "GetVarSubStreamed"
 	case FuncInitSSL:
 		return "InitSSL"
 	case funcError, funcError2:

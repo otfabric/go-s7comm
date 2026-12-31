@@ -9,6 +9,9 @@ S7PLUS_TYPES has a recorded reply with types, in hexadecimal, and S7PLUS_BLOCKS
 the numbers of data blocks with the types they have, such as 41=92000029. For
 some elements in them it is told where their values are.
 
+S7PLUS_LEVEL has the protection level that the server reports. Without it the server
+answers a request for the level with something else. It refuses nothing at any level.
+
 SIGUSR1 declares Bool1 of data block 10 before Bool0, so that each has the number
 that the other one had, as a changed program could.
 """
@@ -30,7 +33,9 @@ signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)  # for sigwait below, in the t
 
 logging.basicConfig(level=logging.DEBUG, format="%(name)s %(levelname)s %(message)s")
 # Without a limit a long reply is one COTP data unit, larger than the 1024 octets that the server agrees to.
-server = S7CommPlusServer(protocol_version=ProtocolVersion.V2, device_string=DEVICE, max_response_pdu=900)
+LEVEL = os.environ.get("S7PLUS_LEVEL")
+server = S7CommPlusServer(protocol_version=ProtocolVersion.V2, device_string=DEVICE, max_response_pdu=900,
+                          protection_level=None if LEVEL is None else int(LEVEL))
 MEMBERS = {
     "Bool0": ("Bool", 0, 0), "Bool1": ("Bool", 0, 1), "Byte": ("Byte", 1), "Char": ("Char", 2), "Word": ("Word", 4),
     "Int": ("Int", 6), "DWord": ("DWord", 8), "DInt": ("DInt", 12), "Real": ("Real", 16), "LReal": ("LReal", 20),

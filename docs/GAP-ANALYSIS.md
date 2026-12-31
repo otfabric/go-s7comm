@@ -211,7 +211,7 @@ At the baseline nothing of it existed in the three repositories; slice 1 is in m
 | X1 | Session over TLS | M2+, slice 1: in module [plus](../plus/README.md), not tested with a CPU |
 | X2 | Browsing of names and types | slice 2 |
 | X3 | Typed reads by name | slice 3 |
-| X4 | Login with a password | slice 4 |
+| X4 | The access level of a CPU; login with a password | slice 4: the level is [reported](../plus/README.md#access), from two recorded replies without TLS and a simulator. The login is deferred, and neither supported nor excluded: [what would reopen it](../plus/ACCESS.md#what-would-reopen-the-login) |
 | X5 | Polling; subscriptions if two implementations show the same | slice 5: polling is an [example](../plus/README.md#polling) with a test. Subscriptions are open: the server and the second client that have them are from one maintainer ([what is there](../plus/README.md#not-settled)) |
 | X6 | Generated code for optimized data blocks | slice 6, needs M2 |
 | X7 | A second suite in the harness | with slice 1 |

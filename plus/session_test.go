@@ -223,7 +223,7 @@ func TestSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			info := s.Info()
-			if info.Device != testDevice || info.TLSVersion != tls.VersionTLS13 || info.CipherSuite == 0 || sha256.Sum256(info.Certificate.Raw) != pki().pin {
+			if info.Device != testDevice || info.TLSVersion != tls.VersionTLS13 || info.CipherSuite == 0 || info.CertificateChecked != (name != "any") || sha256.Sum256(info.Certificate.Raw) != pki().pin {
 				t.Errorf("%+v", info)
 			}
 			if s.Err() != nil {

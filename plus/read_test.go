@@ -95,7 +95,8 @@ type plant struct {
 	kinds   map[byte]uint32                                // their types
 	types   map[uint32][]decl                              // by id
 	values  map[string]string                              // the PValue, by block and path such as "1.9.0", or an error behind a "!"
-	log     []string                                       // the requests: the items of a read, or the id of an Explore
+	level   string                                         // the reply to a request for the access level, or empty to refuse it
+	log     []string                                       // the requests: the items of a read, the id of an Explore, or "level"
 	longest int                                            // the octets of the longest request
 	reply   func(items []string) (payload string, ok bool) // in place of the values, when set
 	// answered gets each request, as in log, with the reply that was made for
@@ -152,6 +153,12 @@ func (p *plant) payload(r request) string {
 			return typeOfDecls(id, decls...)
 		}
 		return refused
+	case wire.FuncGetVarSubStreamed:
+		p.log = append(p.log, "level")
+		if p.level == "" {
+			return refused
+		}
+		return p.level
 	}
 	items := itemsOf(r.payload)
 	p.log = append(p.log, strings.Join(items, " "))

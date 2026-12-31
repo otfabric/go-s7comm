@@ -96,7 +96,7 @@ go-s7comm/
 ├── gen/               Offline generator: Go types and typed names from a project
 ├── typed/             What generated code reads and writes values with
 ├── twin/              Experimental: a simulated controller made from a project, for tests
-├── plus/              Module of its own, experimental: S7commPlus sessions over TLS, browsing, reads by name
+├── plus/              Module of its own, experimental: S7commPlus sessions over TLS, browsing, reads by name, access level
 ├── interop/           Build-tagged (`-tags=interop`) Snap7 black-box tests
 ├── internal/capture/  Reader for the recorded captures (tests only)
 ├── internal/gentest/  Kept generated code and its comparison with s7-ground-truth (tests only)
