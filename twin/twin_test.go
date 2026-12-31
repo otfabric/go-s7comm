@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -252,7 +254,7 @@ func TestGeneratedWritesOfOtherFamilies(t *testing.T) {
 	for e := range events {
 		got = append(got, e.Kind.String()+": "+e.Text)
 	}
-	if want := []string{"BehaviourAssumed: it tells the length of its data blocks; no recording shows that an S7-1500 does"}; !slices.Equal(got, want) {
+	if want := []string{"BehaviourAssumed: it tells the length of its data blocks, lists them and says how many there are; no recording shows that an S7-1500 does"}; !slices.Equal(got, want) {
 		t.Errorf("events %q", got)
 	}
 }
@@ -325,15 +327,25 @@ func TestLongestBlock(t *testing.T) {
 	if n := len(memory(t, tw, server.AreaDB, 1, 65536)); n != 65536 {
 		t.Error(n)
 	}
-	want := []twin.Omitted{{Name: "Long", Why: "the length in the block information: 65536 bytes do not fit it"}}
-	if got := tw.Report().Omitted; !slices.Equal(got, want) {
-		t.Errorf("omitted %+v", got)
+	want := []twin.Limited{{Name: "Long", Why: "no client can learn its length: 65536 bytes do not fit the block information. So the list of the data blocks does not have it, and their number does not count it"}}
+	if r := tw.Report(); !slices.Equal(r.Limited, want) || r.Omitted != nil {
+		t.Errorf("%+v", r)
+	}
+	if list, err := c.ListBlocks(t.Context(), model.BlockDB); err != nil || len(list) != 1 || list[0].Number != 2 {
+		t.Errorf("list %+v, %v", list, err)
+	}
+	if n, err := c.BlockCounts(t.Context()); err != nil || n[model.BlockDB] != 1 {
+		t.Errorf("count %+v, %v", n, err)
 	}
 	if _, err := c.GetBlockInfo(t.Context(), model.BlockDB, 1); err == nil {
 		t.Error("it tells the length")
 	}
 	if info, err := c.GetBlockInfo(t.Context(), model.BlockDB, 2); err != nil || info.MC7Size != 1 {
 		t.Errorf("%+v, %v", info, err)
+	}
+	// A twin that tells no length has nothing to say about this one.
+	if r := must(t, p, numbered(project.FamilyS71500, "Long", "Odd"), twin.Options{}).Report(); r.Limited != nil || r.Omitted != nil {
+		t.Errorf("%+v", r)
 	}
 }
 
@@ -373,6 +385,9 @@ func TestPlant(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("omitted\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+	if l := tw.Report().Limited; l != nil {
+		t.Errorf("limited %+v", l)
+	}
 	areas(t, tw, map[server.Area]int{server.AreaInputs: 66, server.AreaOutputs: 2, server.AreaMerkers: 24, server.AreaTimers: 12, server.AreaCounters: 8})
 }
 
@@ -396,23 +411,57 @@ func areas(t *testing.T, tw *twin.Twin, sizes map[server.Area]int) {
 	}
 }
 
+// An area ends with its last tag of a known length, or where an option says. What starts in
+// it and may reach further is there with less, and what starts after it is not there. The
+// option is named only where it can help.
 func TestAreas(t *testing.T) {
-	p := tags(t, [3]string{"bit", "Bool", "%M9.7"}, [3]string{"real", "Real", "%MD10"}, [3]string{"long", "LReal", "%M20.0"},
-		[3]string{"in", "Int", "%IW0"}, [3]string{"set", "Array[0..3] of Int", "%M100.0"}, [3]string{"timer", "Timer", "%T9"})
+	p := tags(t, [3]string{"bit", "Bool", "%M9.7"}, [3]string{"last", "Array[0..3] of Int", "%M27.0"}, [3]string{"next", "Array[0..3] of Int", "%M28.0"}, [3]string{"real", "Real", "%MD10"},
+		[3]string{"long", "LReal", "%M20.0"}, [3]string{"in", "Int", "%IW0"}, [3]string{"none", "Array[0..3] of Int", "%Q0.0"}, [3]string{"timer", "Timer", "%T9"}, [3]string{"wrong", "Int", "%MD0"})
+	const (
+		unknown = `the length of its type "Array[0..3] of Int" is not known here`
+		advice  = "; Options.Areas can give the size of the area"
+		wrong   = `no address, or one that is not understood or does not fit its type: "%MD0"`
+	)
 	tw := must(t, p, nil, twin.Options{})
-	want := []twin.Omitted{{Name: "set", Why: `the length of its type is not known here: "Array[0..3] of Int"; Options.Areas can give the size of the area`}}
-	if got := tw.Report().Omitted; !slices.Equal(got, want) {
-		t.Errorf("omitted %+v", got)
+	want := twin.Report{
+		Omitted: []twin.Omitted{
+			{Name: "next", Why: `"%M28.0" is after the 28 bytes of the area` + advice},
+			{Name: "none", Why: unknown + ", so it gives the area no size, and nothing else does" + advice},
+			{Name: "wrong", Why: wrong},
+		},
+		Limited: []twin.Limited{{Name: "last", Why: unknown + `: it starts at "%M27.0" in the 28 bytes of the area, and nothing says whether all of it is there` + advice}},
+	}
+	if got := tw.Report(); !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, want\n%+v", got, want)
 	}
 	areas(t, tw, map[server.Area]int{server.AreaMerkers: 28, server.AreaInputs: 2, server.AreaTimers: 20})
 
-	// A size that is given counts, and a tag that ends after it is not there.
-	tw = must(t, p, nil, twin.Options{Areas: twin.AreaSizes{Outputs: 3, Markers: 14, Timers: 11, Counters: 1}})
-	want = append([]twin.Omitted{{Name: "long", Why: `"%M20.0" ends after the 14 bytes that Options.Areas gives the area`}}, want...)
-	if got := tw.Report().Omitted; !slices.Equal(got, want) {
-		t.Errorf("omitted %+v", got)
+	// A size that is given counts, also when tags reach further.
+	tw = must(t, p, nil, twin.Options{Areas: twin.AreaSizes{Outputs: 3, Markers: 28, Timers: 9, Counters: 1}})
+	want = twin.Report{
+		Omitted: []twin.Omitted{{Name: "next", Why: `"%M28.0" is after the 28 bytes that Options.Areas gives the area`}, {Name: "timer", Why: `"%T9" is after the 18 bytes that Options.Areas gives the area`}, {Name: "wrong", Why: wrong}},
+		Limited: []twin.Limited{
+			{Name: "last", Why: unknown + `: it starts at "%M27.0" in the 28 bytes that Options.Areas gives the area, and nothing says whether all of it is there`},
+			{Name: "none", Why: unknown + `: it starts at "%Q0.0" in the 3 bytes that Options.Areas gives the area, and nothing says whether all of it is there`},
+		},
 	}
-	areas(t, tw, map[server.Area]int{server.AreaInputs: 2, server.AreaOutputs: 3, server.AreaMerkers: 14, server.AreaTimers: 22, server.AreaCounters: 2})
+	if got := tw.Report(); !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, want\n%+v", got, want)
+	}
+	areas(t, tw, map[server.Area]int{server.AreaInputs: 2, server.AreaOutputs: 3, server.AreaMerkers: 28, server.AreaTimers: 18, server.AreaCounters: 2})
+
+	// A tag up to the end, one past it by a byte, and one that starts there.
+	for size, want := range map[int]twin.Report{
+		28: {},
+		27: {Limited: []twin.Limited{{Name: "long", Why: `"%M20.0" starts in the 27 bytes that Options.Areas gives the area and ends after them: the rest is not there`}}},
+		21: {Limited: []twin.Limited{{Name: "long", Why: `"%M20.0" starts in the 21 bytes that Options.Areas gives the area and ends after them: the rest is not there`}}},
+		20: {Omitted: []twin.Omitted{{Name: "long", Why: `"%M20.0" is after the 20 bytes that Options.Areas gives the area`}}},
+	} {
+		p := tags(t, [3]string{"long", "LReal", "%M20.0"})
+		if got := must(t, p, nil, twin.Options{Areas: twin.AreaSizes{Markers: size}}).Report(); !reflect.DeepEqual(got, want) {
+			t.Errorf("%d: %+v", size, got)
+		}
+	}
 
 	// Clients write to them.
 	c := dial(t, tw)
@@ -421,6 +470,13 @@ func TestAreas(t *testing.T) {
 	}
 	if b := memory(t, tw, server.AreaMerkers, 0, 4); b[3] != 0x5A {
 		t.Errorf("%x", b)
+	}
+
+	// The report is a copy.
+	r := tw.Report()
+	r.Omitted[0].Name, r.Limited[0].Name = "changed", "changed"
+	if r := tw.Report(); r.Omitted[0].Name != "next" || r.Limited[0].Name != "last" {
+		t.Errorf("changed: %+v", r)
 	}
 }
 
@@ -433,7 +489,6 @@ func TestStartValues(t *testing.T) {
 		`A.b := "'x'": not a form that is known for the type`,
 		`A.d: what is where in the type is not known`,
 		`A.e := "'ü'": not a form that is known for the type: 'ü' needs the code page of the project`,
-		`A.g: no start value, and that of the type is not known`,
 		`B.a[0]: a value for a whole array or structure is not taken apart`,
 		`B.a[1]: a value for a whole array or structure is not taken apart`,
 	}
@@ -448,7 +503,7 @@ func TestStartValues(t *testing.T) {
 	if tw != nil || !errors.Is(err, twin.ErrIncomplete) || !errors.As(err, &incomplete) || !slices.Equal(list(incomplete.Unused), want) {
 		t.Fatalf("%v, %v", tw, err)
 	}
-	if text := err.Error(); text != "twin: start values that are not understood: 6 of them\n\t"+strings.Join(want, "\n\t") {
+	if text := err.Error(); text != "twin: start values that are not understood: 5 of them\n\t"+strings.Join(want, "\n\t") {
 		t.Errorf("%s", text)
 	}
 	tw = must(t, p, m, twin.Options{ZeroUnknown: true})
@@ -457,7 +512,7 @@ func TestStartValues(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 	// a, b, c with a byte after it, d with 16 bytes, e, f, g
-	image := slices.Concat([]byte{0, 5, 0, 0, 1, 0}, make([]byte, 16), make([]byte, 6), []byte{0, 2}, []byte{0})
+	image := slices.Concat([]byte{0, 5, 0, 0, 1, 0}, make([]byte, 16), make([]byte, 6), []byte{0, 2}, []byte{0x20})
 	if got := memory(t, tw, server.AreaDB, 1, len(image)); !bytes.Equal(got, image) {
 		t.Errorf("%x, want\n%x", got, image)
 	}
@@ -470,7 +525,7 @@ func TestStartValues(t *testing.T) {
 	}
 	// With a code page the character is known.
 	tw = must(t, p, m, twin.Options{ZeroUnknown: true, CodePage: latin1})
-	if got := list(tw.Report().Unused); slices.Contains(got, want[2]) || len(got) != 5 {
+	if got := list(tw.Report().Unused); slices.Contains(got, want[2]) || len(got) != 4 {
 		t.Errorf("%q", got)
 	}
 }
@@ -478,7 +533,7 @@ func TestStartValues(t *testing.T) {
 // A start value for something that the data block does not have is one that is not
 // understood, and has no path. The error names twenty of a long list.
 func TestManyStartValues(t *testing.T) {
-	p := read(t, "DATA_BLOCK A { S7_Optimized_Access := 'FALSE' } STRUCT a : Array[1..21] of Char; END_STRUCT; BEGIN b := 5; END_DATA_BLOCK")
+	p := read(t, "DATA_BLOCK A { S7_Optimized_Access := 'FALSE' } STRUCT a : Array[1..21] of IEC_TIMER; END_STRUCT; BEGIN b := 5; END_DATA_BLOCK")
 	_, err := twin.New(p, numbered(project.FamilyS71500, "A"), twin.Options{})
 	var incomplete *twin.IncompleteError
 	if !errors.As(err, &incomplete) || len(incomplete.Unused) != 22 || incomplete.Unused[0].Path != "" {
@@ -492,6 +547,82 @@ func TestManyStartValues(t *testing.T) {
 		tw, err := twin.New(p, numbered(project.FamilyS71500, "A"), twin.Options{ZeroUnknown: true, Limits: twin.Limits{Unused: n}})
 		if !errors.Is(err, want) {
 			t.Errorf("a limit of %d: %v", n, err)
+		}
+		if tw != nil {
+			shut(t, tw)
+		}
+	}
+	// The limits count all data blocks together.
+	p = read(t, db("A", "a : IEC_TIMER; b : IEC_TIMER;")+db("B", "c : IEC_TIMER;"))
+	m := numbered(project.FamilyS71500, "A", "B")
+	for l, want := range map[twin.Limits]error{{Unused: 3}: twin.ErrIncomplete, {Unused: 2}: twin.ErrLimit, {ReportBytes: 3}: twin.ErrIncomplete, {ReportBytes: 2}: twin.ErrLimit} {
+		if _, err := twin.New(p, m, twin.Options{Limits: l}); !errors.Is(err, want) {
+			t.Errorf("%+v: %v", l, err)
+		}
+	}
+}
+
+// What the project does not know about a type is not lost when a data block is made of the
+// type itself.
+func TestStartValuesOfATypeAreNotLost(t *testing.T) {
+	const udt = `<Document><Engineering version="V18" /><SW.Types.PlcStruct ID="0"><AttributeList><Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5"><Section Name="None">` +
+		`<Member Name="a" Datatype="Array[0..1] of Int"><Subelement Path="0"><StartValue>5</StartValue></Subelement><Subelement Path="7"><StartValue>9</StartValue></Subelement></Member>` +
+		`</Section></Sections></Interface><Name>U</Name></AttributeList></SW.Types.PlcStruct></Document>`
+	for _, of := range []string{`"U"`, `Array[0..1] of "U"`, `STRUCT u : "U"; END_STRUCT;`} {
+		p, err := project.Read(project.Input{Name: "u.xml", Data: []byte(udt)}, project.Input{Name: "a.db", Data: []byte("DATA_BLOCK A { S7_Optimized_Access := 'FALSE' } " + of + " BEGIN END_DATA_BLOCK")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := numbered(project.FamilyS71500, "A")
+		var incomplete *twin.IncompleteError
+		if _, err := twin.New(p, m, twin.Options{}); !errors.As(err, &incomplete) || len(incomplete.Unused) != 1 {
+			t.Errorf("%s: %v", of, err)
+		}
+		if got := memory(t, must(t, p, m, twin.Options{ZeroUnknown: true}), server.AreaDB, 1, 4); !bytes.Equal(got, []byte{0, 5, 0, 0}) {
+			t.Errorf("%s: %x", of, got)
+		}
+	}
+}
+
+// The work of New grows with the project. What it allocates shows that: 29 structures with
+// long names in each other and 64 KiB of bits took 32 GB before, 1,000 data blocks with long
+// names 6 GB, and a list that a limit ends 1 GB.
+func TestBudget(t *testing.T) {
+	long := strings.Repeat("N", 1000)
+	nest := func(members string) string {
+		return "x : Int; " + strings.Repeat(long+" : Struct ", 29) + members + strings.Repeat(" END_STRUCT;", 29)
+	}
+	const std = " { S7_Optimized_Access := 'FALSE' } STRUCT "
+	bits := "DATA_BLOCK A" + std + nest("b : Array[0..15,0..32000] of Bool;") + " END_STRUCT; BEGIN x := 1; END_DATA_BLOCK"
+	timers := db("A", nest("b : Array[0..3999] of IEC_TIMER;"))
+	var many strings.Builder
+	var names []string
+	for i := range 1000 {
+		names = append(names, fmt.Sprint(long, i))
+		many.WriteString(db(names[i], "a : Int;"))
+	}
+	for name, tc := range map[string]struct {
+		src    string
+		m      *project.Manifest
+		limits twin.Limits
+		want   error
+		most   uint64
+	}{
+		"bits":             {bits, numbered(project.FamilyS71500, "A"), twin.Limits{}, nil, 4 << 20},
+		"unused":           {timers, numbered(project.FamilyS71500, "A"), twin.Limits{Unused: 10}, twin.ErrLimit, 4 << 20},
+		"bytes of paths":   {timers, numbered(project.FamilyS71500, "A"), twin.Limits{ReportBytes: 1 << 20}, twin.ErrLimit, 8 << 20},
+		"many data blocks": {many.String(), numbered(project.FamilyS71500, names...), twin.Limits{}, nil, 32 << 20},
+	} {
+		p := read(t, tc.src)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		tw, err := twin.New(p, tc.m, twin.Options{Limits: tc.limits})
+		runtime.ReadMemStats(&after)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := after.TotalAlloc - before.TotalAlloc; got > tc.most {
+			t.Errorf("%s: %d bytes allocated", name, got)
 		}
 		if tw != nil {
 			shut(t, tw)
@@ -513,7 +644,10 @@ func TestReadOnly(t *testing.T) {
 		"source":            {"a.db", fmt.Sprintf(source, "READ_ONLY"), true},
 		"source without it": {"a.db", fmt.Sprintf(source, "NON_RETAIN"), false},
 		"export":            {"a.xml", fmt.Sprintf(xml, "true"), true},
-		"export without it": {"a.xml", fmt.Sprintf(xml, "false"), false},
+		"export without it": {"a.xml", fmt.Sprintf(xml, "False"), false},
+		"export with 1":     {"a.xml", fmt.Sprintf(xml, "1"), true},
+		"export, spaces":    {"a.xml", fmt.Sprintf(xml, " true "), true},
+		"export, no value":  {"a.xml", fmt.Sprintf(xml, ""), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p, err := project.Read(project.Input{Name: tc.file, Data: []byte(tc.text)})
@@ -558,6 +692,8 @@ func TestIdentity(t *testing.T) {
 // Each limit at it, and one over it.
 func TestLimits(t *testing.T) {
 	blocks, m := read(t, db("A", "a : Array[1..10] of Byte;")+db("B", "a : Array[1..6] of Byte;")), numbered(project.FamilyS71500, "A", "B")
+	timers, one := read(t, db("A", "a : Array[1..2] of IEC_TIMER;")), numbered(project.FamilyS71500, "A")
+	declared, lost := read(t, "DATA_BLOCK A { S7_Optimized_Access := 'TRUE' } STRUCT a : Int; END_STRUCT; END_DATA_BLOCK"), tags(t, [3]string{"m", "Int", "%MD0"})
 	marks := tags(t, [3]string{"m", "Int", "%MW10"}, [3]string{"c", "Counter", "%C3"}) // 12 bytes and 8
 	for name, tc := range map[string]struct {
 		p     *project.Project
@@ -577,6 +713,18 @@ func TestLimits(t *testing.T) {
 		"the same, one over":     {marks, nil, twin.Options{Limits: twin.Limits{AreaBytes: 27}, Areas: twin.AreaSizes{Outputs: 8}}, true},
 		"the default":            {blocks, m, twin.Options{Areas: twin.AreaSizes{Markers: 1 << 20}}, false},
 		"the default, one over":  {blocks, m, twin.Options{Areas: twin.AreaSizes{Markers: 1<<20 + 1}}, true},
+		"unused":                 {timers, one, twin.Options{ZeroUnknown: true, Limits: twin.Limits{Unused: 2}}, false},
+		"unused, one over":       {timers, one, twin.Options{ZeroUnknown: true, Limits: twin.Limits{Unused: 1}}, true},
+		"paths":                  {timers, one, twin.Options{ZeroUnknown: true, Limits: twin.Limits{ReportBytes: 8}}, false},
+		"paths, one over":        {timers, one, twin.Options{ZeroUnknown: true, Limits: twin.Limits{ReportBytes: 7}}, true},
+		"declared":               {declared, one, twin.Options{Limits: twin.Limits{ReportBytes: 78}}, false},
+		"declared, one over":     {declared, one, twin.Options{Limits: twin.Limits{ReportBytes: 77}}, true},
+		"no number":              {blocks, one, twin.Options{Limits: twin.Limits{ReportBytes: 97}}, false},
+		"no number, one over":    {blocks, one, twin.Options{Limits: twin.Limits{ReportBytes: 96}}, true},
+		"a tag that is omitted":  {lost, nil, twin.Options{Limits: twin.Limits{ReportBytes: 75}}, false},
+		"the same tag, over":     {lost, nil, twin.Options{Limits: twin.Limits{ReportBytes: 74}}, true},
+		"a limited block":        {read(t, db("A", "a : Array[0..32767] of Int;")), numbered(project.FamilyS7300, "A"), twin.Options{Limits: twin.Limits{ReportBytes: 162}}, false},
+		"the same block, over":   {read(t, db("A", "a : Array[0..32767] of Int;")), numbered(project.FamilyS7300, "A"), twin.Options{Limits: twin.Limits{ReportBytes: 161}}, true},
 		"timers that would wrap": {blocks, m, twin.Options{Areas: twin.AreaSizes{Timers: int(^uint(0) >> 1)}}, true},
 	} {
 		tw, err := twin.New(tc.p, tc.m, tc.o)
@@ -688,12 +836,69 @@ func TestCloseStillRunning(t *testing.T) {
 	<-inside
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := tw.Close(ctx); !errors.Is(err, twin.ErrStillRunning) || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "1 functions of Options.Server") {
+	if err := tw.Close(ctx); !errors.Is(err, twin.ErrStillRunning) || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "1 calls of a function of Options.Server") {
 		t.Errorf("%v", err)
 	}
 	close(release)
 	shut(t, tw)
 	if err := <-answered; err == nil {
 		t.Error("a read was answered after Close")
+	}
+}
+
+// hanging is a listener whose Close does not return before release is closed.
+type hanging struct {
+	net.Listener
+	release chan struct{}
+}
+
+func (h hanging) Close() error {
+	<-h.release
+	return h.Listener.Close()
+}
+
+// The context bounds the wait for functions and not the end of the server: that takes the
+// CloseTimeout of the server when a listener hangs, and Close says that something is left.
+func TestCloseHangingListener(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	tw := must(t, read(t, db("A", "a : Int;")), numbered(project.FamilyS71500, "A"), twin.Options{Server: server.Config{CloseTimeout: timeout}})
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := hanging{inner, make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { done <- tw.Server().Serve(context.Background(), ln) }()
+	c := client.New("127.0.0.1", client.WithPort(inner.Addr().(*net.TCPAddr).Port), client.WithRackSlot(0, 2), client.WithTimeout(time.Minute))
+	if err := c.Connect(t.Context()); err != nil { // the server has the listener now
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	start := time.Now()
+	err = tw.Close(ctx)
+	if took := time.Since(start); took < timeout {
+		t.Errorf("Close took %s", took)
+	}
+	if !errors.Is(err, twin.ErrStillRunning) || !strings.Contains(err.Error(), "of the Close of a listener") {
+		t.Errorf("%v", err)
+	}
+	close(ln.release)
+	shut(t, tw)
+	if err := <-done; !errors.Is(err, server.ErrServerClosed) {
+		t.Errorf("serve: %v", err)
+	}
+}
+
+// An array that is too large for a data block has no place, also on a platform where the
+// product of its limits is a small number again. go test with GOARCH=386 runs this too.
+func TestLayout32(t *testing.T) {
+	for _, of := range []string{"Array[0..8191,0..16383] of DWord", "Array[0..4095,0..16383] of DWord", "Array[0..16383,0..8191] of LWord"} {
+		p := read(t, db("A", "x : Int := 1; a : "+of+";"))
+		tw := must(t, p, numbered(project.FamilyS71500, "A"), twin.Options{})
+		if got := tw.Report().Omitted; len(got) != 1 || !strings.Contains(got[0].Why, "an array of more than 65536 bytes") {
+			t.Errorf("%s: %+v", of, got)
+		}
 	}
 }

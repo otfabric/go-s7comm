@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -140,28 +142,36 @@ func TestLayoutRules(t *testing.T) {
 }
 
 func TestLayoutNotes(t *testing.T) {
-	const types = "TYPE T STRUCT x:Int; y:TON_TIME; END_STRUCT END_TYPE TYPE E STRUCT END_STRUCT END_TYPE TYPE U STRUCT w:WString; END_STRUCT END_TYPE\n"
+	const types = "TYPE T STRUCT x:Int; y:TON_TIME; END_STRUCT END_TYPE TYPE E STRUCT END_STRUCT END_TYPE TYPE U STRUCT w:WString; END_STRUCT END_TYPE " +
+		"TYPE V STRUCT s:Struct x:Int; y:N; END_STRUCT; END_STRUCT END_TYPE TYPE W STRUCT v:Struct a:V; y:N; END_STRUCT; END_STRUCT END_TYPE\n"
 	for name, c := range map[string]struct {
 		src    string
 		family project.Family
 		want   []string
 	}{
-		"access not stated":          {"DATA_BLOCK B STRUCT a:Int; END_STRUCT", project.FamilyS71500, []string{`access "B" the source does not say whether the access is standard`}},
-		"not stated, S7-300":         {"DATA_BLOCK B STRUCT a:Int; END_STRUCT", project.FamilyS7300, nil},
-		"not stated, S7-400":         {"DATA_BLOCK B STRUCT a:Int; END_STRUCT", project.FamilyS7400, nil},
-		"optimized":                  {"DATA_BLOCK B {S7_Optimized_Access:='TRUE'} STRUCT a:Int; END_STRUCT", "", []string{`optimized "B" optimized access: the controller arranges the members`}},
-		"each type once, and all":    {"DATA_BLOCK B" + std + "STRUCT a:T; b:Array[0..9] of T; c:Struct d:N; END_STRUCT; END_STRUCT", "", []string{`system-type "T" y TON_TIME`, `system-type "B" c.d N`}},
-		"type that no source has":    {`DATA_BLOCK B` + std + `STRUCT a:"N"; END_STRUCT`, "", []string{`missing-type "B" a N`}},
-		"instance of a block":        {`DATA_BLOCK B` + std + `"FB"`, "", []string{`missing-type "B" FB`}},
-		"constants":                  {"DATA_BLOCK B" + std + "STRUCT a:Array[0..N] of Int; b:String[N]; END_STRUCT", "", []string{`constant "B" a Array[0..N]`, `constant "B" b String`}},
-		"no members":                 {"DATA_BLOCK B" + std + "STRUCT a:E; b:Struct END_STRUCT; END_STRUCT", "", []string{`no-size "E" a structure without members`, `no-size "B" b a structure without members`}},
-		"empty block":                {"DATA_BLOCK B" + std + "STRUCT END_STRUCT", "", []string{`no-size "B" a structure without members`}},
-		"family":                     {"DATA_BLOCK B" + std + "STRUCT a:U; b:LReal; c:LInt; END_STRUCT", project.FamilyS71200, []string{`family "B" c LInt does not exist on the S7-1200`}},
-		"old family":                 {"DATA_BLOCK B" + std + "STRUCT a:U; b:HW_IO; END_STRUCT", project.FamilyS7400, []string{`family "U" w WString does not exist on the S7-400`, `family "B" b HW_IO does not exist on the S7-400`}},
-		"limits of an array":         {"DATA_BLOCK B" + std + "STRUCT a:Array[0..32768] of Bool; b:Array[-32769..0] of Bool; END_STRUCT", "", []string{`too-large "B" a Array[0..32768]: with standard access the limits are -32768 to 32767`, `too-large "B" b Array[-32769..0]: with standard access the limits are -32768 to 32767`}},
-		"exactly 64 KiB":             {"DATA_BLOCK B" + std + "STRUCT a:Array[-32768..32767] of Byte; END_STRUCT", "", nil},
-		"one bit more":               {"DATA_BLOCK B" + std + "STRUCT a:Array[-32768..32767] of Byte; b:Bool; c:Int; END_STRUCT", "", []string{`too-large "B" b ends after byte 65535`}},
-		"array of more than 64 KiB":  {"DATA_BLOCK B" + std + "STRUCT a:Array[-32768..32767] of Int; END_STRUCT", "", []string{`too-large "B" a an array of more than 65536 bytes`}},
+		"access not stated":         {"DATA_BLOCK B STRUCT a:Int; END_STRUCT", project.FamilyS71500, []string{`access "B" the source does not say whether the access is standard`}},
+		"not stated, S7-300":        {"DATA_BLOCK B STRUCT a:Int; END_STRUCT", project.FamilyS7300, nil},
+		"not stated, S7-400":        {"DATA_BLOCK B STRUCT a:Int; END_STRUCT", project.FamilyS7400, nil},
+		"optimized":                 {"DATA_BLOCK B {S7_Optimized_Access:='TRUE'} STRUCT a:Int; END_STRUCT", "", []string{`optimized "B" optimized access: the controller arranges the members`}},
+		"each type once, and all":   {"DATA_BLOCK B" + std + "STRUCT a:T; b:Array[0..9] of T; c:Struct d:N; END_STRUCT; END_STRUCT", "", []string{`system-type "T" y TON_TIME`, `system-type "B" c.d N`}},
+		"type that no source has":   {`DATA_BLOCK B` + std + `STRUCT a:"N"; END_STRUCT`, "", []string{`missing-type "B" a N`}},
+		"instance of a block":       {`DATA_BLOCK B` + std + `"FB"`, "", []string{`missing-type "B" FB`}},
+		"constants":                 {"DATA_BLOCK B" + std + "STRUCT a:Array[0..N] of Int; b:String[N]; END_STRUCT", "", []string{`constant "B" a Array[0..N]`, `constant "B" b String`}},
+		"no members":                {"DATA_BLOCK B" + std + "STRUCT a:E; b:Struct END_STRUCT; END_STRUCT", "", []string{`no-size "E" a structure without members`, `no-size "B" b a structure without members`}},
+		"empty block":               {"DATA_BLOCK B" + std + "STRUCT END_STRUCT", "", []string{`no-size "B" a structure without members`}},
+		"family":                    {"DATA_BLOCK B" + std + "STRUCT a:U; b:LReal; c:LInt; END_STRUCT", project.FamilyS71200, []string{`family "B" c LInt does not exist on the S7-1200`}},
+		"old family":                {"DATA_BLOCK B" + std + "STRUCT a:U; b:HW_IO; END_STRUCT", project.FamilyS7400, []string{`family "U" w WString does not exist on the S7-400`, `family "B" b HW_IO does not exist on the S7-400`}},
+		"limits of an array":        {"DATA_BLOCK B" + std + "STRUCT a:Array[0..32768] of Bool; b:Array[-32769..0] of Bool; END_STRUCT", "", []string{`too-large "B" a Array[0..32768]: with standard access the limits are -32768 to 32767`, `too-large "B" b Array[-32769..0]: with standard access the limits are -32768 to 32767`}},
+		"exactly 64 KiB":            {"DATA_BLOCK B" + std + "STRUCT a:Array[-32768..32767] of Byte; END_STRUCT", "", nil},
+		"one bit more":              {"DATA_BLOCK B" + std + "STRUCT a:Array[-32768..32767] of Byte; b:Bool; c:Int; END_STRUCT", "", []string{`too-large "B" b ends after byte 65535`}},
+		"array of more than 64 KiB": {"DATA_BLOCK B" + std + "STRUCT a:Array[-32768..32767] of Int; END_STRUCT", "", []string{`too-large "B" a an array of more than 65536 bytes`}},
+		// The product of these is a small number again when an int has 32 bits.
+		"2 bytes in 32 bits":         {"DATA_BLOCK B" + std + "STRUCT x:Int; a:Array[0..8191,0..16383] of DWord; END_STRUCT", "", []string{`too-large "B" a an array of more than 65536 bytes`}},
+		"less than none in 32 bits":  {"DATA_BLOCK B" + std + "STRUCT x:Int; a:Array[0..4095,0..16383] of DWord; END_STRUCT", "", []string{`too-large "B" a an array of more than 65536 bytes`}},
+		"LWord in 32 bits":           {"DATA_BLOCK B" + std + "STRUCT x:Int; a:Array[0..16383,0..8191] of LWord; END_STRUCT", "", []string{`too-large "B" a an array of more than 65536 bytes`}},
+		"structures in 32 bits":      {"DATA_BLOCK B" + std + "STRUCT x:Int; a:Array[0..511,0..511] of Struct b:Array[0..511] of DWord; END_STRUCT; END_STRUCT", "", []string{`too-large "B" a an array of more than 65536 bytes`}},
+		"exactly 64 KiB of rows":     {"DATA_BLOCK B" + std + "STRUCT a:Array[0..255,0..63] of DWord; END_STRUCT", "", nil},
+		"a structure in a type":      {"DATA_BLOCK B" + std + "STRUCT a:V; b:Array[0..1] of V; c:W; END_STRUCT", "", []string{`system-type "V" s.y N`, `system-type "W" v.y N`}},
 		"arrays of arrays, too many": {"DATA_BLOCK B" + std + "STRUCT a:Array[0..511,0..511,0..511] of String; END_STRUCT", "", []string{`too-large "B" a an array of more than 65536 bytes`}},
 	} {
 		p := read(t, text(types+c.src+" END_DATA_BLOCK"))
@@ -485,6 +495,187 @@ func TestLayoutIsReadByMany(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// Layouts gives what Layout gives, for all data blocks or for those that are named, also
+// when they share types with a reason why there is no place.
+func TestLayouts(t *testing.T) {
+	p := read(t, text(motor+`
+TYPE T STRUCT x : Int; y : Struct z : N; END_STRUCT; END_STRUCT END_TYPE
+DATA_BLOCK C`+std+`STRUCT a : T; b : N; c : T; END_STRUCT; END_DATA_BLOCK
+DATA_BLOCK D`+std+`T; END_DATA_BLOCK
+DATA_BLOCK E`+std+`Array[0..1] of T; END_DATA_BLOCK
+TYPE U STRUCT x : Int; y : Array[0..1] of Bool; END_STRUCT END_TYPE
+DATA_BLOCK F`+std+`STRUCT a : Bool; b : U; END_STRUCT; END_DATA_BLOCK
+DATA_BLOCK G`+std+`U; END_DATA_BLOCK`))
+	m := manifest(t, manifestText)
+	m.Blocks = slices.DeleteFunc(m.Blocks, func(b project.ManifestBlock) bool { return b.Name != "motor" })
+	m.Blocks[0].Offsets = m.Blocks[0].Offsets[:2]
+	show := func(l *project.Layout) string {
+		s := fmt.Sprintf("%s %d %s %d %s %v", l.Block, l.Number, l.State, l.Size, l.Digest, l.Notes)
+		for v := range l.Variables() {
+			s += fmt.Sprint(" ", v.Path, v.Offset)
+		}
+		return s
+	}
+	var all, some []string
+	for l, err := range p.Layouts(m) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, show(l))
+	}
+	var want []string
+	for i := range p.Blocks {
+		l, err := p.Layout(p.Blocks[i].Name, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, show(l))
+	}
+	if len(all) != 8 || !slices.Equal(all, want) {
+		t.Errorf("%q\nwant\n%q", all, want)
+	}
+	for l, err := range p.Layouts(m, "g", "C") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		some = append(some, show(l))
+	}
+	if !slices.Equal(some, []string{want[7], want[3]}) {
+		t.Errorf("%q", some)
+	}
+	n := 0
+	for l, err := range p.Layouts(m, "C", "X", "D") {
+		if n++; l != nil || err == nil || !strings.Contains(err.Error(), `"X"`) {
+			t.Errorf("%+v, %v", l, err)
+		}
+	}
+	m.Blocks[0].Size = 2 // of Motor, the first one
+	for l, err := range p.Layouts(m) {
+		if n++; l != nil || !errors.Is(err, project.ErrConflict) {
+			t.Errorf("%+v, %v", l, err)
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d errors", n)
+	}
+	for l, err := range p.Layouts(nil) {
+		if l == nil || err != nil {
+			t.Errorf("%+v, %v", l, err)
+		}
+		break
+	}
+}
+
+// The time for all layouts of a project grows with the project, and not with the square of
+// it. That shows in what is allocated. One data block shares a type with many members, one of
+// which has no place, with all others.
+func TestLayoutsBudget(t *testing.T) {
+	measure := func(blocks int) uint64 {
+		var src strings.Builder
+		src.WriteString("TYPE T STRUCT x : N; ")
+		for i := range 2000 {
+			fmt.Fprintf(&src, "m%d : Int; ", i)
+		}
+		src.WriteString("END_STRUCT END_TYPE\n")
+		m := &project.Manifest{Family: project.FamilyS71500}
+		for i := range blocks {
+			name := fmt.Sprintf("B%d", i)
+			fmt.Fprintf(&src, "DATA_BLOCK %s%sSTRUCT a : Int; %s END_STRUCT; END_DATA_BLOCK\n", name, std, []string{"", "t : T;"}[i%2])
+			m.Blocks = append(m.Blocks, project.ManifestBlock{Name: name, Number: i + 1})
+		}
+		p := read(t, text(src.String()))
+		return allocated(func() {
+			for _, err := range p.Layouts(m) {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	few, many := measure(500), measure(2000)
+	if many > 6*few {
+		t.Errorf("%d bytes for 500 data blocks and %d for 2,000", few, many)
+	}
+}
+
+// The notes of a data block have a path each, and together they are bounded.
+func TestNotesLimit(t *testing.T) {
+	name := strings.Repeat("N", project.MaxName)
+	for members, want := range map[int]error{10: nil, project.MaxBytes / (30 * project.MaxName): project.ErrLimit} {
+		var src strings.Builder
+		src.WriteString("DATA_BLOCK B" + std + "STRUCT " + strings.Repeat(name+" : Struct ", 30))
+		for i := range members {
+			fmt.Fprintf(&src, "m%d : LWord; ", i)
+		}
+		src.WriteString(strings.Repeat("END_STRUCT; ", 30) + "END_STRUCT; END_DATA_BLOCK")
+		l, err := read(t, text(src.String())).Layout("B", &project.Manifest{Family: project.FamilyS7300})
+		if !errors.Is(err, want) || (l == nil) != (want != nil) || l != nil && len(l.Notes) != members {
+			t.Errorf("%d members: %v", members, err)
+		}
+	}
+}
+
+// allocated returns how many bytes a function allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// Values does not write the path of a value that nobody asks for, and gives the path that
+// Variables has. A start value costs nothing for the values that it is not for.
+func TestValues(t *testing.T) {
+	name := strings.Repeat("N", 1000)
+	const depth = 25
+	src := "DATA_BLOCK B" + std + "STRUCT x : Int; " + strings.Repeat(name+" : Struct ", depth) + "b : Array[0..3,0..4999] of Bool; c : Int := 2; " +
+		strings.Repeat("END_STRUCT; ", depth) + "END_STRUCT; BEGIN x := 1; END_DATA_BLOCK"
+	p := read(t, text(src))
+	l := layout(t, p, "B", nil)
+	n, within := 0, strings.Repeat(name+".", depth)
+	bytes := allocated(func() {
+		for v, path := range l.Values() {
+			if n++; v.Path != "" || v.Size == 0 {
+				t.Errorf("%+v", v)
+			}
+			var want, start string
+			switch n {
+			case 1:
+				want, start = "x", "1"
+			case 5003:
+				want = within + "b[1,1]"
+			case 20002:
+				want, start = within+"c", "2"
+			default:
+				continue
+			}
+			first, again := path(), path()
+			if first != want || again != want || v.Start != start {
+				t.Errorf("%d: %s, then %s := %q", n, first, again, v.Start)
+			}
+		}
+	})
+	if n != 20002 {
+		t.Errorf("%d values", n)
+	}
+	if bytes > 1<<20 { // all paths have 500 MB
+		t.Errorf("%d bytes allocated", bytes)
+	}
+	for range l.Values() {
+		break
+	}
+	i := 0
+	l = layout(t, read(t, text(motor)), "Motor", nil)
+	vs := slices.Collect(l.Variables())
+	for v, path := range l.Values() {
+		if v.Path = path(); !reflect.DeepEqual(v, vs[i]) {
+			t.Errorf("%+v, want %+v", v, vs[i])
+		}
+		i++
 	}
 }
 

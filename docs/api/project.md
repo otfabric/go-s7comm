@@ -159,8 +159,6 @@ type DataBlock struct {
 	Starts  []StartValue `json:"starts,omitempty"` // those after BEGIN, and as in UserType
 	Pos     Position     `json:"pos"`
 
-	// by the folded path of what they are for
-
 }
 ```
 
@@ -316,6 +314,8 @@ type Layout struct {
 	// several blocks have the same.
 	Notes []Issue `json:"notes,omitempty"`
 
+	// its values have a place
+
 }
 ```
 
@@ -328,6 +328,14 @@ func (l *Layout) Required() iter.Seq2[string, Offset]
 ```
 
 Required returns the offsets that a manifest has to give before the layout can be verified, with their computed values: those of every member, and of the members of the first element of an array. An array of structures or of more than one dimension also needs the start of its last element, because where the elements in between lie follows from both. It is empty for a block that is only declared.
+
+#### func (Layout) Values
+
+```go
+func (l *Layout) Values() iter.Seq2[Placed, func() string]
+```
+
+Values is Variables for a program that does not need the path of every value, which takes most of the time when structures with long names are in each other. Variable.Path is empty, and the function returns it until the next value comes.
 
 #### func (Layout) Variables
 
@@ -565,12 +573,22 @@ Constant returns the user constant of that name from any of the tables, or nil. 
 #### func (Project) Layout
 
 ```go
-func (p *Project) Layout(block string, m *Manifest) (*Layout, error)
+func (p *Project) Layout(block string, m *Manifest) (l *Layout, err error)
 ```
 
 Layout computes where the values of a data block lie, and compares that with what the manifest gives for the block. The manifest can be nil.
 
-A block without a layout is no error: its state is StateDeclared, and its notes have the reasons. An error matches ErrManifest when the manifest does not fit the project, and ErrConflict when an offset or the size that it gives is not the computed one: then one of the two is wrong, and neither can be used.
+A block without a layout is no error: its state is StateDeclared, and its notes have the reasons. An error matches ErrManifest when the manifest does not fit the project, and ErrConflict when an offset or the size that it gives is not the computed one: then one of the two is wrong, and neither can be used. It matches ErrLimit when the notes have more than MaxBytes of paths.
+
+Each call checks the whole manifest. For more than one block use Layouts.
+
+#### func (Project) Layouts
+
+```go
+func (p *Project) Layouts(m *Manifest, blocks ...string) iter.Seq2[*Layout, error]
+```
+
+Layouts is Layout for the data blocks with these names, in their order, or for all in the order of Project.Blocks when there are no names. It checks the manifest once, and places a type that several blocks have once, so it is faster than a call for each. It ends after the first error, and there is no layout with it.
 
 #### func (Project) NamedType
 

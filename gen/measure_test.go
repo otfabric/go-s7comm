@@ -4,6 +4,7 @@ package gen
 
 import (
 	"errors"
+	"iter"
 	"slices"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ DATA_BLOCK B { S7_Optimized_Access := 'FALSE' } STRUCT x : T; y : T; z : Array[0
 		"another size":        {func(v []project.Placed) []project.Placed { v[3].Size = 4; return v }, "y.a is a Int of 4 bytes and no Int"},
 	} {
 		m := measures{p: p, members: map[*project.Member]project.Offset{}, steps: map[*project.Type][]project.Offset{}}
-		err := m.block("B", &root, slices.Values(tc.change(slices.Collect(l.Variables()))))
+		err := m.block("B", &root, withPaths(tc.change(slices.Collect(l.Variables()))))
 		if tc.text == "" && err != nil || tc.text != "" && (!errors.Is(err, errMeasure) || !strings.Contains(err.Error(), tc.text)) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -61,5 +62,16 @@ func TestQuoted(t *testing.T) {
 	}
 	if s := quoted("a\nb"); s != `"a\nb"` {
 		t.Error(s)
+	}
+}
+
+// withPaths returns values as project.Layout.Values does.
+func withPaths(vs []project.Placed) iter.Seq2[project.Placed, func() string] {
+	return func(yield func(project.Placed, func() string) bool) {
+		for _, v := range vs {
+			if !yield(v, func() string { return v.Path }) {
+				return
+			}
+		}
 	}
 }

@@ -5,9 +5,9 @@ package twin
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/otfabric/go-s7comm/internal/plctype"
@@ -22,6 +22,8 @@ type content struct {
 	blocks []block
 	areas  []area
 	report Report
+	limits Limits
+	left   int // of Limits.ReportBytes
 }
 
 type block struct {
@@ -35,60 +37,75 @@ type area struct {
 	size int // in bytes
 }
 
-func (c *content) omit(name, why string) {
+func (c *content) omit(name, why string) error {
 	c.report.Omitted = append(c.report.Omitted, Omitted{name, why})
+	return c.said(name, why)
+}
+
+func (c *content) limit(name, why string) error {
+	c.report.Limited = append(c.report.Limited, Limited{name, why})
+	return c.said(name, why)
+}
+
+// said counts the bytes of an entry of the report.
+func (c *content) said(name, why string) error {
+	if c.left -= len(name) + len(why); c.left < 0 {
+		return fmt.Errorf("%w: the report has more than the %d bytes of Limits.ReportBytes", ErrLimit, c.limits.ReportBytes)
+	}
+	return nil
 }
 
 // place finds the data blocks that have a place, and adds up their lengths before there is
 // memory for one of them.
-func (c *content) place(p *project.Project, m *project.Manifest, l Limits) error {
+func (c *content) place(p *project.Project, m *project.Manifest) error {
+	l := c.limits
 	if len(p.Blocks) > l.Blocks {
 		return fmt.Errorf("%w: %d data blocks, and Limits.Blocks is %d", ErrLimit, len(p.Blocks), l.Blocks)
 	}
 	left := l.BlockBytes
-	for i := range p.Blocks {
-		b := &p.Blocks[i]
-		y, err := p.Layout(b.Name, m)
+	for y, err := range p.Layouts(m) {
 		if err != nil {
 			return fmt.Errorf("twin: %w", err)
 		}
 		switch {
 		case y.State == project.StateDeclared:
 			for _, n := range y.Notes {
-				c.omit(b.Name, fmt.Sprintf("no offsets (%s): %s", n.Reason, strings.TrimSpace(n.Member+" "+n.Text)))
+				if err := c.omit(y.Block, fmt.Sprintf("no offsets (%s): %s", n.Reason, strings.TrimSpace(n.Member+" "+n.Text))); err != nil {
+					return err
+				}
 			}
 			continue
 		case y.Number == 0:
-			c.omit(b.Name, "no number: the sources do not have it, or give it to several data blocks; a manifest can give it")
+			if err := c.omit(y.Block, "no number: the sources do not have it, or give it to several data blocks; a manifest can give it"); err != nil {
+				return err
+			}
 			continue
 		case y.Size > left:
 			return fmt.Errorf("%w: the data blocks have more than the %d bytes of Limits.BlockBytes", ErrLimit, l.BlockBytes)
 		}
 		left -= y.Size
-		c.blocks = append(c.blocks, block{layout: y, readOnly: readOnly(b)})
+		c.blocks = append(c.blocks, block{layout: y, readOnly: readOnly(p.Block(y.Block))})
 	}
 	return nil
 }
 
 // readOnly reports whether the project has write protection for a data block in the
-// controller: the keyword of a source file, or the attribute of an export in XML.
+// controller: the keyword of a source file, or the attribute of an export in XML. A value
+// of the attribute that is not known counts as protection.
 func readOnly(b *project.DataBlock) bool {
 	return slices.Contains(b.Keywords, "READ_ONLY") || slices.ContainsFunc(b.Attributes, func(a project.Attribute) bool {
-		return strings.EqualFold(a.Name, "IsWriteProtectedInAS") && strings.EqualFold(a.Value, "true")
+		return strings.EqualFold(a.Name, "IsWriteProtectedInAS") && !strings.EqualFold(a.Value, "false")
 	})
 }
 
 // start fills the data blocks with their start values.
-func (c *content) start(p *project.Project, codePage func(rune) (byte, bool), l Limits) error {
-	r := &startval.Reader{Project: p, CodePage: codePage}
+func (c *content) start(p *project.Project, codePage func(rune) (byte, bool)) error {
+	r, most := &startval.Reader{Project: p, CodePage: codePage}, &startval.Most{Unused: c.limits.Unused, Bytes: c.left}
 	for i := range c.blocks {
 		b := &c.blocks[i]
-		data, unused, err := r.Image(b.layout)
-		if err == nil && len(unused) > l.Unused-len(c.report.Unused) {
-			err = fmt.Errorf("%w: more start values that are not understood than the %d of Limits.Unused", ErrLimit, l.Unused)
-		}
+		data, unused, err := r.Image(b.layout, most)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w: more than the %d of Limits.Unused, or a report of more than the %d bytes of Limits.ReportBytes", ErrLimit, err, c.limits.Unused, c.limits.ReportBytes)
 		}
 		for _, u := range unused {
 			c.report.Unused = append(c.report.Unused, Unused{b.layout.Block, u.Path, u.Text, u.Err.Error()})
@@ -113,68 +130,106 @@ var units = []struct {
 }
 
 // reach finds how large the areas are: as an option says, or up to the end of the last tag.
-func (c *content) reach(p *project.Project, sizes AreaSizes, l Limits) error {
-	left, given := l.AreaBytes, map[project.Area]int{}
+// Only then is it known which of the tags are there.
+func (c *content) reach(p *project.Project, sizes AreaSizes) error {
+	left, given := c.limits.AreaBytes, map[project.Area]int{}
 	for _, u := range units {
 		n := u.size(sizes)
 		switch {
 		case n < 0:
 			return fmt.Errorf("%w: a size of %d for the area %s", ErrOptions, n, u.area)
 		case n > left/u.unit:
-			return tooFar(l)
+			return c.tooFar()
 		}
 		given[u.tag] = n * u.unit
 		left -= n * u.unit
 	}
 	ends := map[project.Area]int{}
-	for i := range p.Tables {
-		for k := range p.Tables[i].Tags {
-			t := &p.Tables[i].Tags[k]
-			end, why := endOf(t)
-			most := given[t.At.Area]
-			if why == "" && most > 0 && end > most {
-				why = fmt.Sprintf("%q ends after the %d bytes that Options.Areas gives the area", t.Address, most)
-			}
-			if why != "" {
-				c.omit(t.Name, why)
-				continue
-			}
-			ends[t.At.Area] = max(ends[t.At.Area], end)
+	for t := range tags(p) {
+		if s := spanOf(t); s.none == "" && s.unknown == "" {
+			ends[t.At.Area] = max(ends[t.At.Area], s.end)
 		}
 	}
+	has := map[project.Area]int{}
 	for _, u := range units {
 		size := given[u.tag]
 		if size == 0 {
 			if size = ends[u.tag]; size > left {
-				return tooFar(l)
+				return c.tooFar()
 			}
 			left -= size
 		}
-		if size > 0 {
+		if has[u.tag] = size; size > 0 {
 			c.areas = append(c.areas, area{u.area, size})
+		}
+	}
+	for t := range tags(p) {
+		if err := c.tag(t, has[t.At.Area], given[t.At.Area] > 0); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func tooFar(l Limits) error {
-	return fmt.Errorf("%w: the areas I, Q, M, T and C have more than the %d bytes of Limits.AreaBytes", ErrLimit, l.AreaBytes)
+func tags(p *project.Project) iter.Seq[*project.Tag] {
+	return func(yield func(*project.Tag) bool) {
+		for i := range p.Tables {
+			for k := range p.Tables[i].Tags {
+				if !yield(&p.Tables[i].Tags[k]) {
+					return
+				}
+			}
+		}
+	}
 }
 
-// endOf returns the first byte after a tag in its area, or why that is not known.
-func endOf(t *project.Tag) (end int, why string) {
+// tag reports a tag that is not there in its area of size bytes, or not all of it. given
+// says that Options.Areas has that size.
+func (c *content) tag(t *project.Tag, size int, given bool) error {
+	s := spanOf(t)
+	what, advice := "that Options.Areas gives the area", ""
+	if !given {
+		what, advice = "of the area", "; Options.Areas can give the size of the area"
+	}
+	switch {
+	case s.none != "":
+		return c.omit(t.Name, s.none)
+	case s.start >= size && size == 0:
+		return c.omit(t.Name, s.unknown+", so it gives the area no size, and nothing else does"+advice)
+	case s.start >= size:
+		return c.omit(t.Name, fmt.Sprintf("%.80q is after the %d bytes %s%s", t.Address, size, what, advice))
+	case s.unknown != "":
+		return c.limit(t.Name, fmt.Sprintf("%s: it starts at %.80q in the %d bytes %s, and nothing says whether all of it is there%s", s.unknown, t.Address, size, what, advice))
+	case s.end > size:
+		return c.limit(t.Name, fmt.Sprintf("%.80q starts in the %d bytes %s and ends after them: the rest is not there", t.Address, size, what))
+	}
+	return nil
+}
+
+func (c *content) tooFar() error {
+	return fmt.Errorf("%w: the areas I, Q, M, T and C have more than the %d bytes of Limits.AreaBytes", ErrLimit, c.limits.AreaBytes)
+}
+
+// span is where a tag lies in its area.
+type span struct {
+	start, end int    // in bytes; end is after it
+	none       string // why it has no place
+	unknown    string // why end is not known
+}
+
+func spanOf(t *project.Tag) span {
 	size := t.Type.Size()
 	switch {
 	case t.State != project.StateGiven:
-		return 0, "no address, or one that is not understood or does not fit its type: " + strconv.Quote(t.Address)
+		return span{none: fmt.Sprintf("no address, or one that is not understood or does not fit its type: %.80q", t.Address)}
 	case t.At.Peripheral:
-		return 0, strconv.Quote(t.Address) + " is past the process image, and classic S7comm reads that"
+		return span{none: fmt.Sprintf("%.80q is past the process image, and classic S7comm reads that", t.Address)}
 	case t.At.Area == project.AreaTimer || t.At.Area == project.AreaCounter:
-		return 2 * (t.At.Number + 1), ""
+		return span{start: 2 * t.At.Number, end: 2 * (t.At.Number + 1)}
 	case size == 0 || len(t.Type.Dimensions) > 0:
-		return 0, "the length of its type is not known here: " + strconv.Quote(plctype.Text(t.Type)) + "; Options.Areas can give the size of the area"
+		return span{start: t.At.Offset.Byte(), unknown: fmt.Sprintf("the length of its type %.80q is not known here", plctype.Text(t.Type))}
 	}
-	return t.At.Offset.Byte() + size, ""
+	return span{start: t.At.Offset.Byte(), end: t.At.Offset.Byte() + size}
 }
 
 // The block information of a data block. The seven recorded ones all have this flag and
@@ -193,7 +248,8 @@ func (c *content) infos() ([]server.Block, error) {
 	for _, b := range c.blocks {
 		n, size := b.layout.Number, b.layout.Size
 		if size > math.MaxUint16 {
-			c.omit(b.layout.Block, fmt.Sprintf("the length in the block information: %d bytes do not fit it", size))
+			errs = errors.Join(errs, c.limit(b.layout.Block, fmt.Sprintf("no client can learn its length: %d bytes do not fit the block information. "+
+				"So the list of the data blocks does not have it, and their number does not count it", size)))
 			continue
 		}
 		info, err := wire.EncodeBlockInfoRecord(wire.BlockInfoData{Flags: flagDB, Language: languageDB, SubBlockType: subTypeDB, Number: n, MC7Size: size})

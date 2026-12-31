@@ -6,7 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -129,7 +132,7 @@ func TestGroundTruth(t *testing.T) {
 		if l.State != project.StateComputed {
 			continue
 		}
-		image, unused, err := r.Image(l)
+		image, unused, err := r.Image(l, all())
 		unused = slices.DeleteFunc(unused, func(u startval.Unused) bool { return strings.HasSuffix(u.Path, "StrEscapes") })
 		if err != nil || len(unused) != 0 || len(image) != want.Size {
 			t.Errorf("%s: %d bytes, %v, %v", want.Name, len(image), unused, err)
@@ -245,22 +248,25 @@ func TestRefused(t *testing.T) {
 	}
 }
 
+// all is a limit that no test reaches.
+func all() *startval.Most { return &startval.Most{Unused: math.MaxInt, Bytes: math.MaxInt} }
+
 // What has no bytes is listed, and the values around it are there.
 func TestImage(t *testing.T) {
 	p := read(t, `TYPE Mode : USInt ( OFF := 4, ON := 5 ); Other : USInt ( A := 1, B := 2 ) := B; END_TYPE
 DATA_BLOCK B { S7_Optimized_Access := 'FALSE' } STRUCT
- a : Bool; b : Bool := TRUE; c : Char; d : IEC_TIMER; e : Int := 40000; f : Mode; g : Other; h : Array[0..1] of Int; i : String[2]; j : DT; k : Int := 7; l : Array[0..1] of Int := 3;
+ a : Bool; b : Bool := TRUE; c : Char; w : WChar; d : IEC_TIMER; e : Int := 40000; f : Mode; g : Other; h : Array[0..1] of Int; i : String[2]; j : DT; k : Int := 7; l : Array[0..1] of Int := 3;
 END_STRUCT;
 BEGIN h[1] := 9; END_DATA_BLOCK`)
 	l, err := p.Layout("B", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, unused, err := (&startval.Reader{Project: p}).Image(l)
+	image, unused, err := (&startval.Reader{Project: p}).Image(l, all())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "0200" + strings.Repeat("00", 16) + "0000" + "0402" + "0000" + "0009" + "02000000" + "9001010000000002" + "0007" + "00000000"
+	want := "02200020" + strings.Repeat("00", 16) + "0000" + "0402" + "0000" + "0009" + "02000000" + "9001010000000002" + "0007" + "00000000"
 	if hex.EncodeToString(image) != want {
 		t.Errorf("%x\nwant\n%s", image, want)
 	}
@@ -269,7 +275,7 @@ BEGIN h[1] := 9; END_DATA_BLOCK`)
 		got = append(got, u.Path+" "+u.Text+": "+u.Err.Error())
 	}
 	if w := []string{
-		"c : " + startval.ErrDefault.Error(), "d : " + startval.ErrInside.Error(), "e 40000: " + startval.ErrRange.Error(),
+		"d : " + startval.ErrInside.Error(), "e 40000: " + startval.ErrRange.Error(),
 		"l[0] : " + startval.ErrWhole.Error(), "l[1] : " + startval.ErrWhole.Error(),
 	}; !slices.Equal(got, w) {
 		t.Errorf("%q", got)
@@ -288,7 +294,7 @@ DATA_BLOCK O { S7_Optimized_Access := 'TRUE' } STRUCT a : Int; END_STRUCT; BEGIN
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, unused, err := (&startval.Reader{Project: p}).Image(l)
+	_, unused, err := (&startval.Reader{Project: p}).Image(l, all())
 	if err != nil || len(unused) != 2 {
 		t.Fatalf("%v, %v", unused, err)
 	}
@@ -301,8 +307,123 @@ DATA_BLOCK O { S7_Optimized_Access := 'TRUE' } STRUCT a : Int; END_STRUCT; BEGIN
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, _, err := (&startval.Reader{Project: p}).Image(l); !errors.Is(err, startval.ErrOffsets) || b != nil {
+	if b, _, err := (&startval.Reader{Project: p}).Image(l, all()); !errors.Is(err, startval.ErrOffsets) || b != nil {
 		t.Errorf("%x, %v", b, err)
+	}
+}
+
+// The same for the types that the data block itself is made of, and for a type with the name
+// of the data block. Each value of another data block, or in a type that is not used, is not
+// among them.
+func TestImageLostInType(t *testing.T) {
+	const start = `<Subelement Path="7"><StartValue>9</StartValue></Subelement>`
+	xml := func(name, in string) project.Input {
+		return project.Input{Name: name + ".xml", Data: []byte(`<Document><Engineering version="V18" /><SW.Types.PlcStruct ID="0"><AttributeList><Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5"><Section Name="None">` + in + `</Section></Sections></Interface><Name>` + name + `</Name></AttributeList></SW.Types.PlcStruct></Document>`)}
+	}
+	for src, want := range map[string]int{
+		`B { S7_Optimized_Access := 'FALSE' } "U" BEGIN END_DATA_BLOCK`:                                                1,
+		`B { S7_Optimized_Access := 'FALSE' } "V" BEGIN END_DATA_BLOCK`:                                                1,
+		`B { S7_Optimized_Access := 'FALSE' } Array[0..1] of "U" BEGIN END_DATA_BLOCK`:                                 1,
+		`B { S7_Optimized_Access := 'FALSE' } Array[0..1] of Struct u : "U"; v : "V"; END_STRUCT BEGIN END_DATA_BLOCK`: 1,
+		`B { S7_Optimized_Access := 'FALSE' } "V" BEGIN u.a[8] := 1; END_DATA_BLOCK`:                                   2,
+		`B { S7_Optimized_Access := 'FALSE' } STRUCT a : "V"; END_STRUCT; BEGIN END_DATA_BLOCK`:                        1,
+		`"U" { S7_Optimized_Access := 'FALSE' } STRUCT a : "U"; END_STRUCT; BEGIN END_DATA_BLOCK`:                      1,
+		`"V" { S7_Optimized_Access := 'FALSE' } STRUCT a : "V"; END_STRUCT; BEGIN END_DATA_BLOCK`:                      1,
+		`B { S7_Optimized_Access := 'FALSE' } STRUCT a : "W"; END_STRUCT; BEGIN END_DATA_BLOCK`:                        0,
+		`B { S7_Optimized_Access := 'FALSE' } "W" BEGIN END_DATA_BLOCK`:                                                0,
+	} {
+		p, err := project.Read(xml("U", `<Member Name="a" Datatype="Array[0..1] of Int">`+start+`</Member>`), xml("V", `<Member Name="u" Datatype="&quot;U&quot;" />`), xml("W", `<Member Name="a" Datatype="Int" />`),
+			project.Input{Name: "b.db", Data: []byte("DATA_BLOCK " + src)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := p.Layout(p.Blocks[0].Name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, unused, err := (&startval.Reader{Project: p}).Image(l, all())
+		if err != nil || len(unused) != want {
+			t.Errorf("%s: %v, %v", src, unused, err)
+		}
+		for _, u := range unused {
+			if !errors.Is(u.Err, startval.ErrPlace) || u.Path != "" {
+				t.Errorf("%s: %+v", src, u)
+			}
+		}
+	}
+}
+
+// A constant that has no value in an export is no start value, and it is not as if there
+// were none.
+func TestConstantWithoutValue(t *testing.T) {
+	p, err := project.Read(project.Input{Name: "b.xml", Data: []byte(`<Document><Engineering version="V18" /><SW.Blocks.GlobalDB ID="0"><AttributeList><Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5"><Section Name="Static">` +
+		`<Member Name="a" Datatype="Int"><StartValue ConstantName="K"></StartValue></Member><Member Name="b" Datatype="Int"><StartValue ConstantName="K">5</StartValue></Member>` +
+		`</Section></Sections></Interface><MemoryLayout>Standard</MemoryLayout><Name>B</Name></AttributeList></SW.Blocks.GlobalDB></Document>`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := p.Layout("B", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, unused, err := (&startval.Reader{Project: p}).Image(l, all())
+	if err != nil || hex.EncodeToString(image) != "00000005" || len(unused) != 1 || unused[0].Text != "a the constant 'K' without its value" {
+		t.Errorf("%x, %+v, %v", image, unused, err)
+	}
+}
+
+// The list ends at the limit, whatever it counts, and the limit holds for all data blocks
+// that are read with it. The paths of values are not made first: they have 32 MB here.
+func TestImageLimits(t *testing.T) {
+	name := strings.Repeat("N", 1000)
+	const std, deep, depth = "{ S7_Optimized_Access := 'FALSE' }", 2000, 16
+	p := read(t, "DATA_BLOCK A "+std+" STRUCT a : Array[1..3] of IEC_TIMER; END_STRUCT; BEGIN x := 1; END_DATA_BLOCK\n"+
+		"DATA_BLOCK B "+std+" STRUCT "+strings.Repeat(name+" : Struct ", depth)+fmt.Sprintf("a : Array[1..%d] of IEC_TIMER; ", deep)+strings.Repeat("END_STRUCT; ", depth)+"END_STRUCT; END_DATA_BLOCK")
+	image := func(block string, most *startval.Most) (int, error) {
+		l, err := p.Layout(block, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, unused, err := (&startval.Reader{Project: p}).Image(l, most)
+		if (b == nil) != (err != nil) {
+			t.Errorf("%d bytes, %v", len(b), err)
+		}
+		return len(unused), err
+	}
+	const bytes = len("x 1") + 3*len("a[1]")
+	path := depth*(len(name)+1) + len("a[1]")
+	for _, c := range []struct {
+		block string
+		most  startval.Most
+		n     int
+		err   error
+		left  startval.Most
+	}{
+		{"A", startval.Most{Unused: 4, Bytes: bytes}, 4, nil, startval.Most{}},
+		{"A", startval.Most{Unused: 3, Bytes: bytes}, 0, startval.ErrMany, startval.Most{Unused: -1}},
+		{"A", startval.Most{Unused: 4, Bytes: bytes - 1}, 0, startval.ErrMany, startval.Most{Bytes: -1}},
+		{"A", startval.Most{Unused: 0, Bytes: bytes}, 0, startval.ErrMany, startval.Most{Unused: -1, Bytes: bytes - 3}},
+		{"B", startval.Most{Unused: 9, Bytes: 1 << 30}, 0, startval.ErrMany, startval.Most{Unused: -1, Bytes: 1<<30 - 10*path - 1}},
+		{"B", startval.Most{Unused: deep, Bytes: 5 * path}, 0, startval.ErrMany, startval.Most{Unused: deep - 6, Bytes: -path}},
+	} {
+		most := c.most
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		n, err := image(c.block, &most)
+		runtime.ReadMemStats(&after)
+		if n != c.n || !errors.Is(err, c.err) || most != c.left {
+			t.Errorf("%s, %+v: %d, %v, left %+v, want %+v", c.block, c.most, n, err, most, c.left)
+		}
+		if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
+			t.Errorf("%s, %+v: %d bytes allocated", c.block, c.most, got)
+		}
+	}
+	most := startval.Most{Unused: 7, Bytes: 1000}
+	if _, err := image("A", &most); err != nil {
+		t.Error(err)
+	}
+	if _, err := image("A", &most); !errors.Is(err, startval.ErrMany) {
+		t.Errorf("two data blocks: %v", err)
 	}
 }
 

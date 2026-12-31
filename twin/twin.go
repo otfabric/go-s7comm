@@ -49,9 +49,9 @@ type Options struct {
 	// ZeroUnknown makes the bytes of a start value zero that is not understood, and lists
 	// it in [Report].Unused. Without it there is no twin.
 	ZeroUnknown bool
-	// BlockLengths makes the controller tell the length of its data blocks, also when no
-	// recording shows that a CPU of its family does. Then an event says so. See the
-	// package documentation.
+	// BlockLengths makes the controller tell the length of its data blocks, list them and
+	// say how many there are, also when no recording shows that a CPU of its family does.
+	// Then an event says so. See the package documentation.
 	BlockLengths bool
 	// Events gets what happens in the twin, one event at a time and in order, on a
 	// goroutine of its own. It must not wait for [Twin.Close].
@@ -69,17 +69,20 @@ type AreaSizes struct {
 
 // Limits bound what a twin takes. A field that is not positive is the default.
 type Limits struct {
-	Blocks     int // data blocks of the project, also those that are left out; 4,000
+	Blocks     int // data blocks of the project, also those that are left out; 10,000
 	BlockBytes int // of all data blocks together; 16 MiB
 	AreaBytes  int // of I, Q, M, T and C together; 1 MiB, which is more than tags can reach
 	Unused     int // start values that are not understood; 100,000
+	// ReportBytes bounds the names, paths and texts in the report, or in an
+	// [IncompleteError]; 64 MiB. A path can be long, and a data block has many.
+	ReportBytes int
 }
 
 func (l Limits) filled() Limits {
 	for _, f := range []struct {
 		field *int
 		usual int
-	}{{&l.Blocks, 4000}, {&l.BlockBytes, 16 << 20}, {&l.AreaBytes, 1 << 20}, {&l.Unused, 100_000}} {
+	}{{&l.Blocks, 10_000}, {&l.BlockBytes, 16 << 20}, {&l.AreaBytes, 1 << 20}, {&l.Unused, 100_000}, {&l.ReportBytes, 64 << 20}} {
 		if *f.field <= 0 {
 			*f.field = f.usual
 		}
@@ -87,19 +90,29 @@ func (l Limits) filled() Limits {
 	return l
 }
 
-// Report says what of a project the twin does not have.
+// Report says what of a project the twin does not have, or has with less.
 type Report struct {
 	// Omitted are the data blocks and PLC tags that are not there, one entry for each
 	// reason.
 	Omitted []Omitted
+	// Limited are those that are there with less than the project says, one entry for each
+	// reason.
+	Limited []Limited
 	// Unused are the start values that were not understood. Zeros are there. It is empty
 	// without Options.ZeroUnknown.
 	Unused []Unused
 }
 
-// Omitted is a data block or a PLC tag that the twin does not have, or a part of one that
-// it does not tell.
+// Omitted is a data block or a PLC tag that the twin does not have.
 type Omitted struct {
+	Name string
+	Why  string
+}
+
+// Limited is a data block or a PLC tag that a client can use, but not all of it, or not
+// with everything that a controller tells about it. When the twin tells the length of no
+// data block, see Options.BlockLengths, that is not among them.
+type Limited struct {
 	Name string
 	Why  string
 }
@@ -108,7 +121,7 @@ type Omitted struct {
 type Unused struct {
 	Block string
 	Path  string // of the value in the data block, or "" for a start value that belongs to none
-	Start string // as written, or "" when there is none and that of the type is not known
+	Start string // as written, or "" when there is none and that of the type is not documented
 	Why   string
 }
 
@@ -185,14 +198,15 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 	if p == nil {
 		return nil, fmt.Errorf("%w: no project", ErrOptions)
 	}
-	l, c := o.Limits.filled(), &content{}
-	if err := c.place(p, m, l); err != nil {
+	c := &content{limits: o.Limits.filled()}
+	c.left = c.limits.ReportBytes
+	if err := c.place(p, m); err != nil {
 		return nil, err
 	}
-	if err := c.reach(p, o.Areas, l); err != nil {
+	if err := c.reach(p, o.Areas); err != nil {
 		return nil, err
 	}
-	if err := c.start(p, o.CodePage, l); err != nil {
+	if err := c.start(p, o.CodePage); err != nil {
 		return nil, err
 	}
 	if len(c.report.Unused) > 0 && !o.ZeroUnknown {
@@ -211,8 +225,8 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
-	if err := c.give(s, o.Identity, lengths || o.BlockLengths); err != nil {
-		return nil, errors.Join(err, s.Close())
+	if err := c.fill(s, o.Identity, lengths || o.BlockLengths); err != nil {
+		return nil, err
 	}
 	t := &Twin{srv: s, report: c.report, told: make(chan struct{})}
 	if lengths || !o.BlockLengths || o.Events == nil {
@@ -223,11 +237,18 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 	if family != "" {
 		of = "an " + string(family)
 	}
-	go t.tell(o.Events, Event{BehaviourAssumed, "it tells the length of its data blocks; no recording shows that " + of + " does"})
+	go t.tell(o.Events, Event{BehaviourAssumed, "it tells the length of its data blocks, lists them and says how many there are; no recording shows that " + of + " does"})
 	return t, nil
 }
 
-// give puts the content into a server.
+// fill puts the content into a server, and closes the server when that fails.
+func (c *content) fill(s *server.Server, identity model.DeviceInfo, lengths bool) error {
+	if err := c.give(s, identity, lengths); err != nil {
+		return errors.Join(err, s.Close())
+	}
+	return nil
+}
+
 func (c *content) give(s *server.Server, identity model.DeviceInfo, lengths bool) error {
 	for _, b := range c.blocks {
 		if err := s.RegisterDB(b.layout.Number, b.data, server.AreaOptions{ReadOnly: b.readOnly}); err != nil {
@@ -261,17 +282,21 @@ func (t *Twin) tell(events func(Event), e Event) {
 // [server.Server.Write].
 func (t *Twin) Server() *server.Server { return t.srv }
 
-// Report says what of the project the twin does not have. Look at it before you rely on
+// Report says what of the project the twin does not have, or has with less. Look at it before you rely on
 // the values.
 func (t *Twin) Report() Report {
-	return Report{slices.Clone(t.report.Omitted), slices.Clone(t.report.Unused)}
+	return Report{slices.Clone(t.report.Omitted), slices.Clone(t.report.Limited), slices.Clone(t.report.Unused)}
 }
 
-// Close ends the server with its listeners and connections, which takes at most
-// [server.Config].CloseTimeout, and waits until every function of the program that the
-// twin called has returned, or ctx has ended. It returns nil when no goroutine of the twin
-// is left. Otherwise the error matches [ErrStillRunning] and says what still runs: Go has
-// no way to stop a function that does not return.
+// Close first ends the server with its listeners and connections. ctx does not bound that
+// part: it is over soon, unless a listener or a connection of the program hangs in its
+// own Close, and then it takes [server.Config].CloseTimeout. After that Close waits until
+// every function of the program that the twin called has returned, or ctx has ended. So it
+// can return later than ctx ends, by at most that timeout.
+//
+// It returns nil when no goroutine of the twin is left. Otherwise the error matches
+// [ErrStillRunning] and says what still runs: Go has no way to stop a function that does
+// not return.
 //
 // Close can be called again, to wait longer. A function that the twin called, such as
 // Options.Events or a hook of Options.Server, must not wait for it.
@@ -301,7 +326,7 @@ func (t *Twin) running() string {
 		still = append(still, "Options.Events")
 	}
 	if n := t.srv.AbandonedCallbacks(); n > 0 {
-		still = append(still, fmt.Sprintf("%d functions of Options.Server", n))
+		still = append(still, fmt.Sprintf("%d calls of a function of Options.Server or of the Close of a listener or connection", n))
 	}
 	return strings.Join(still, " and ")
 }

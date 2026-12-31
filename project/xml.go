@@ -512,6 +512,10 @@ var headers = map[string]bool{
 	"ParameterModified": true, "StructureModified": true, "WorkMemoryLength": true,
 }
 
+// protections are the attributes of a block that keep something from others unless they are
+// false.
+var protections = map[string]bool{"IsKnowHowProtected": true, "IsOnlyStoredInLoadMemory": true, "IsWriteProtectedInAS": true}
+
 // attribute reads an attribute of a block or type.
 func (x *xmlReader) attribute(what string, e xml.StartElement, name *string, h *Header) error {
 	if e.Name.Local == "Name" {
@@ -524,6 +528,9 @@ func (x *xmlReader) attribute(what string, e xml.StartElement, name *string, h *
 	if text == "" {
 		if strings.HasPrefix(e.Name.Local, "Header") || e.Name.Local == "Namespace" {
 			return nil
+		}
+		if protections[e.Name.Local] { // it can be one, so it is not lost
+			h.Attributes = append(h.Attributes, Attribute{Name: e.Name.Local})
 		}
 		return x.note(ReasonAttribute, cut(e.Name.Local)+" has no value")
 	}
@@ -629,10 +636,13 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 			if err := x.second(&started); err != nil {
 				return err
 			}
-			text, err := x.startValue(e)
-			if err != nil || !inside {
-				m.Start = text
+			text, ok, err := x.startValue(e)
+			if err != nil || !ok {
 				return err
+			}
+			if !inside {
+				m.Start = text
+				return nil
 			}
 			return x.addStart(pos, nil, text)
 		case "Subelement":
@@ -668,8 +678,8 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 				default:
 					return x.unknown(e)
 				}
-				text, err := x.startValue(e)
-				if err != nil {
+				text, ok, err := x.startValue(e)
+				if err != nil || !ok {
 					return err
 				}
 				if index == nil {
@@ -828,11 +838,20 @@ func (x *xmlReader) second(started *bool) error {
 	return x.note(ReasonStart, "a second StartValue")
 }
 
-func (x *xmlReader) startValue(e xml.StartElement) (string, error) {
+// startValue reads a StartValue. ok is false for one that names a constant and has no
+// value: that is among the issues, and not as if there were no start value.
+func (x *xmlReader) startValue(e xml.StartElement) (text string, ok bool, err error) {
 	if err := x.open(e); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return x.text()
+	pos := x.pos
+	if text, err = x.text(); err != nil {
+		return "", false, err
+	}
+	if constant := attr(e, "ConstantName"); constant != "" && strings.TrimSpace(text) == "" {
+		return "", false, x.issue(pos, ReasonStart, "the constant "+quote(cut(constant))+" without its value")
+	}
+	return text, true, nil
 }
 
 // elementIndex returns the indexes in the Path of a Subelement. There are none when it has
@@ -864,24 +883,24 @@ func (x *xmlReader) addStart(pos Position, index []int, text string) error {
 	if len(index) != dims {
 		return x.issue(pos, ReasonStart, cut(text))
 	}
-	var path strings.Builder
+	var path []byte
 	var steps []step
 	for _, l := range x.levels {
 		if err := x.part(); err != nil {
 			return err
 		}
 		steps = append(steps, step{name: l.name})
-		writeName(&path, l.name)
+		path = appendName(path, l.name)
 		if l.dims > 0 && index != nil {
 			steps = append(steps, step{index: index[:l.dims:l.dims]})
-			writeIndex(&path, index[:l.dims])
+			path = appendIndex(path, index[:l.dims])
 			index = index[l.dims:]
 		}
 	}
-	if x.said += path.Len(); x.said > x.most.bytes {
+	if x.said += len(path); x.said > x.most.bytes {
 		return x.fail(ErrLimit, "more than %d bytes of paths", x.most.bytes)
 	}
-	*x.starts = append(*x.starts, StartValue{Path: path.String(), Text: text, Pos: pos, steps: steps})
+	*x.starts = append(*x.starts, StartValue{Path: string(path), Text: text, Pos: pos, steps: steps})
 	return nil
 }
 

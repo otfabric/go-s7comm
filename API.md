@@ -1074,7 +1074,9 @@ func (p *Project) Canonical() ([]byte, error) // JSON for comparing
 
 func ReadManifest(in Input) (*Manifest, error)
 func (p *Project) Layout(block string, m *Manifest) (*Layout, error)
+func (p *Project) Layouts(m *Manifest, blocks ...string) iter.Seq2[*Layout, error] // of all blocks, or of those
 func (l *Layout) Variables() iter.Seq[Placed]          // with offset and size
+func (l *Layout) Values() iter.Seq2[Placed, func() string] // the same, and the path only when you ask for it
 func (l *Layout) Required() iter.Seq2[string, Offset]  // what a manifest must give
 ```
 
@@ -1102,7 +1104,7 @@ for _, i := range p.Issues {
 - **Types.** [docs/DATA-TYPES.md](docs/DATA-TYPES.md) has every type of STEP 7 V20: its length, the CPUs that have it, and what is done with it here. A type of the controller such as `IEC_TIMER` is one value of its documented length (`KindSystem`), and stays among the issues, because what is inside is not known.
 - **Constants.** A user constant of a tag table, or a named value (`nvtColor#RED`), with a whole number for its value is put in where an array limit or a string length names it.
 - **`Variables`** takes arrays, structures and types apart, one value at a time, with its start value as text and where that comes from: the block, the declaration, the type, or nowhere. A start value for a whole array or structure is not taken apart: `StartFromUnclear`.
-- **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths whose value is not there, unknown attributes and elements, restrictions that the model has no place for, start values without a variable, tags without a usable address, and the functions, function blocks, instance data blocks and organisation blocks that were left out. Look at it before you rely on a project.
+- **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths whose value is not there, unknown attributes and elements, restrictions that the model has no place for, start values without a variable, a constant as a start value whose value is not there, tags without a usable address, and the functions, function blocks, instance data blocks and organisation blocks that were left out. Look at it before you rely on a project.
 - **`Canonical`** gives the same bytes for the same sources in any order, with sorted keys and without line numbers, so that a change of a project is a diff that can be read.
 - **What it cannot say.** Start values are text and not decoded. See [LIMITATIONS.md](LIMITATIONS.md#project-files).
 - **Limits:** `MaxBytes`, `MaxParts`, `MaxDepth`, `MaxElements`, `MaxName`, `MaxText`, `MaxBlockBytes` ([SECURITY.md](SECURITY.md#project-files)).
@@ -1137,6 +1139,10 @@ for v := range l.Variables() {
 	fmt.Println(v.Offset, v.Size, v.Path, v.Type.Name) // 4.0 4 Axis[1].Speed Real
 }
 ```
+
+For more than one data block use `Layouts`. Each call of `Layout` checks the whole manifest and places the types of the block again; `Layouts` does both once. `Values` does not write the path of each value, which takes most of the time when structures with long names are in each other.
+
+A data block with know-how protection has no layout. The attribute counts with every value but `false`: also with `1`, `0`, a text that is no truth value, or nothing.
 
 A manifest is a file that a person writes. It says what the sources do not, and its block numbers have to be those of the sources that have them:
 
@@ -1316,6 +1322,9 @@ defer t.Close(ctx)
 for _, o := range t.Report().Omitted {
 	log.Printf("not there: %s: %s", o.Name, o.Why)
 }
+for _, l := range t.Report().Limited {
+	log.Printf("not all of it: %s: %s", l.Name, l.Why)
+}
 err = t.Server().ListenAndServe(ctx, "127.0.0.1:1102")
 ```
 
@@ -1325,37 +1334,53 @@ err = t.Server().ListenAndServe(ctx, "127.0.0.1:1102")
 |---|---|
 | `New(p, m, options)` | Makes the controller. Nothing listens yet. `m` can be nil |
 | `(*Twin).Server()` | The [`server.Server`](#server): serve clients with it, and read and set bytes |
-| `(*Twin).Report()` | What of the project is not there (`Omitted`), and which start values were not understood (`Unused`), each with the reason |
-| `(*Twin).Close(ctx)` | Ends the server and waits for the functions of your program that the twin called. `ErrStillRunning` when `ctx` ends before they return; call it again to wait longer |
+| `(*Twin).Report()` | What of the project is not there (`Omitted`), what is there with less than the project says (`Limited`), and which start values were not understood (`Unused`), each with the reason |
+| `(*Twin).Close(ctx)` | Ends the server, and then waits for the functions of your program that the twin called. `ErrStillRunning` when `ctx` ends before they return; call it again to wait longer. `ctx` does not bound the first part: when a listener or connection hangs in its own `Close`, that takes `server.Config.CloseTimeout`, so `Close` can return later than `ctx` ends by at most that |
 
 **What it has:**
 
-- **Data blocks** with a number and a layout, `computed` or `verified`, with their start values as bytes. A member without a start value has the documented default of its type. The write marker is a start value like the others, so writes of generated code find it.
-- **Write protection.** A data block that is `READ_ONLY`, or `IsWriteProtectedInAS` in XML, refuses writes of clients with `0x03`. `Server().Write` still changes it.
+- **Data blocks** with a number and a layout, `computed` or `verified`, with their start values as bytes. A member without a start value has the default of its type: see below. The write marker is a start value like the others, so writes of generated code find it.
+- **Write protection.** A data block that is `READ_ONLY`, or `IsWriteProtectedInAS` in XML, refuses writes of clients with `0x03`. The attribute protects with every value but `false`. `Server().Write` still changes it.
 - **The areas I, Q, M, T and C** up to the end of the last PLC tag in each, with zeros. `Options.Areas` gives another size. Without a tag and without a size the controller does not have the area.
 - **An identity** that says "Simulated PLC", unless `Options.Identity` has another.
 
 **Strict by default.** A start value that is not understood, or a type whose inside is not documented, such as `IEC_TIMER`, makes no twin: the error is an `IncompleteError` with all of them. `Options.ZeroUnknown` takes zeros instead, and `Report().Unused` has the list. A character outside ASCII needs `Options.CodePage`, because no export names the code page.
 
+**The default of a type** is put together from two pages of the TIA Portal Information System V20; no page has it as one statement:
+
+- [Properties of the tags in data blocks](https://docs.tia.siemens.cloud/r/en-us/v20/programming-data-blocks/editing-the-properties-of-tags-in-data-blocks/properties-of-the-tags-in-data-blocks) says that a tag gets the default value of its data type when nothing else is defined. Its only example is `FALSE` for `Bool`.
+- [Parameter assignment to functions](https://docs.tia.siemens.cloud/r/en-us/v20/programming-basics/block-calls/parameter-transfer-at-block-call/parameter-assignment-to-functions) has a table with examples of pre-defined values. It stands there with what a function did not write: `FALSE`, 0 and 0.0 for `Bool`, `Int` and `Real`, a space for `Char` and `WChar`, 1990-01-01 for `Date` and `Date_And_Time`, 1970-01-01 for `DTL`. A string is empty.
+
+The twin takes zero for the types that the table does not name, such as `Word` or `Time`. The only members of s7-ground-truth without a start value are six `Int` and two `DTL`, and they agree.
+
+**There with less.** `Report().Limited` has:
+
+- a data block of 65,536 bytes, when the twin tells lengths: no client can learn its length, and it is not in the list of the data blocks nor in their number. It can be read and written;
+- a tag that starts in its area and ends after it;
+- a tag that starts in its area and whose type has a length that is not known here, such as an array or a user type: nothing says whether all of it is there.
+
+`Options.Areas` can give such a tag its place. The reason says so when the option does not give the size of the area already.
+
 **CPU families.** The family is that of the manifest. The twin does what is recorded of that family, and nothing by likeness with another one:
 
-| Family | Tells the length of a data block | Refuses a write to a protected data block with `0x03` |
+| Family | Tells the length of a data block, lists them and counts them | Refuses a write to a protected data block with `0x03` |
 |---|---|---|
 | S7-300 | yes: recorded for seven data blocks | not known for a data block; recorded for a timer and a counter |
 | S7-400 | not known, so no | not known |
 | S7-1200 | not known, so no | recorded for one data block |
 | S7-1500 | not known, so no: there is no recording | not known: there is no recording |
 
-`0x03` is the only recorded code, so every twin gives it. Writes of [generated code](#writes-from-generated-code) need the length. They work with a twin of an S7-300, and are refused by default with the others. `Options.BlockLengths` turns the length on, and an event of the kind `BehaviourAssumed` goes to `Options.Events`. **A write that works with a twin is no evidence that a real controller accepts it.**
+`0x03` is the only recorded code, so every twin gives it. Writes of [generated code](#writes-from-generated-code) need the length. They work with a twin of an S7-300, and are refused by default with the others. `Options.BlockLengths` turns the length on, with the list and the number of the data blocks, and an event of the kind `BehaviourAssumed` goes to `Options.Events`. **A write that works with a twin is no evidence that a real controller accepts it.**
 
 **Limits** (`Options.Limits`; more is an `ErrLimit`):
 
 | Limit | Default |
 |---|---|
-| `Blocks`: data blocks of the project | 4,000 |
+| `Blocks`: data blocks of the project | 10,000 |
 | `BlockBytes`: all data blocks together, checked before there is memory for one | 16 MiB |
 | `AreaBytes`: I, Q, M, T and C together | 1 MiB |
 | `Unused`: start values that are not understood | 100,000 |
+| `ReportBytes`: the names, paths and texts of the report or of an `IncompleteError` | 64 MiB |
 
 What it cannot do, and what is not known: [LIMITATIONS.md](LIMITATIONS.md#simulated-controller).
 
