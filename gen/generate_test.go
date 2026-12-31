@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"go/ast"
+	"go/build"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -508,8 +509,13 @@ func typeCheck(t *testing.T, source []byte) {
 	}
 }
 
-// imports loads each package once, from its source.
-var imports = sync.OnceValue(func() types.Importer { return importer.ForCompiler(token.NewFileSet(), "source", nil) })
+// imports loads each package once, from its source, and without cgo: that needs a C
+// compiler for the architecture of the test, which a 32-bit run on a 64-bit machine
+// does not have.
+var imports = sync.OnceValue(func() types.Importer {
+	build.Default.CgoEnabled = false
+	return importer.ForCompiler(token.NewFileSet(), "source", nil)
+})
 
 // Whatever is read as a project gives code, or an error of this package.
 func FuzzGenerate(f *testing.F) {
