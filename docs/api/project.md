@@ -477,7 +477,7 @@ NamesOf returns the names of the values that these layouts have a place for. The
 func (n *Names) Find(name string) (*Layout, Placed, error)
 ```
 
-Find returns the value with a full name, such as Motor.Axis\[1].Speed or "Motor data".Speed, and the layout that has it. Upper and lower case are the same, as in TIA Portal. Placed.Path is the path in the data block; Start and From are empty. The error matches ErrName, also for a name of a data block, a structure or an array, which are more than one value.
+Find returns the value with a full name, such as Motor.Axis\[1].Speed or "Motor data".Speed, and the layout that has it. Upper and lower case are the same, as in TIA Portal. Placed.Path is the path in the data block; Start, From and Retain are empty. The error matches ErrName, also for a name of a data block, a structure or an array, which are more than one value.
 
 ### type Offset
 
@@ -857,6 +857,9 @@ type Variable struct {
 	// Member is the declaration that the variable comes from, also for an element
 	// of an array. It is nil in a block that is declared of an array.
 	Member *Member
+	// Retain says that it is declared as retentive, or something around it is. The keywords
+	// RETAIN and NON_RETAIN of the block are not in it.
+	Retain bool
 }
 ```
 

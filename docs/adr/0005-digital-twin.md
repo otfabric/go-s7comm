@@ -34,6 +34,12 @@ go-ads has this for TwinCAT ([its ADR 0021](https://github.com/otfabric/go-ads/b
    | Tells the length of a data block, which ADR 0004 (point 16) needs for a write | yes: seven data blocks recorded | not known: off | not known: off |
    | Refuses a write to a `READ_ONLY` data block with 0x03 | recorded for a timer and a counter, not for a data block: the same code | not known: the same code | recorded for an S7-1200; not known for an S7-1500: the same code |
 
+   Clarified 2026-12-31 while building 3.3: the table has a third row, for (13).
+
+   | | S7-300 | S7-400 | S7-1200, S7-1500 |
+   |---|---|---|---|
+   | Answers a client that asks for its CPU state (SZL 0x0424) | yes: recorded | yes: recorded | not known: off |
+
    So generated writes work with a simulated S7-300, and with the others only when a test asks for it. A write that works with the simulated controller is no evidence that a real one accepts it.
 
 ### Behaviour
@@ -77,11 +83,17 @@ go-ads has this for TwinCAT ([its ADR 0021](https://github.com/otfabric/go-ads/b
    | Restart | Every connection ends. What stays is in (12) |
    | Another project | Other data blocks, lengths or markers at one moment: what ADR 0004 has to refuse. `server` cannot take away or resize a data block today; it learns to do that |
 
+    Clarified 2026-12-31 while building 3.3, for another project:
+    - No value is carried over, also no retentive one. Every value is a start value of the other project. What a CPU keeps in a download is not in an export, and (12) does not model a download.
+    - It is whole or nothing: a project that `twin.New` would refuse leaves the old one there, with the same error. No request has a part of both. The marker (ADR 0004) is that of the other project.
+    - It is for the same CPU family. The connections stay, and nothing tells a client.
+    - A name of the scenario or of a fault that the other project does not have, or not with a type that fits, does nothing from then on. The report has it, and an event says so.
 11. A fault begins by a call, at a time, or at the nth request that it fits, and an event tells of each, so that a test can check that it really came.
 12. **A restart is a model of this package.** Values that the project declares as retentive stay, and all others get their start values again. That is what the words mean in the project, and it is not a statement about a CPU: nothing here was compared with one. Not modelled, and listed so in the guide: the kinds of restart that the families have, memory reset, a download, the size of the retentive memory, and what a loss of power does to a write that is under way.
     - Where an export does not say whether a value is retentive, it is not, and the report says that this was assumed.
     - Which bytes of M, T and C are retentive is in the hardware configuration, which is not in these exports. An option names them; without it, none are.
     - The events and names say "simulated restart".
+    - Clarified 2026-12-31 while building 3.3: after it the CPU state is RUN. A task that failed runs again, and one that the program stopped does not. A step that was under way applies nothing. This is a choice of this package, and no statement about a CPU.
 13. **CPU states.** Stop and Run change the SZL answers that `server` has. What a stopped CPU does with Read Var and Write Var is not recorded here, so nothing else changes.
 
 ### Command and image

@@ -5,9 +5,9 @@
 **Status:** draft
 **Previous release:** v0.30.0
 
-Minor release: a simulated controller made from a Siemens project, for tests of programs that talk to one. It has the first two of four steps of [ADR 0005](docs/adr/0005-digital-twin.md). The API has additions only. The client, the server and `typed` behave as before. Package `project` has a fix for platforms with 32 bits, and `project` and `gen` report more: see Fixed and Changed.
+Minor release: a simulated controller made from a Siemens project, for tests of programs that talk to one. It has the first three of four steps of [ADR 0005](docs/adr/0005-digital-twin.md). The API has additions only. The client, the server and `typed` behave as before. Package `project` has a fix for platforms with 32 bits, and `project` and `gen` report more: see Fixed and Changed.
 
-**It is a simulator and no PLC runtime:** it runs no PLC program and does not do what PLCSIM does. A write that works with it is no evidence that a real controller accepts it.
+**It is a simulator and no PLC runtime:** it runs no PLC program and does not do what PLCSIM does. A write that works with it is no evidence that a real controller accepts it. The guide is [Test without a PLC](docs/guides/test-without-a-plc.md).
 
 ### Added
 
@@ -22,9 +22,15 @@ Minor release: a simulated controller made from a Siemens project, for tests of 
 - `Twin.Do` runs one function as a step now, without a task, and returns its error.
 - **Scenarios in JSON** (`twin.ParseScenario`): constant, steps, ramp, sine, toggle, counter and noise with a seed, in the format of go-ads. A mistake in the file, or a value that its type does not have, is found before anything runs.
 - **Simulated time** (`Options.Simulated`, `Twin.Advance`): a test moves the clock, and the same scenario gives the same values and events each time, on every processor. In real time a step that is late is not made up for, and is counted.
-- **Events** (`Options.Events`) for steps that failed and steps that were missed, with a number each. The twin never waits for that function.
+- **Faults by name** (`Twin.SetFault`, or `"faults"` in a scenario), for a data block, a value, an area or the whole controller, at a time or at the nth request: refused with a code, late, silent, done and the answer lost, disconnected, cut in the middle of the answer, not reachable for a time, a restart, another project. An event tells of each, so a test can check that it came.
+- **A simulated restart** (`Twin.SimulateRestart`). Values that the project declares as retentive stay, all others have their start values again, and every connection ends. It is a model of this package and was not compared with a CPU. What the export does not say is in `Report().Assumed`; `Options.Retentive` names markers, timers and counters.
+- **Another project while clients are connected** (`Twin.ChangeProject`), at one moment, whole or not at all. No value is carried over. With it the refusals of ADR 0004 that a controller can bring about are tested from end to end.
+- **The CPU state** (`Twin.SetCPUState`), for the families that are recorded telling it, S7-300 and S7-400, or with `Options.CPUState`. It changes the answer and nothing else: tasks, signals, reads and writes go on.
+- **Events** (`Options.Events`) for steps that failed or were missed, faults, restarts and another project, with a number each. The twin never waits for that function.
 - `Twin.Close(ctx)` ends the contexts of the steps and the server, and waits for the functions of the program that the twin called, and says which did not return.
 - **`server.Server.WriteSpans`** writes several spans of memory from the host side, bits with a mask, as one step: all are checked before one byte is written, and no request sees a part.
+- **`server.Server.Replace`** gives the server other areas and blocks at one moment, also while it serves, and with bits that keep their value. **`Disconnect`** and **`SetReachable`** end connections, and **`SetFaults`** sets a function that is asked what goes wrong with each request. New with them: `ErrDisconnected` and `OutcomeItemFault`. A server that uses none of these behaves as before.
+- **`project.Variable.Retain`** says whether a value is declared as retentive.
 - **`project.NamesOf`** finds values by their full names, such as `Motor.Axis[2].Speed`.
 - **`project.Project.Layouts`** gives the layouts of all data blocks, or of those that are named. It checks the manifest once.
 - **`project.Layout.Values`** gives the values of a layout without writing the path of each.
@@ -50,6 +56,8 @@ Minor release: a simulated controller made from a Siemens project, for tests of 
 - Generated writes from end to end, with every bit of the data block compared; a second project with values to write, for the S7-300.
 - The table of CPU families is compared with all recordings of the repository.
 - A scenario has the same digest of all values and events in 100 runs, on arm64, amd64 and 386, and on a quarter of a processor.
+- Everything that can happen at one moment in simulated time, in 100 runs with one digest. The tests of `twin` run in CI on arm64 too.
+- Eight faults that come with a write, with the clients of Snap7 and python-snap7 ([INTEROPERABILITY.md](INTEROPERABILITY.md#a-simulated-controller)).
 - What is allocated for projects that are small as text and large as data has a bound in tests.
 
 ---

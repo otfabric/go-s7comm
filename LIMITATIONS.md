@@ -82,7 +82,11 @@ Packages `gen` and `typed`:
 Package `twin`:
 
 - **It is a simulator made from a project.** It runs no PLC program, has no timing of a CPU and no password, and is not compared with a CPU. A program that works with it fits the export, which says nothing about a plant.
-- **Values change by steps, by a scenario and by clients, and not by a PLC program.** Faults, restarts, Stop and Run at a time, and another project while it runs are not there yet ([ADR 0005](docs/adr/0005-digital-twin.md), step 3.3).
+- **Values change by steps, by a scenario and by clients, and not by a PLC program.**
+- **A simulated restart is a model of this package** and was not compared with a CPU. It has no kinds of restart, no memory reset, no download, no size of the retentive memory, and nothing of what a loss of power does to a write that is under way. Where an export does not say whether a value is retentive, it is taken as not retentive, and is in `Report().Assumed`. An export has nothing about retentive markers, timers and counters: `Options.Retentive` names them.
+- **Another project carries no value over,** also no retentive one. What a controller keeps in a download is not in an export.
+- **STOP is a word that the twin says about itself.** Reads and writes work as before, and tasks and signals go on, because what a CPU does then is not recorded here. go-ads stops them. Only S7-300 and S7-400 CPUs are recorded telling their state, so other families do not tell it unless `Options.CPUState` is set.
+- **Faults are those that a client can see on the connection.** Malformed answers are not among them. When the twin cannot be reached, a client gets a TCP connection that is closed at once, and not a refused one or no answer at all, as from a controller without power or a broken cable.
 - **A step is applied as a whole, and two requests of a client are two moments.** A read that needs more than one request can have a part from before a step and a part from after it. All items of one request are from one moment here; nothing says that a CPU does the same.
 - **Real time is not exact.** A step comes as late as the machine makes it, and one that is late by a period or more is not made up for. Only simulated time gives the same run twice, and only when the test waits for the answers of clients before it moves the clock.
 - **A function that does not return cannot be ended**, because Go has no way to do that. Its goroutine stays; the twin goes on without it and says so.
@@ -97,7 +101,7 @@ Package `twin`:
 - **The code for a refused write** to a protected data block, `0x03`, is recorded for an S7-1200 only. Each twin gives it, because no other code is recorded.
 - **Data blocks that are in the load memory only** (`UNLINKED`) are there like the others. What a CPU answers for them is not known.
 - **PLC tags give the areas their size and nothing else.** A tag with an address past the process image (`:P`) is in `Omitted`. One of a type whose length is not known gives no size: it is in `Limited` when it starts in the area, and in `Omitted` otherwise. An area without a tag is refused; how large it is on a CPU is not in the export.
-- **Other engineering answers:** the identity only. The CPU state is not set; a program can do that with `Server().SetCPUState`.
+- **Other engineering answers:** the identity, and the CPU state of an S7-300 or S7-400. A program can set others with `Server().SetSZL`.
 - **`Close(ctx)` can return later than `ctx` ends**, by at most `server.Config.CloseTimeout`, when a listener or connection hangs in its own `Close`.
 
 ## Decision points: what has none

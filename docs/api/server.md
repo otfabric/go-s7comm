@@ -100,6 +100,12 @@ var (
 Errors the server reports in ConnectionEvent.Err, and that Config.Admit can return to choose its refusal.
 
 ```go
+var ErrDisconnected = errors.New("s7 server: disconnected by the application")
+```
+
+ErrDisconnected is the reason of a connection that the application ended with [Server.Disconnect](#func-server-disconnect), [Server.Replace](#func-server-replace), [Server.SetReachable](#func-server-setreachable) or a [Fault](#type-fault), or that was refused while the server was not reachable.
+
+```go
 var ErrServerClosed = errors.New("s7 server: closed")
 ```
 
@@ -137,6 +143,23 @@ func (a Area) String() string
 ```
 
 String returns the S7 name of the area ("I", "Q", "M", "DB", "T", "C").
+
+### type AreaData
+
+```go
+type AreaData struct {
+	Area Area
+	DB   int    // the number for AreaDB, and ignored otherwise
+	Data []byte // 1 to MaxAreaSize bytes, which the server copies
+	// Keep has the bits that keep the value that they have now, in place of that of Data,
+	// and is as long as Data. A bit that the area does not have now, and every bit with a
+	// nil Keep, is that of Data.
+	Keep    []byte
+	Options AreaOptions
+}
+```
+
+AreaData is an area or a data block with its content.
 
 ### type AreaOptions
 
@@ -246,7 +269,7 @@ type Config struct {
 	// goroutine, which holds a place among the connections in their
 	// handshake (not one of MaxConnections) while it runs, for at most
 	// HandshakeTimeout, with a context that HandshakeTimeout bounds and
-	// Close ends; Close does not wait for it (Server.AbandonedCallbacks).
+	// Close and Disconnect end; Close does not wait for it (Server.AbandonedCallbacks).
 	// A decision that
 	// panics, or that admits after that context ended, refuses: the
 	// connection is closed without a disconnect request. Unset, any TSAP is
@@ -270,7 +293,7 @@ type Config struct {
 	// one of them, not both (New fails).
 	CheckRead func(it Item) byte
 	// CheckReadContext is CheckRead with a context: ctx ends when the server
-	// is closed. Since v0.23.0.
+	// is closed, and when the application ends the connection (Disconnect). Since v0.23.0.
 	CheckReadContext func(ctx context.Context, it Item) byte
 	// OnWrite, when set, is asked for each write item the server would
 	// apply (a registered, writable area, within its bounds, data of the
@@ -280,7 +303,8 @@ type Config struct {
 	// item one byte, the bit in bit 0), a copy the hook may change: what it
 	// leaves there is applied (a host whose source took another value than
 	// the client sent). The client waits for the job's
-	// answer while it runs; ctx ends when the server is closed. The items of
+	// answer while it runs; ctx ends when the server is closed, and when the
+	// application ends the connection (Disconnect). The items of
 	// a job are asked in their order, each applied before the next is
 	// asked, so with OnWrite set a job does not change memory as one step.
 	// It may call Read and Write of the server, and Close: Close ends ctx
@@ -360,7 +384,7 @@ type ConnectionEvent struct {
 	Peer  Peer
 	// Err is the reason of a refused or closed connection: ErrConnectionLimit,
 	// ErrNotAdmitted (joined to the error of Config.Admit), ErrDecisionFailed,
-	// ErrMalformedPDU, ErrCallbackExited, ErrServerClosed, or the error of
+	// ErrMalformedPDU, ErrCallbackExited, ErrServerClosed, ErrDisconnected, or the error of
 	// the transport or the COTP handshake (an ended IdleTimeout matches
 	// context.DeadlineExceeded). Nil for ConnOpened.
 	Err error
@@ -375,6 +399,112 @@ type ConnectionEvent struct {
 ```
 
 ConnectionEvent is a fact about a connection, reported to Config.OnConnection.
+
+### type Content
+
+```go
+type Content struct {
+	// Areas are all areas and data blocks. One that is not among them is gone.
+	Areas []AreaData
+	// Blocks are those that the server counts, lists and describes, as for
+	// [Server.SetBlocks]. With nil it does not serve these functions, and with an empty
+	// list that is not nil it has none.
+	Blocks []Block
+	// Disconnect ends every connection too, as [Server.Disconnect] does: none that was
+	// there before gets a part of the new content, and none after it has the old one.
+	Disconnect bool
+}
+```
+
+Content is all that clients can address, for [Server.Replace](#func-server-replace).
+
+### type Fault
+
+```go
+type Fault struct {
+	Kind FaultKind
+	// Code is the item return code of FaultRefuse. wire.RetCodeSuccess, which refuses
+	// nothing, is taken for wire.RetCodeHWFault.
+	Code byte
+	// Items are the positions in the job that FaultRefuse refuses. None is all of them.
+	Items []int
+	Delay time.Duration // of FaultDelay
+}
+```
+
+Fault is what happens to a request. The zero value is nothing.
+
+### type FaultItem
+
+```go
+type FaultItem struct {
+	Index int // the position in the job, from 0
+	// Item is the address. Size is 0 when the server does not take an item of this form.
+	Item
+}
+```
+
+FaultItem is an item of a job, or one range of a DBREAD item: the ranges of one item have the same Index.
+
+### type FaultKind
+
+```go
+type FaultKind int
+```
+
+FaultKind is something that goes wrong with a request, and that a client has to survive.
+
+```go
+const (
+	// FaultRefuse answers items with Fault.Code, and does nothing with them. The other
+	// items are served, and so is a request that is no Read Var and no Write Var.
+	FaultRefuse FaultKind = iota + 1
+	// FaultDelay serves the request, and sends the answer after Fault.Delay. The requests
+	// after it on the same connection wait, since the server answers in order, and the
+	// connection has its place among Config.MaxConnections until then.
+	FaultDelay
+	// FaultSilence does nothing, and never answers. The connection stays.
+	FaultSilence
+	// FaultLoseAnswer serves the request, and never answers: the client cannot know that
+	// a write took effect. The connection stays.
+	FaultLoseAnswer
+	// FaultDisconnect ends the connection in place of serving the request.
+	FaultDisconnect
+	// FaultCutAnswer serves the request, and ends the connection in the middle of the
+	// answer.
+	FaultCutAnswer
+)
+```
+
+The kinds of faults. The zero value is none.
+
+#### func (FaultKind) String
+
+```go
+func (k FaultKind) String() string
+```
+
+String returns the name of the kind.
+
+### type FaultRequest
+
+```go
+type FaultRequest struct {
+	Conn      uint64   // the connection (Peer.Conn)
+	Client    net.Addr // its address: read-only, as Item.Client
+	Seq       uint64   // counts the PDUs of the connection, from 1; the first is most often Setup Communication
+	Operation Operation
+	// Items are those of a Read Var or Write Var job as the client sent them, whether the
+	// server has such an area or not. There are none when the job cannot be read.
+	Items []FaultItem
+	// State is room for the function, to remember something about the connection, such as
+	// how many requests it had. It points to nil with the first request, and is gone with the
+	// connection. The server only keeps it.
+	State *any
+}
+```
+
+FaultRequest is a request that a fault can happen to.
 
 ### type Item
 
@@ -403,6 +533,30 @@ type Item struct {
 ```
 
 Item is one item of a client's job on a registered area, as Config.CheckRead and Config.OnWrite are asked about it. It is a description: changing it changes nothing the server does.
+
+### type Operation
+
+```go
+type Operation int
+```
+
+Operation is what a request asks for.
+
+```go
+const (
+	OperationRead  Operation = iota + 1 // Read Var
+	OperationWrite                      // Write Var
+	OperationOther                      // everything else: Setup Communication, SZL, block functions, and what is not served
+)
+```
+
+#### func (Operation) String
+
+```go
+func (o Operation) String() string
+```
+
+String returns the name of the operation.
 
 ### type Outcome
 
@@ -440,7 +594,8 @@ const (
 	// with Code wire.RetCodeHWFault.
 	OutcomeItemFailed
 	// OutcomeItemLate: CheckRead or OnWrite allowed after Close, or was not
-	// asked because Close had ended the hooks' context; the item is refused
+	// asked because Close had ended the hooks' context, and the same after the
+	// application ended the connection (Server.Disconnect); the item is refused
 	// with Code wire.RetCodeHWFault. Reported only until Close returns:
 	// after that it is counted (Server.ObservationsAfterClose).
 	OutcomeItemLate
@@ -448,6 +603,8 @@ const (
 	// list or a block that the server does not hold (SetSZL, SetBlocks),
 	// answered with parameter error 0xD402, 0xD209 or 0xD20E.
 	OutcomeNoData
+	// OutcomeItemFault: the function of Server.SetFaults refused an item with Code.
+	OutcomeItemFault
 )
 ```
 
@@ -545,6 +702,12 @@ SZLList is one system status list, or extract of one, as the server answers it.
 ```go
 type Server struct {
 
+	// each with the era that it began in
+	// era is the context of the connections that begin now; it ends with Close and
+	// when the application ends them (disconnectLocked).
+
+	// SetReachable
+
 	// The connection goroutines, for Close (accounting.go): live counts
 	// those addConn registered that have not ended, busy those of them
 	// running library code rather than application code; closers counts
@@ -596,6 +759,8 @@ type Server struct {
 	// acceptPauses counts the waits of Serve for the queue of refusals
 	// (waitQueue).
 
+	// faults is the function of SetFaults.
+
 	// notes writes the Logger's lines about listeners (Serve).
 
 }
@@ -636,6 +801,16 @@ func (s *Server) Close() error
 Close stops all listeners and closes every connection, concurrently, then waits until no connection goroutine runs library code and every such Close has returned, at most Config.CloseTimeout. A connection goroutine that is running application code (Config.Admit, a method of the error Admit returned, a hook, an observer, the Logger or the Close of its connection) is not waited for. Those, the Closes that have not returned within the bound, and the connection goroutines still reading a connection whose Close has not returned, are abandoned, and counted by AbandonedCallbacks until they end, as is the goroutine that writes the lines about listeners while in the Logger. So is the goroutine that reports connections closed on accept, while it is in the Logger or OnConnection. What an abandoned call returns changes nothing: an Admit refuses, a CheckRead or OnWrite allow refuses the item and nothing is read or applied, and no further hook is asked; the goroutine then closes its connection and ends without serving another request. Nothing is reported after Close has returned: OnRequest, OnConnection and the application's Logger are not called, and what they would have been told is counted (ObservationsAfterClose). Before v0.26.0 the observers and the Logger could still be called about such a connection.
 
 Close ends the context of Admit, CheckReadContext and OnWrite. It may be called from any callback, and from a goroutine a callback waits for: it does not wait for the callback that runs it. It may also be called from the Close of a listener or connection that the server runs: it then waits for that Close too, at most Config.CloseTimeout, and returns with that Close counted by AbandonedCallbacks until it returns. It is safe to call more than once and from multiple goroutines; every call waits as above and returns nil. A closed Server does not serve again. Since v0.23.0 Close does not wait for application code; before, it waited for every connection goroutine. Since v0.25.0 it closes the listeners and connections concurrently, and its wait is bounded by Config.CloseTimeout; before, it closed them one after another and waited without a bound.
+
+#### func (Server) Disconnect
+
+```go
+func (s *Server) Disconnect()
+```
+
+Disconnect ends every connection, also those in their handshake, and goes on serving new ones. When it returns, nothing that an ended connection asked for changes memory any more, and the contexts of the hooks that run for one have ended. It does not wait for the connections to close, so it may be called from every hook, and then ends the connection of that hook too.
+
+It takes the lock of the connections and gives it back, and then the same with that of the memory.
 
 #### func (Server) DroppedLogRecords
 
@@ -693,6 +868,18 @@ func (s *Server) RegisterDB(number int, data []byte, opts AreaOptions) error
 
 RegisterDB adds data block number (1..65535) holding a copy of data.
 
+#### func (Server) Replace
+
+```go
+func (s *Server) Replace(c Content) error
+```
+
+Replace gives the server other areas and blocks in place of all that it has, at one moment, also while it serves: a request has the old content or the new, and never a part of both, whatever items it has. Everything is checked first, so with an error nothing is changed. The error matches ErrUnknownArea, ErrOutOfRange or ErrAreaExists, or says which block is wrong.
+
+A Read Var job that has begun is answered with the old content. An item of a Write Var job that waited for Config.OnWrite meanwhile is refused with wire.RetCodeHWFault, because what it was allowed for is gone. Nothing tells a client that the content is another one. The lists of [Server.SetSZL](#func-server-setszl) stay.
+
+It takes the lock of the connections, then that of the memory, then that of the blocks, and no code of the application runs meanwhile, so it may be called from every hook. The locks are held for as long as it takes to copy what Keep has.
+
 #### func (Server) Serve
 
 ```go
@@ -717,6 +904,18 @@ func (s *Server) SetCPUState(state model.CPUState, at time.Time) error
 
 SetCPUState sets the list 0x0424 (index 0): the state that the application wants the server to show, since at. It changes nothing else: the server goes on serving in STOP. The event ID in the list is 0.
 
+#### func (Server) SetFaults
+
+```go
+func (s *Server) SetFaults(decide func(FaultRequest) Fault)
+```
+
+SetFaults sets a function that is asked about each request before anything is done with it, to test what a client does when something goes wrong, or takes it away with nil. It returns what happens to the request. Package twin has faults with a name, a time and an end.
+
+It runs on the goroutine of the connection with no lock held, as the hooks of [Config](#type-config) do, and may call every method of the server. One that takes long holds back its own connection only, and Close does not wait for it ([Server.AbandonedCallbacks](#func-server-abandonedcallbacks)). When it panics, its connection is ended. After [Server.Close](#func-server-close) it is not asked, and what it returns then changes nothing.
+
+The hooks of Config are asked about each item that is served, and not about one that a fault refuses.
+
 #### func (Server) SetIdentity
 
 ```go
@@ -724,6 +923,14 @@ func (s *Server) SetIdentity(info model.DeviceInfo) error
 ```
 
 SetIdentity sets the lists 0x0011 and 0x001C (index 0) from the fields of info that client.Identify reads: order number and firmware version ("V3.2.7"); the names of the system and the module, the plant ID, the copyright, the serial numbers of the module and its memory card, and the module type. The fields of the lists that have no place in info are zero. For another content use SetSZL.
+
+#### func (Server) SetReachable
+
+```go
+func (s *Server) SetReachable(ok bool)
+```
+
+SetReachable(false) ends every connection as [Server.Disconnect](#func-server-disconnect) does, and from then on each new one at once, without a COTP answer, until SetReachable(true). The listeners go on: a client gets a TCP connection that ends, and not one that is refused. The locks are those of Disconnect.
 
 #### func (Server) SetSZL
 

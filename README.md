@@ -22,7 +22,7 @@ The library provides:
 - Low-level wire parsing/encoding packages for protocol internals
 - An in-memory S7 server for tests (`server`): Setup Communication, Read Var and Write Var on DBs, inputs, outputs and markers, Read Var of timers and counters (writes refused with `0x03`) and of the S7-400's DBREAD items, with the codes Siemens defines for them
 
-**Docs:** [API.md](API.md) (public API) · [ERRORS.md](ERRORS.md) (error and result semantics) · [OBSERVABILITY.md](OBSERVABILITY.md) (logging) · [ARCHITECTURE.md](ARCHITECTURE.md) (layers, concurrency) · [TESTING.md](TESTING.md) (test tiers) · [INTEROPERABILITY.md](INTEROPERABILITY.md) (peers, results) · [Feature status](docs/FEATURE-STATUS.md) · [Data types](docs/DATA-TYPES.md) · [LIMITATIONS.md](LIMITATIONS.md) · [Roadmap](docs/ROADMAP.md) · [RELEASE.md](RELEASE.md) (changelog)
+**Docs:** [API.md](API.md) (public API) · [ERRORS.md](ERRORS.md) (error and result semantics) · [OBSERVABILITY.md](OBSERVABILITY.md) (logging) · [ARCHITECTURE.md](ARCHITECTURE.md) (layers, concurrency) · [TESTING.md](TESTING.md) (test tiers) · [INTEROPERABILITY.md](INTEROPERABILITY.md) (peers, results) · [Feature status](docs/FEATURE-STATUS.md) · [Data types](docs/DATA-TYPES.md) · [Test without a PLC](docs/guides/test-without-a-plc.md) · [LIMITATIONS.md](LIMITATIONS.md) · [Roadmap](docs/ROADMAP.md) · [RELEASE.md](RELEASE.md) (changelog)
 
 ## Table of contents
 
@@ -320,7 +320,7 @@ It answers Setup Communication, Read Var and Write Var (S7ANY items) with the it
 
 ## Simulated controller from a project
 
-Package `twin` fills that server from an export of the engineering project: the data blocks with their start values, and the areas that the PLC tags use. A program can be tested with it before there is a PLC. Values change in steps, which are Go functions, or by a scenario in JSON, in real time or on a clock that the test moves.
+Package `twin` fills that server from an export of the engineering project: the data blocks with their start values, and the areas that the PLC tags use. A program can be tested with it before there is a PLC. Values change in steps, which are Go functions, or by a scenario in JSON, in real time or on a clock that the test moves. Answers get lost, connections end and the controller restarts when the test wants it.
 
 ```go
 t, err := twin.New(p, manifest, twin.Options{}) // refuses a start value that it does not understand
@@ -328,7 +328,7 @@ defer t.Close(ctx)
 err = t.Server().ListenAndServe(ctx, "127.0.0.1:1102")
 ```
 
-It is experimental, and a simulator and no PLC runtime: it runs no PLC program and does not do what PLCSIM does. See [API.md](API.md#twin).
+It is experimental, and a simulator and no PLC runtime: it runs no PLC program and does not do what PLCSIM does. A test that passes with it is no evidence about a real controller. The guide is [Test without a PLC](docs/guides/test-without-a-plc.md), and [API.md](API.md#twin) has all of it.
 
 ## Development
 
