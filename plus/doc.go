@@ -17,6 +17,10 @@
 // consistency check, and no guarantee that the program is the same: Session.Read
 // says what it misses. The values of one Read are not of one moment.
 //
+// There is no function for polling and no subscription. The example of
+// Session.Read with the name Poll has a loop to copy, and the README says how
+// many requests a round takes.
+//
 // What the CPU refuses, and what Browse does not understand, is in its result
 // with the reason, in a field Err.
 //

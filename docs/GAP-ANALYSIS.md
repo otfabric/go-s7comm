@@ -212,7 +212,7 @@ At the baseline nothing of it existed in the three repositories; slice 1 is in m
 | X2 | Browsing of names and types | slice 2 |
 | X3 | Typed reads by name | slice 3 |
 | X4 | Login with a password | slice 4 |
-| X5 | Polling; subscriptions if two implementations show the same | slice 5 |
+| X5 | Polling; subscriptions if two implementations show the same | slice 5: polling is an [example](../plus/README.md#polling) with a test. Subscriptions are open: the server and the second client that have them are from one maintainer ([what is there](../plus/README.md#not-settled)) |
 | X6 | Generated code for optimized data blocks | slice 6, needs M2 |
 | X7 | A second suite in the harness | with slice 1 |
 | X8 | An S7commPlus face of the twin | M3 |
