@@ -246,6 +246,17 @@ What is well formed and not understood is no error. It is in `Project.Issues`, a
 
 An error of the client comes out of `typed.ReadOnly.Read` wrapped, with the name of the value before it.
 
+### Simulated controller (`twin`)
+
+`twin.New` returns no twin with an error. It also returns the errors of `Project.Layout`, for a manifest that does not fit the project, and those of `server`.
+
+| Sentinel | Meaning |
+|---|---|
+| `twin.ErrIncomplete` | Start values are not understood, and `Options.ZeroUnknown` is not set. The error is a `*twin.IncompleteError` with all of them; its text has the first 20 |
+| `twin.ErrLimit` | The project or an option needs more than `Options.Limits` permits |
+| `twin.ErrOptions` | There is no project, a size is negative, or `Options.Server` or `Options.Identity` is not valid |
+| `twin.ErrStillRunning` | `Close`: the context ended before every function of the program returned. The text says which, and the error of the context matches too |
+
 ## Server errors
 
 Package `server` (the in-memory test server) returns plain errors that wrap these sentinels; match them with `errors.Is`.

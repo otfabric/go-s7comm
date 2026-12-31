@@ -32,6 +32,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - [server](#server)
 - [project](#project)
 - [gen and typed](#gen-and-typed)
+- [twin](#twin)
 - [Related docs](#related-docs)
 
 ## Packages
@@ -44,6 +45,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - **project** — Offline reader for data blocks, user-defined types and tag tables from TIA Portal exports
 - **gen** — Offline generator of Go types and typed names from a project
 - **typed** — What generated code uses: `ReadOnly[T]` to read a value, `Writable[T]` to write one that was listed
+- **twin** — A simulated controller made from a project, for tests
 - **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for s7comm-interop dual-server black-box tests
 
 There is no `transport` package. Live I/O uses go-cotp; go-tpkt is only a transitive dependency of go-cotp.
@@ -1293,6 +1295,69 @@ LayoutMarker : Array[0..4] of DWord;
 - **Only that `Writer` remembers.** Another one, also a new one for the same client, writes the value; so do a program that was started again and the functions of `client`. Make one `Writer` for each controller and keep it. If your program must remember across a restart, store before each write that there is one.
 - **Between the last check and the write there is time.** S7comm has no request that does both. A project that is loaded in that moment is not seen.
 - **A marker that nobody renewed is not seen either**, when the length stays the same, also after a change that only forbids writes: see [LIMITATIONS.md](LIMITATIONS.md#generated-code).
+
+## twin
+
+**Experimental:** the API may change in a minor release.
+
+```go
+import "github.com/otfabric/go-s7comm/twin"
+```
+
+Package `twin` makes a simulated controller from a project, for tests of a program that talks to one. It is a simulator and no PLC runtime: it runs no PLC program, has no timing of a CPU, and does not do what PLCSIM does. The decisions are in [ADR 0005](docs/adr/0005-digital-twin.md); of its four steps the first is there.
+
+```go
+p, err := project.Read(project.Input{Name: "pump.db", Data: source})
+t, err := twin.New(p, manifest, twin.Options{}) // the manifest has the numbers and the CPU family
+if err != nil {
+	log.Fatal(err)
+}
+defer t.Close(ctx)
+for _, o := range t.Report().Omitted {
+	log.Printf("not there: %s: %s", o.Name, o.Why)
+}
+err = t.Server().ListenAndServe(ctx, "127.0.0.1:1102")
+```
+
+`Example` in the package is a program that runs.
+
+| Function | What it does |
+|---|---|
+| `New(p, m, options)` | Makes the controller. Nothing listens yet. `m` can be nil |
+| `(*Twin).Server()` | The [`server.Server`](#server): serve clients with it, and read and set bytes |
+| `(*Twin).Report()` | What of the project is not there (`Omitted`), and which start values were not understood (`Unused`), each with the reason |
+| `(*Twin).Close(ctx)` | Ends the server and waits for the functions of your program that the twin called. `ErrStillRunning` when `ctx` ends before they return; call it again to wait longer |
+
+**What it has:**
+
+- **Data blocks** with a number and a layout, `computed` or `verified`, with their start values as bytes. A member without a start value has the documented default of its type. The write marker is a start value like the others, so writes of generated code find it.
+- **Write protection.** A data block that is `READ_ONLY`, or `IsWriteProtectedInAS` in XML, refuses writes of clients with `0x03`. `Server().Write` still changes it.
+- **The areas I, Q, M, T and C** up to the end of the last PLC tag in each, with zeros. `Options.Areas` gives another size. Without a tag and without a size the controller does not have the area.
+- **An identity** that says "Simulated PLC", unless `Options.Identity` has another.
+
+**Strict by default.** A start value that is not understood, or a type whose inside is not documented, such as `IEC_TIMER`, makes no twin: the error is an `IncompleteError` with all of them. `Options.ZeroUnknown` takes zeros instead, and `Report().Unused` has the list. A character outside ASCII needs `Options.CodePage`, because no export names the code page.
+
+**CPU families.** The family is that of the manifest. The twin does what is recorded of that family, and nothing by likeness with another one:
+
+| Family | Tells the length of a data block | Refuses a write to a protected data block with `0x03` |
+|---|---|---|
+| S7-300 | yes: recorded for seven data blocks | not known for a data block; recorded for a timer and a counter |
+| S7-400 | not known, so no | not known |
+| S7-1200 | not known, so no | recorded for one data block |
+| S7-1500 | not known, so no: there is no recording | not known: there is no recording |
+
+`0x03` is the only recorded code, so every twin gives it. Writes of [generated code](#writes-from-generated-code) need the length. They work with a twin of an S7-300, and are refused by default with the others. `Options.BlockLengths` turns the length on, and an event of the kind `BehaviourAssumed` goes to `Options.Events`. **A write that works with a twin is no evidence that a real controller accepts it.**
+
+**Limits** (`Options.Limits`; more is an `ErrLimit`):
+
+| Limit | Default |
+|---|---|
+| `Blocks`: data blocks of the project | 4,000 |
+| `BlockBytes`: all data blocks together, checked before there is memory for one | 16 MiB |
+| `AreaBytes`: I, Q, M, T and C together | 1 MiB |
+| `Unused`: start values that are not understood | 100,000 |
+
+What it cannot do, and what is not known: [LIMITATIONS.md](LIMITATIONS.md#simulated-controller).
 
 ## Related docs
 

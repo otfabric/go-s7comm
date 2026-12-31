@@ -1,5 +1,33 @@
 # go-s7comm Releases
 
+## v0.31.0
+
+**Status:** draft
+**Previous release:** v0.30.0
+
+Minor release: a simulated controller made from a Siemens project, for tests of programs that talk to one. It is the first of four steps of [ADR 0005](docs/adr/0005-digital-twin.md). The API has additions only, and the other packages behave as before.
+
+**It is a simulator and no PLC runtime:** it runs no PLC program and does not do what PLCSIM does. A write that works with it is no evidence that a real controller accepts it.
+
+### Added
+
+- **Package `twin`, experimental.** `twin.New` takes a `project.Project` and its manifest, and gives a server with:
+  - each data block that has a number and a layout, with the start values of the project;
+  - the areas I, Q, M, T and C as far as the PLC tags reach, or as large as an option says;
+  - write protection as the project declares it: a client gets `0x03`;
+  - an identity that says "Simulated PLC", unless the program sets another.
+- **Strict by default.** A start value that is not understood makes no twin, and `ErrIncomplete` has all of them. `Options.ZeroUnknown` takes zeros and lists them. `Twin.Report` also has every data block and tag that was left out, with the reason.
+- **Only recorded behaviour of a CPU family.** A twin of an S7-300 tells the length of its data blocks, so writes of generated code work with it. S7-400, S7-1200 and S7-1500 are not recorded doing that, so a twin of those does not, and generated code refuses to write. `Options.BlockLengths` turns it on, with an event.
+- `Twin.Close(ctx)` waits for the functions of the program that the twin called, and says which did not return.
+
+### Tests
+
+- The bytes of 25 data blocks of s7-ground-truth from the sources alone, read by generated code and by the clients of Snap7 and python-snap7. No controller took part.
+- Generated writes from end to end, with every bit of the data block compared; a second project with values to write, for the S7-300.
+- The table of CPU families is compared with all recordings of the repository.
+
+---
+
 ## v0.30.0
 
 **Date:** 2026-12-31

@@ -9,6 +9,7 @@
 //   - [github.com/otfabric/go-s7comm/wire] — S7 PDU encode/decode and TSAP helpers
 //   - [github.com/otfabric/go-s7comm/server] — in-memory S7 server for tests (DB, I, Q, M)
 //   - [github.com/otfabric/go-s7comm/project] — offline reader for data blocks, types and tags from TIA Portal exports
+//   - [github.com/otfabric/go-s7comm/twin] — simulated controller made from a project, for tests
 //
 // Transport uses [github.com/otfabric/go-cotp] (TP0 over TPKT). This module does not
 // own TPKT framing.

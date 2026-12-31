@@ -7,14 +7,17 @@
 package gentest
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,6 +26,7 @@ import (
 	"github.com/otfabric/go-s7comm/client"
 	"github.com/otfabric/go-s7comm/internal/gentest/truth"
 	"github.com/otfabric/go-s7comm/internal/gentest/truth300"
+	"github.com/otfabric/go-s7comm/project"
 	"github.com/otfabric/go-s7comm/typed"
 )
 
@@ -97,6 +101,59 @@ func Blocks(t testing.TB, root string) (new, old []Block) {
 			of(truth300.ReadOnly300), of(truth300.DataBlock2_300), of(truth300.GTElementary300Std), of(truth300.GTString300Std), of(truth300.GTChar300Std), of(truth300.GTUnicode300Std),
 			of(truth300.GTTime300Std), of(truth300.GTTime1500_300Std), of(truth300.GTArray300Std), of(truth300.GTStruct300Std), of(truth300.GTScratch300Std),
 		})
+}
+
+// Without returns the data block of a controller that does not know the values whose path has
+// this end: their bytes are zero, and Compare leaves them out.
+func (b Block) Without(end string) Block {
+	b.Image = bytes.Clone(b.Image)
+	b.leaves = slices.DeleteFunc(slices.Clone(b.leaves), func(l leaf) bool {
+		found := strings.HasSuffix(l.Path, end)
+		if found {
+			clear(b.Image[l.Byte : l.Byte+l.Size])
+		}
+		return found
+	})
+	b.Values = len(b.leaves)
+	return b
+}
+
+// Source is a project with its manifest.
+type Source struct {
+	Project  *project.Project
+	Manifest *project.Manifest
+}
+
+// Projects returns the projects of which Blocks has the data blocks: the sources of
+// s7-ground-truth for the S7-1500, and those for the S7-300. root is the directory of the
+// module.
+func Projects(root string) (current, old Source, err error) {
+	const sources = "testdata/project/s7-ground-truth/sources/"
+	current, err1 := Load(root, "gen/testdata/truth.json", sources+"*.db", sources+"*.udt", sources+"*.scl")
+	old, err2 := Load(root, "gen/testdata/truth300.json", sources+"s7-300/*.db", sources+"s7-300/*.udt")
+	return current, old, errors.Join(err1, err2)
+}
+
+// Load reads a manifest and the sources that the patterns name. All names are from root on.
+func Load(root, manifest string, patterns ...string) (s Source, err error) {
+	var in []project.Input
+	for _, pattern := range append([]string{manifest}, patterns...) {
+		names, _ := filepath.Glob(filepath.Join(root, pattern))
+		if len(names) == 0 {
+			return s, fmt.Errorf("there is no %s", pattern)
+		}
+		for _, name := range names {
+			b, err := os.ReadFile(name)
+			if err != nil {
+				return s, err
+			}
+			in = append(in, project.Input{Name: filepath.Base(name), Data: b})
+		}
+	}
+	if s.Manifest, err = project.ReadManifest(in[0]); err == nil {
+		s.Project, err = project.Read(in[1:]...)
+	}
+	return s, err
 }
 
 // Compare reads the data block with the generated code, and compares every value in it.

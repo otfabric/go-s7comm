@@ -134,7 +134,7 @@ docs-check: ## Check that the documents agree with the code (docsync)
 	@go run github.com/otfabric/docsync@$(DOCSYNC_VERSION) check .
 
 # The generated code that is kept to be compiled and tested (TEST-011).
-GENERATED := internal/gentest/plant internal/gentest/truth internal/gentest/truth300 internal/gentest/writes
+GENERATED := internal/gentest/plant internal/gentest/truth internal/gentest/truth300 internal/gentest/writes internal/gentest/writes300
 
 generate: ## Write the kept generated code again with package gen
 	@go test -count=1 -run '^TestKept$$' ./gen -update

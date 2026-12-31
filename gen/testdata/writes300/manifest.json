@@ -1,0 +1,20 @@
+{
+  "format": "s7-manifest/1",
+  "source": "worked out by hand for the tests",
+  "family": "S7-300",
+  "blocks": {
+    "Pump": {
+      "number": 21,
+      "size": 30,
+      "offsets": {
+        "Setpoint": "0.0",
+        "Enable": "4.0",
+        "Reset": "4.1",
+        "Limits": "6.0",
+        "Limits.High": "6.0",
+        "Limits.Low": "8.0",
+        "LayoutMarker": "10.0"
+      }
+    }
+  }
+}

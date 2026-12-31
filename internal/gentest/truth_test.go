@@ -112,3 +112,52 @@ func TestCompareFails(t *testing.T) {
 		t.Error("sameFloat")
 	}
 }
+
+// The projects have the data blocks of Blocks, and what is not there is an error.
+func TestProjects(t *testing.T) {
+	newer, older, err := Projects("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBlocks, oldBlocks := Blocks(t, "../..")
+	for _, set := range []struct {
+		Source
+		blocks []Block
+	}{{newer, newBlocks}, {older, oldBlocks}} {
+		for _, b := range set.blocks {
+			if l, err := set.Project.Layout(b.Block.Name, set.Manifest); err != nil || l.Digest != b.Block.Digest || l.Size != len(b.Image) {
+				t.Errorf("%s: %+v, %v", b.Block.Name, l, err)
+			}
+		}
+	}
+	for name, args := range map[string][]string{
+		"no manifest":    {"none.json"},
+		"no source":      {"gen/testdata/truth.json", "none/*.db"},
+		"a directory":    {"gen/testdata/truth.json", "gen/testdata"},
+		"not a manifest": {"go.mod"},
+		"not a source":   {"gen/testdata/truth.json", "gen/testdata/truth.json"},
+	} {
+		if _, err := Load("../..", args[0], args[1:]...); err == nil {
+			t.Errorf("%s is no error", name)
+		}
+	}
+}
+
+// A value that is left out is zero and not compared. The others are, and the original is as
+// it was.
+func TestWithout(t *testing.T) {
+	current, _ := Blocks(t, "../..")
+	b := current[0] // int1 and int2 are its first four bytes
+	less := b.Without(".int2")
+	want := bytes.Clone(b.Image)
+	want[2], want[3] = 0, 0
+	if !bytes.Equal(less.Image, want) || less.Values != b.Values-1 || len(b.leaves) != b.Values || bytes.Equal(b.Image, want) {
+		t.Errorf("%x with %d values of %x with %d", less.Image, less.Values, b.Image, b.Values)
+	}
+	_, c := serve(t, server.Config{}, []Block{less})
+	less.Compare(t.Context(), t, c)
+	f := &failures{TB: t}
+	if b.Compare(t.Context(), f, c); f.n != 1 {
+		t.Errorf("%d errors with the value", f.n)
+	}
+}

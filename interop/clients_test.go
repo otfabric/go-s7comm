@@ -101,6 +101,12 @@ func runClient(t *testing.T, ref serverEndpoint, port int, operation string, arg
 	if err != nil {
 		t.Fatal(err)
 	}
+	return runClientIn(t, fixtures, ref, port, operation, args...)
+}
+
+// runClientIn is runClient with another directory for /fixtures.
+func runClientIn(t *testing.T, fixtures string, ref serverEndpoint, port int, operation string, args ...string) clientDocument {
+	t.Helper()
 	host := []string{"--network", "host"}
 	target := "127.0.0.1"
 	if runtime.GOOS != "linux" {

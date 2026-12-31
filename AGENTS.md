@@ -2,7 +2,7 @@
 
 ## What this is
 
-Pure Go client for the classic Siemens S7 communication protocol on [go-cotp](https://github.com/otfabric/go-cotp): read/write, discovery, rack/slot probing, SZL diagnostics and block upload. Package `server` is an in-memory S7 server for tests (setup, Read Var, Write Var, with the Siemens item and error codes). Package `project` reads data blocks, types and tags from TIA Portal exports, offline; package `gen` writes Go code from that, and generated code reads, and writes listed values, with package `typed` (ADR 0004). Module `plus/` (own `go.mod` and version) opens S7commPlus sessions over TLS; the classic packages and it do not import each other. Consumed by [s7commctl](https://github.com/otfabric/s7commctl). Profile: **protocol-library**. Nothing is certified; see LIMITATIONS.md.
+Pure Go client for the classic Siemens S7 communication protocol on [go-cotp](https://github.com/otfabric/go-cotp): read/write, discovery, rack/slot probing, SZL diagnostics and block upload. Package `server` is an in-memory S7 server for tests (setup, Read Var, Write Var, with the Siemens item and error codes). Package `project` reads data blocks, types and tags from TIA Portal exports, offline; package `gen` writes Go code from that, and generated code reads, and writes listed values, with package `typed` (ADR 0004). Package `twin` makes a simulated controller for tests from a project (ADR 0005). Module `plus/` (own `go.mod` and version) opens S7commPlus sessions over TLS; the classic packages and it do not import each other. Consumed by [s7commctl](https://github.com/otfabric/s7commctl). Profile: **protocol-library**. Nothing is certified; see LIMITATIONS.md.
 
 ## Organisation standards
 

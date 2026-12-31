@@ -68,6 +68,14 @@ Recorded: a local `make interop` against the published v0.11.0 images (linux/arm
 - This found that Snap7's client read zeros for a DINT, without an error ([RELEASE.md](RELEASE.md), v0.28.0; [The form of a read answer](#the-form-of-a-read-answer)).
 - python-snap7 follows Snap7's API and documentation, so the two clients are not fully independent of each other. Both are independent of this module.
 
+### A simulated controller
+
+`TestTwinReferenceClients` makes twins (package `twin`) from the sources of [s7-ground-truth](testdata/project/README.md), and the same two clients read them. On 2026-12-31 (linux/arm64) both read all 3,285 bytes of 25 data blocks as that set has them: 2,188 for the S7-1200 and S7-1500, 1,097 for the S7-300. In two of those blocks the string `StrEscapes` is zero, because its start value is not understood. Both clients identify a "Simulated PLC". They get the length of a data block from the twin of the S7-300 and a refusal from that of the S7-1500.
+
+`TestTwinReferenceClientsWrite` writes to two data blocks: one takes the value, and the one with `READ_ONLY` refuses it with `0x03` and keeps its bytes.
+
+This shows that the bytes from the project arrive with clients that others wrote. It does not show what a CPU does.
+
 ### The form of a read answer
 
 What the server's choice of data transport size rests on, by the type of the item. `TestReadAnswerForms` pins every row, and that Snap7's and Wireshark's reading of the length give the same bytes.
