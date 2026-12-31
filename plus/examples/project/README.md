@@ -25,6 +25,7 @@ Each step from the data block to the value, once, between `Browse` and `Read`:
 | The name of the data block or of a member: the CPU does not list it | `plus.ErrName`. When it lists the name with other capitals, the error says so |
 | Data type, limits of an array and their order, length of a text, the number of the data block when the export has it | `errDiffers`, with both sides |
 | The project does not say enough: the name is not in it, the block has know-how protection, a type or a constant is missing from the export | `errNotCompared` |
+| It is not known how a CPU describes it, so nothing shows a difference: a member of a type of the system such as `IEC_TIMER` or `TON_TIME`; a named value type; a hardware type such as `HW_PWM` that comes as its base `UInt`; another length of the texts in an array of more than one dimension; other limits in an array of more than three; a data block for which the CPU sent no number | `errNotCompared` |
 | Order of the members; members that only the CPU has | No error: a read uses the numbers that this CPU gave, and not positions |
 
 One name that does not fit refuses the whole list, and the error has all of them. STEP 7 takes `Speed` and `speed` for the same name. `plus` does not, and this example does not guess: write names as the project has them.
@@ -44,8 +45,10 @@ Together this is a best-effort consistency check, and no atomic guarantee.
 | In | Out, with an error |
 |---|---|
 | Global data blocks with optimized or standard access, also of a user type | Know-how protection: the export can lack members |
-| Structures and user types, also in arrays | Data blocks of a function block, of a type of the system or of an array |
-| Single values and elements; whole arrays that `plus` reads | Members that are a `DTL`, a type of the system or a named value type: nothing shows how a CPU describes the last |
+| Structures and user types, also in arrays | Data blocks of a function block, of a type of the system or of an array; members of a type of the system, such as timers and counters |
+| Single values and elements; whole arrays that `plus` reads | Members that are a `DTL` or a named value type |
+
+The program writes texts of the CPU in quotation marks, with line breaks and control characters written out. When a variable has no value, it writes the values that came and ends with an error for each that did not.
 
 The values have the [Go types of `plus`](../../README.md#reading). `plus.Value[T]` gives one, and a wrong `T` is an error at run time and not one of the compiler. A whole array is a slice. There are no Go structures: for data blocks with standard access and classic S7comm, package [`gen`](../../../gen) makes them.
 

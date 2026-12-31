@@ -20,7 +20,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/otfabric/go-s7comm/plus"
 	"github.com/otfabric/go-s7comm/project"
@@ -31,9 +34,33 @@ func main() {
 	err := run(ctx, os.Stdout, os.Args[1:])
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		explain(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// explain writes each line of an error with the name of the program before it.
+func explain(out io.Writer, err error) {
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		_, _ = fmt.Fprintf(out, "project: %s\n", printable(line))
+	}
+}
+
+// printable writes what a terminal would not show as it is, such as a line break or the
+// begin of a control sequence, as Go does in quotation marks. Names, texts and some errors
+// come from the CPU or from the export.
+func printable(s string) string {
+	var out strings.Builder
+	for i, r := range s {
+		if r == utf8.RuneError || !strconv.IsPrint(r) {
+			_, size := utf8.DecodeRuneInString(s[i:])
+			quoted := strconv.Quote(s[i : i+size])
+			_, _ = out.WriteString(quoted[1 : len(quoted)-1])
+			continue
+		}
+		_, _ = out.WriteRune(r)
+	}
+	return out.String()
 }
 
 func run(ctx context.Context, out io.Writer, args []string) error {
@@ -106,19 +133,30 @@ func values(ctx context.Context, session reader, p *project.Project, names []str
 	return errors.Join(err, report(out, variables, results)) // an error can come with results
 }
 
-// report writes the values. A value that was dropped because the CPU describes it
-// otherwise by now is an error: whoever goes on has to browse and bind again.
+// report writes the values that came. The error has each variable without one, first
+// those that the CPU describes otherwise by now: whoever goes on has to browse and bind
+// again.
 func report(out io.Writer, variables []*plus.Variable, results []plus.Result) error {
-	var stale error
+	var stale, others []error
 	for i, r := range results {
-		if r.Err != nil {
-			_, _ = fmt.Fprintf(out, "%s: %v\n", variables[i].Name(), r.Err)
-			if errors.Is(r.Err, plus.ErrStale) {
-				stale = fmt.Errorf("browse and bind again: %w", plus.ErrStale)
-			}
-			continue
+		name := printable(variables[i].Name())
+		switch {
+		case r.Err == nil:
+			_, _ = fmt.Fprintf(out, "%s = %s\n", name, valueText(variables[i], r.Value))
+		case errors.Is(r.Err, plus.ErrStale):
+			stale = append(stale, fmt.Errorf("%s: browse and bind again: %w", name, r.Err))
+		default:
+			others = append(others, fmt.Errorf("%s: %w", name, r.Err))
 		}
-		_, _ = fmt.Fprintf(out, "%s = %v\n", variables[i].Name(), r.Value)
 	}
-	return stale
+	return errors.Join(append(stale, others...)...)
+}
+
+// valueText writes texts in quotation marks, with what is not printable in them written
+// out: they are what somebody put in the CPU.
+func valueText(v *plus.Variable, value any) string {
+	if _, ok := value.(string); ok || v.DataType().String() == "WChar" { // a rune, or a slice of them
+		return fmt.Sprintf("%q", value)
+	}
+	return fmt.Sprint(value)
 }

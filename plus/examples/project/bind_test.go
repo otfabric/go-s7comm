@@ -22,6 +22,11 @@ STRUCT
    Label : String[10];
 END_STRUCT;
 END_TYPE
+TYPE "UT_Timer" VERSION : 0.1
+STRUCT
+   T : IEC_TIMER;
+END_STRUCT;
+END_TYPE
 TYPE "UT_Other" VERSION : 0.1
 STRUCT
    Speed : Real;
@@ -44,6 +49,13 @@ VAR
       "c[1]" : Int;
    END_STRUCT;
    "Speed, set" : Real;
+   Ton : TON_TIME;
+   Times : Array[0..3] of IEC_TIMER;
+   Count2 : IEC_COUNTER;
+   Timed : Array[1..2] of "UT_Timer";
+   Input : HW_PWM;
+   Texts : Array[1..2, 1..2] of String[8];
+   Deep : Array[1..2, 1..2, 1..2, 1..3] of Int;
 END_VAR
 BEGIN
 END_DATA_BLOCK
@@ -101,6 +113,8 @@ func cpu(t *testing.T, p *project.Project) *plus.Program {
 				c.DataType, c.Struct = dataType(t, "Struct"), typeOf(p.Type(m.Type.Name).Members)
 			case project.KindStruct:
 				c.DataType, c.Struct = dataType(t, "Struct"), typeOf(m.Type.Members)
+			case project.KindSystem: // one of the two ways in which a CPU could describe it
+				c.DataType, c.Struct = dataType(t, "Struct"), typeOf([]project.Member{{Name: "ET", Type: project.Type{Kind: project.KindElementary, Name: "Time"}}})
 			case project.KindElementary:
 				c.DataType = dataType(t, m.Type.Name)
 			}
@@ -130,10 +144,12 @@ func TestBind(t *testing.T) {
 	names := []string{"Motor.Count", `"Motor"."Speed"`, "Motor.Speed, set"}
 	for _, block := range []string{"Motor", "Data block.1"} {
 		for v := range p.Variables(p.Block(block)) {
-			names = append(names, `"`+block+`".`+v.Path)
+			if v.Type.Kind != project.KindSystem { // those are not compared
+				names = append(names, `"`+block+`".`+v.Path)
+			}
 		}
 	}
-	if !slices.Contains(names, `"Motor".Limits."a.b"`) || !slices.Contains(names, `"Motor".Grid[1,-1]`) || !slices.Contains(names, `"Data block.1".Label`) || len(names) != 26 {
+	if !slices.Contains(names, `"Motor".Limits."a.b"`) || !slices.Contains(names, `"Motor".Grid[1,-1]`) || !slices.Contains(names, `"Data block.1".Label`) || len(names) != 55 {
 		t.Fatalf("%d names: %q", len(names), names)
 	}
 	variables, err := bind(p, cpu(t, p), names...)
@@ -181,6 +197,21 @@ func TestBindRefuses(t *testing.T) {
 		{"no array", motor, other("Count : Array[1..4] of Int", "Count : Int"), "Motor.Count[2]", errDiffers, "Array[1..4] of Int in the project and Int in the CPU"},
 		{"length of a String", motor, other("String[20]", "String[21]"), "Motor.Text", errDiffers, "is String[20] in the project and String[21] in the CPU"},
 		{"length of a WString", motor, other("Wide : WString", "Wide : WString[253]"), "Motor.Wide", errDiffers, "is WString[254] in the project and WString[253] in the CPU"},
+
+		{"member of a type of the system", motor, motor, "Motor.Ton.ET", errNotCompared, `member "Ton": not enough is known to compare the project and the CPU: it has the type of the system "TON_TIME"`},
+		{"member of a counter", motor, motor, "Motor.Count2.ET", errNotCompared, `the type of the system "IEC_COUNTER"`},
+		{"member of an element of a type of the system", motor, motor, "Motor.Times[2].ET", errNotCompared, `the type of the system "IEC_TIMER"`},
+		{"type of the system behind a user type", motor, motor, "Motor.Timed[1].T.ET", errNotCompared, `member "T": not enough`},
+		{"type of the system as a whole", motor, motor, "Motor.Ton", errNotCompared, `the type of the system "TON_TIME"`},
+		{"type of the system in place of a value", motor, other("Speed : Real", "Speed : IEC_TIMER"), "Motor.Speed", errDiffers, "is Real in the project and Struct in the CPU"},
+		{"base of a hardware type", motor, other("Input : HW_PWM", "Input : UInt"), "Motor.Input", errNotCompared, "is HW_PWM in the project and UInt in the CPU, and a CPU may describe one by the other"},
+		{"hardware type in place of its base", other("Input : HW_PWM", "Input : UInt"), motor, "Motor.Input", errDiffers, "is UInt in the project and HW_PWM in the CPU"},
+		{"another type than the base of a hardware type", motor, other("Input : HW_PWM", "Input : Word"), "Motor.Input", errDiffers, "is HW_PWM in the project and Word in the CPU"},
+		{"length of a text in an array of two dimensions", motor, other("of String[8]", "of String[9]"), "Motor.Texts[1,1]", errNotCompared, "Array[1..2, 1..2] of String[9] in the CPU, and the length"},
+		{"type of a text in an array of two dimensions", motor, other("of String[8]", "of WString[8]"), "Motor.Texts[1,1]", errDiffers, "Array[1..2, 1..2] of WString[8] in the CPU"},
+		{"length of a text in an array of one dimension", other("Count : Array[1..4] of Int", "Count : Array[1..4] of String[8]"), other("Count : Array[1..4] of Int", "Count : Array[1..4] of String[9]"), "Motor.Count[1]", errDiffers, "String[9] in the CPU"},
+		{"limits of four dimensions", motor, other("1..2, 1..3] of Int", "1..2, 1..4] of Int"), "Motor.Deep[1,1,1,1]", errNotCompared, "and the limits of so many dimensions are not known for sure"},
+		{"three dimensions in place of four", motor, other("Array[1..2, 1..2, 1..2, 1..3]", "Array[1..2, 1..2, 1..3]"), "Motor.Deep[1,1,1,1]", errDiffers, "Array[1..2, 1..2, 1..3] of Int in the CPU"},
 
 		{"not in the project", motor, motor, "Pump.Speed", errNotCompared, `the project has no data block for "Pump.Speed"`},
 		{"project with other capitals", motor, motor, "motor.Speed", errNotCompared, `the project has the data block "Motor" with these capitals, and not as in "motor.Speed"`},
@@ -233,7 +264,7 @@ func TestBindRefusesByHand(t *testing.T) {
 		want   string
 	}{
 		{"number of the block", func(p *project.Project, _ *plus.Block) { p.Blocks[0].Number = 12 }, errDiffers, "DB12 in the project and DB1 in the CPU"},
-		{"block without a number in the CPU", func(p *project.Project, b *plus.Block) { p.Blocks[0].Number, b.Number = 1, 0 }, errDiffers, "DB1 in the project and DB0 in the CPU"},
+		{"block without a number in the CPU", func(p *project.Project, b *plus.Block) { p.Blocks[0].Number, b.Number = 1, 0 }, errNotCompared, "DB1 in the project, and the CPU sent no number"},
 		{"block that Browse did not understand", func(_ *project.Project, b *plus.Block) { b.Err = broken }, broken, "not understood"},
 		{"block without a type", func(_ *project.Project, b *plus.Block) { b.Type = nil }, plus.ErrName, "the CPU lists no member"},
 		{"member that Browse did not understand", func(_ *project.Project, b *plus.Block) { b.Type.Members[0].Err = broken }, broken, `member "Speed"`},

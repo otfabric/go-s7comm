@@ -15,8 +15,9 @@ import (
 var (
 	// errDiffers: the CPU lists the name, and describes it otherwise than the project.
 	errDiffers = errors.New("the CPU does not fit the project")
-	// errNotCompared: the project does not say enough about the name.
-	errNotCompared = errors.New("the project does not say what the CPU should have")
+	// errNotCompared: the project does not say enough about the name, or it is not known
+	// how a CPU describes it. So this is no difference, and no match either.
+	errNotCompared = errors.New("not enough is known to compare the project and the CPU")
 )
 
 // bind returns the variables of a CPU for names of a project, in their order. It
@@ -33,7 +34,7 @@ var (
 // an array and the length of a text. When one name does not fit there are no
 // variables, and the error has every name that does not, with both sides. It matches
 // plus.ErrName when the CPU does not list the name, errDiffers when it describes it
-// otherwise, and errNotCompared when the project does not say enough.
+// otherwise, and errNotCompared when not enough is known to say either.
 //
 // No error means that these names fit, and not that the CPU runs this project. The
 // CPU sends no names of user types, so another type with the same members fits. The
@@ -82,6 +83,8 @@ func fit(p *project.Project, program *plus.Program, name string) (*plus.Variable
 		return nil, missing(plus.ErrName, "CPU lists", "data block", name, other)
 	case found.Err != nil:
 		return nil, found.Err
+	case block.Number != 0 && found.Number == 0:
+		return nil, fmt.Errorf("%w: the data block is DB%d in the project, and the CPU sent no number", errNotCompared, block.Number)
 	case block.Number != 0 && int64(block.Number) != int64(found.Number):
 		return nil, fmt.Errorf("%w: the data block is DB%d in the project and DB%d in the CPU", errDiffers, block.Number, found.Number)
 	}
@@ -106,7 +109,11 @@ func fit(p *project.Project, program *plus.Program, name string) (*plus.Variable
 		if err != nil {
 			return nil, fmt.Errorf("member %q: %w", m.Name, err)
 		}
-		if got := description(c); got != want {
+		got := description(c)
+		if why := unsure(m.Type, c); why != "" && got != want {
+			return nil, fmt.Errorf("%w: member %q is %s in the project and %s in the CPU, and %s", errNotCompared, m.Name, want, got, why)
+		}
+		if got != want {
 			return nil, fmt.Errorf("%w: member %q is %s in the project and %s in the CPU", errDiffers, m.Name, want, got)
 		}
 		// The limits are the same on both sides, so Variable can check the index.
@@ -174,6 +181,8 @@ func declaration(t project.Type) (string, error) {
 	switch {
 	case t.Kind == project.KindMissing:
 		return "", fmt.Errorf("%w: the export lacks the type %q", errNotCompared, t.Name)
+	case t.Kind == project.KindSystem:
+		return "", fmt.Errorf("%w: it has the type of the system %q, whose members the project does not have", errNotCompared, t.Name)
 	case t.Of != "":
 		return "", fmt.Errorf("%w: nothing shows how a CPU describes the named value type %q", errNotCompared, t.Name)
 	case t.LengthText != "":
@@ -189,6 +198,24 @@ func declaration(t project.Type) (string, error) {
 		limits = append(limits, fmt.Sprintf("%d..%d", d.Low, d.High))
 	}
 	return typeText(t.Name, t.Length, limits), nil
+}
+
+// unsure returns why a member that the CPU describes otherwise than the project may be
+// the same after all, or an empty text. No recording of a CPU shows these cases.
+func unsure(t project.Type, m *plus.Member) string {
+	arrays, base, length := min(len(t.Dimensions), len(m.Dimensions)), t, t
+	base.Name, length.Length = t.Base(), int(m.Length)
+	asBase, _ := declaration(base)
+	otherLength, _ := declaration(length)
+	switch got := description(m); {
+	case got == asBase:
+		return "a CPU may describe one by the other"
+	case got == otherLength && arrays > 1:
+		return "the length of a text in such an array is not known for sure"
+	case arrays > 3:
+		return "the limits of so many dimensions are not known for sure"
+	}
+	return ""
 }
 
 func description(m *plus.Member) string {
