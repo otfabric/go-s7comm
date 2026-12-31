@@ -112,7 +112,7 @@ Fixtures for timers, counters and the engineering services (I3) come with 1.3 an
 | 2.3 | The reader for the XML of TIA Portal Openness: data blocks with their numbers, user-defined types, tag tables with the state given, user constants. The offsets that an export with `WithReadOnly` has are kept and not used until there is such an export to test with (gap P5) |
 | 2.4 | `s7commctl project inspect`, `validate`, `diff` |
 | 2.5a | Packages `gen` and `typed`: types, typed names that can be read, the list of what was left out. No write |
-| 2.5b | Names that can also be written. A review of its own, before code: only for a `verified` layout, and what the project says about access from outside, a check of the block before the first write, and which part of a block one write may touch are decided there |
+| 2.5b | Names that can also be written ([ADR 0004](adr/0004-writes-from-generated-code.md)): listed values only, a layout marker in the data block, a permission for each write. Experimental, tested with simulators; a test with real controllers is not planned yet, and it comes before anybody calls this ready for production |
 | 2.5c | `s7commctl generate go`, when a release has 2.5a |
 
 A first check was made for this plan: a calculator written after Siemens' pages gave the measured offset for all 624 values in 29 data blocks of a public set, and refused two blocks with types of unknown size. The ADR has the details and what is still open.

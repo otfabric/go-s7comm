@@ -627,3 +627,65 @@ func TestDamagedXML(t *testing.T) {
 		t.Errorf("%d files refused", refused)
 	}
 }
+
+// A restriction that is there for one use of a type, or for one element of an array,
+// has no place in the model. It is among the issues: a value that must not be written
+// would look like one that can.
+func TestRestrictionsLeftOut(t *testing.T) {
+	list := func(name, value string) string {
+		return `<AttributeList><BooleanAttribute Name="` + name + `">` + value + `</BooleanAttribute></AttributeList>`
+	}
+	read := func(t *testing.T, member string) *project.Project {
+		t.Helper()
+		src := `<?xml version="1.0" encoding="utf-8"?><Document><Engineering version="V18" /><SW.Blocks.GlobalDB ID="0"><AttributeList><Interface>` +
+			`<Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5"><Section Name="Static">` + member + `</Section></Sections></Interface>` +
+			`<MemoryLayout>Standard</MemoryLayout><Name>B</Name><Number>5</Number></AttributeList></SW.Blocks.GlobalDB></Document>`
+		p, err := project.Read(project.Input{Name: "b.xml", Data: []byte(src)}, project.Input{Name: "u.udt", Data: []byte("TYPE U STRUCT a : Int; b : V; END_STRUCT END_TYPE TYPE V STRUCT c : Int; END_STRUCT END_TYPE")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	use := func(in string) string {
+		return `<Member Name="M" Datatype="&quot;U&quot;"><Sections><Section Name="None">` + in + `</Section></Sections></Member>`
+	}
+	element := func(in string) string {
+		return `<Member Name="N" Datatype="Array[0..1] of Int"><Subelement Path="1">` + in + `</Subelement></Member>`
+	}
+	for name, test := range map[string]struct{ member, at, text string }{
+		"a use of a type":      {use(`<Member Name="a" Datatype="Int">` + list("ExternalWritable", "false") + `</Member>`), "M.a", "only here: ExternalWritable := 'false'"},
+		"a type in it":         {use(`<Member Name="b" Datatype="&quot;V&quot;"><Sections><Section Name="None"><Member Name="c" Datatype="Int">` + list("ExternalAccessible", "false") + `</Member></Section></Sections></Member>`), "M.b.c", "only here: ExternalAccessible := 'false'"},
+		"one element":          {element(list("ExternalWritable", "false")), "N", "only here: ExternalWritable := 'false'"},
+		"read only for a user": {element(list("UserReadOnly", "true")), "N", "only here: UserReadOnly := 'true'"},
+		"the default of a use": {use(`<Member Name="a" Datatype="Int">` + list("ExternalWritable", "true") + `</Member>`), "", ""},
+		"the default of one":   {element(list("ExternalWritable", "true")), "", ""},
+		"an offset":            {use(`<Member Name="a" Datatype="Int">` + list("Offset", "16") + `</Member>`), "", ""},
+		"a member has its own": {`<Member Name="N" Datatype="Int">` + list("ExternalWritable", "false") + `</Member>`, "", ""},
+	} {
+		p := read(t, test.member)
+		if test.text == "" {
+			if len(p.Issues) != 0 {
+				t.Errorf("%s: %v", name, p.Issues)
+			}
+			continue
+		}
+		if len(p.Issues) != 1 || p.Issues[0].In != "B" || p.Issues[0].Member != test.at || p.Issues[0].Reason != project.ReasonAttribute || p.Issues[0].Text != test.text {
+			t.Errorf("%s: %+v", name, p.Issues)
+		}
+	}
+}
+
+// Invalid or excessive element-level restriction metadata must stop parsing,
+// rather than leave a partially understood project available to the generator.
+func TestArrayElementRestrictionErrors(t *testing.T) {
+	element := func(contents string) project.Input {
+		return xmlInput("array.xml", xmlBlock(`<Member Name="`+strings.Repeat("n", project.MaxName)+`" Datatype="Array[0..1] of Int"><Subelement Path="1"><AttributeList>`+contents+`</AttributeList></Subelement></Member>`))
+	}
+	if p, err := project.Read(element(`<IntegerAttribute Name="At">0</IntegerAttribute>`)); p != nil || !errors.Is(err, project.ErrSyntax) {
+		t.Errorf("ambiguous restriction metadata: %v", err)
+	}
+	in := element(strings.Repeat(`<BooleanAttribute Name="ExternalWritable">false</BooleanAttribute>`, 100))
+	if p, err := project.ReadWithin(len(in.Data), 1<<20, in); p != nil || !errors.Is(err, project.ErrLimit) {
+		t.Errorf("excessive restriction metadata: %v", err)
+	}
+}

@@ -1,0 +1,17 @@
+TYPE "UT_Joint"
+VERSION : 0.1
+   STRUCT
+      Target : LReal;
+      Actual { ExternalWritable := 'False'} : LReal;
+      "Max. speed" : UInt;
+      Tool : "UT_Tool";
+   END_STRUCT;
+END_TYPE
+
+TYPE "UT_Tool"
+VERSION : 0.1
+   STRUCT
+      Number : USInt;
+      Locked : Bool;
+   END_STRUCT;
+END_TYPE

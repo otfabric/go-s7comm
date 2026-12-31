@@ -6,14 +6,21 @@
 import "github.com/otfabric/go-s7comm/typed"
 ```
 
-Package typed reads values of a PLC project by name and as Go types. The code that package gen writes uses it:
+Package typed reads and writes values of a PLC project by name and as Go types. The code that package gen writes uses it:
 
 	speed, err := plc.MotorSpeed.Read(ctx, c) // float32
 	motor, err := plc.Motor.Read(ctx, c)      // plc.MotorDB, all of the data block
 
 Where a value lies was found out from the project when the code was generated. Classic S7comm has no names and no types, so nothing here can tell whether the controller runs that project. Block.Check compares the one thing that some CPUs tell, the length of a data block.
 
-This package only reads. It is experimental: its API may change in a minor release.
+A ReadOnly has no way to write. A Writable is there only for the values that somebody listed when the code was generated, and only in a data block that ends with a marker of its layout:
+
+	w := typed.NewWriter(c, authorize) // your function, called for each write
+	outcome, err := plc.DriveSetpointWritable.Write(ctx, w, 25.5)
+
+Every write compares the length of the data block and the marker first, and what is not known refuses. That shows that the layout fits. It is your function that says whether a write may be made, and the program of the PLC with its interlocks that keeps the process safe. Nothing here is a safety function.
+
+This package is experimental: its API may change in a minor release. Its writes were tried with simulators and not with a controller.
 
 ## Variables
 
@@ -30,6 +37,19 @@ var (
 	ErrUnverified = errors.New("typed: the length of the data block is not verified")
 	// ErrValue: bytes that are no value of their type. See ValueErrors.
 	ErrValue = errors.New("typed: not a value of the type")
+)
+```
+
+```go
+var (
+	// ErrMarker: the data block of the controller does not carry the marker of the
+	// layout that the code was made from.
+	ErrMarker = errors.New("typed: not the layout marker of the project")
+	// ErrNotAuthorized: the function of the Writer refused the write, or there is none.
+	ErrNotAuthorized = errors.New("typed: the write is not authorized")
+	// ErrUnresolved: nobody knows whether an earlier write of the value with this
+	// Writer was carried out. See Writer.Resolve.
+	ErrUnresolved = errors.New("typed: the outcome of an earlier write is unknown")
 )
 ```
 
@@ -71,6 +91,58 @@ Check asks the controller for the length of the data block and compares it with 
 The same length does not prove that it is the same block: another one can have it.
 
 Two answers can mean both. The length has 16 bits, so a block of 65,536 bytes cannot be verified, and nothing is sent for it. And every length that was recorded is even, so a controller may round an odd one up: one byte more than an odd length of the project is not verified. The recordings are of S7-300 CPUs. None shows what an S7-1200 or S7-1500 tells, or that it tells anything.
+
+#### func (Block) CheckMarker
+
+```go
+func (b Block) CheckMarker(ctx context.Context, c *client.Client) error
+```
+
+CheckMarker reads the layout marker at the end of the data block and compares it with the one of the project. It changes nothing.
+
+  - No error: the data block carries the marker of this layout. It is there because somebody loaded it, and it does not say which controller this is.
+  - ErrMarker: it carries none, one of another layout, or one of another version.
+  - ErrUnverified: it could not be read. The error also matches that of the client.
+  - ErrMapping: there can be no such data block, or none with a marker. Nothing was sent.
+
+### type Operation
+
+```go
+type Operation struct {
+	Name  string // in the PLC, as Writable.Name
+	Block Block
+	At    string // the byte and the bit in the data block, such as 6.0
+	Type  string // in the PLC, such as Real
+	Value any    // of the Go type
+}
+```
+
+Operation is a write that somebody has to authorize.
+
+### type Outcome
+
+```go
+type Outcome string
+```
+
+Outcome is what is known about a write.
+
+```go
+const (
+	// OutcomeAcknowledged: the controller reported success. It does not say that the
+	// value is still there, that the program of the PLC uses it, or that the process
+	// is in a safe state.
+	OutcomeAcknowledged Outcome = "acknowledged"
+	// OutcomeRefused: the controller rejected the write.
+	OutcomeRefused Outcome = "refused"
+	// OutcomeUnknown: the write was sent, and nothing says whether it was carried
+	// out. The error matches client.ErrOutcomeUnknown. Do not send it again before
+	// you know: see Writer.Resolve.
+	OutcomeUnknown Outcome = "unknown"
+	// OutcomeNotSent: no write was sent.
+	OutcomeNotSent Outcome = "not-sent"
+)
+```
 
 ### type ReadOnly
 
@@ -180,3 +252,99 @@ func (e ValueErrors) Unwrap() []error
 ```
 
 Unwrap returns ErrValue and the errors of the values.
+
+### type Writable
+
+```go
+type Writable[T any] struct {
+
+	// its type
+
+}
+```
+
+Writable is a value of an elementary type that can be written. Only generated code should make one: package gen has compared the place with the project, and found nothing there that restricts the value.
+
+#### func WritableMember
+
+```go
+func WritableMember[T, B any](block ReadOnly[B], at string, path ...any) Writable[T]
+```
+
+WritableMember returns a value in a data block that carries a layout marker. path has the names of members and the indexes of arrays on the way to it, as the PLC counts them. at is its place in the data block, which has to be the one that the path leads to.
+
+The layout has to be a verified one. The marker itself cannot be written.
+
+#### func (Writable[T]) Name
+
+```go
+func (w Writable[T]) Name() string
+```
+
+Name returns the name in the PLC, such as Motor.Axis\[1].Position.
+
+#### func (Writable[T]) ReadOnly
+
+```go
+func (w Writable[T]) ReadOnly() ReadOnly[T]
+```
+
+ReadOnly returns the same value for reading.
+
+#### func (Writable[T]) Write
+
+```go
+func (w Writable[T]) Write(ctx context.Context, wr *Writer, v T) (Outcome, error)
+```
+
+Write writes one value to the controller of the Writer. The error is nil only when the Outcome is OutcomeAcknowledged.
+
+Each call does this, in this order, and stops at the first thing that fails, with OutcomeNotSent:
+
+ 1. It encodes v. NaN, infinity, and what is no value of the type match ErrValue.
+ 2. It asks the function of the Writer: ErrNotAuthorized.
+ 3. It compares the length of the data block, as Block.Check does: ErrBlock, or ErrUnverified when the controller does not tell it, for whatever reason. The right length alone permits nothing.
+ 4. It compares the layout marker in the data block: ErrMarker, or ErrUnverified when it cannot be read.
+ 5. It sends one request with this value alone.
+
+Nothing is sent twice. After OutcomeUnknown every other write of the value with this Writer is refused with ErrUnresolved, until Writer.Resolve. That is a memory of this one Writer and no more: see NewWriter.
+
+What changes the data block between 4 and 5 is not seen. And no part of this says that the write is safe: that is for the program of the PLC and its interlocks.
+
+### type Writer
+
+```go
+type Writer struct {
+	// contains filtered or unexported fields
+}
+```
+
+Writer writes values to one controller. It is safe for concurrent use, and makes one write after the other. The zero Writer writes nothing.
+
+#### func NewWriter
+
+```go
+func NewWriter(c *client.Client, authorize func(context.Context, Operation) error) *Writer
+```
+
+NewWriter returns a Writer for a client. It calls authorize for every write, before anything is sent, and an error from it refuses the write. This is where a program decides whether this value may be written now: that the layout fits, which this package checks, does not say that. With a nil authorize nothing can be written.
+
+A Writer remembers the values with an unknown outcome, and it alone does. Another Writer, also one for the same client, knows nothing of them and writes. So does the same program after a restart. Make one Writer for each controller and keep it as long as the program runs. A program that must remember for longer has to do that itself.
+
+authorize runs on the goroutine of the write and holds up no other one. The checks of the data block come after it, so it can take its time, for example to ask somebody.
+
+#### func (Writer) Resolve
+
+```go
+func (w *Writer) Resolve(name string)
+```
+
+Resolve permits writes of a value again after one with an unknown outcome. Call it when you have found out what happened, for example from what the PLC reports. It checks nothing: a value that was read back can also be an old one that is equal, or one that the program of the PLC has set since.
+
+#### func (Writer) Unresolved
+
+```go
+func (w *Writer) Unresolved() []string
+```
+
+Unresolved returns the names of the values that had a write with an unknown outcome, sorted.

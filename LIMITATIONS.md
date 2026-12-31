@@ -36,7 +36,7 @@ Package `project` reads files and knows nothing else:
 - **Start values are text.** They are not decoded or checked against their type.
 - **Function blocks are left out**, and instance data blocks with them: one in a source file has no members, one in an XML file is among the issues only. The same holds for blocks of a type of the controller, such as `IEC_TIMER`.
 - **Constants** as array limits or string lengths have a value only when a tag table of the project gives it as a whole number, such as 40. Otherwise such an array is not taken apart.
-- **Comments.** Of a comment in several languages the first that is not empty is kept. Comments and attributes of single array elements are left out.
+- **Comments.** Of a comment in several languages the first that is not empty is kept. Comments of single array elements are left out. Their attributes, and those of a member of a type where the type is used, are not in the model; `Issues` has each one that restricts access.
 - **A block with know-how protection** gets no layout: an export shows its public interface only.
 - **A project is not a proof.** Nothing says that a controller runs what the files declare.
 - **Evidence.** The names, types and start values of 50 data blocks, and the 624 offsets of 29 of them with standard access, agree with [s7-ground-truth](testdata/project/README.md), whose sources its generator wrote. Three source files and 16 XML files of real projects, the latter of TIA Portal V16 and V18, are in the tests. The files of eight more public projects were read once and are not kept ([ADR 0001](docs/adr/0001-project-model.md)). They are of TIA Portal V15 to V21; the member format v2 of V14 SP1 is read by its description only. No export was made for this project.
@@ -45,14 +45,23 @@ Package `project` reads files and knows nothing else:
 
 Packages `gen` and `typed`:
 
-- **Read only.** No generated name has a write.
+- **Writes are experimental, and no controller has taken part.** They were tried with our own server, Snap7's and python-snap7's. How a CPU answers, whether it tells the length of a block, and whether a download keeps or replaces the marker is not known. They are not ready for production before somebody has tried them with real controllers under control. No such test is planned yet.
+- **Only what is listed can be written, one value at a time.** No data block, structure, array, string, character, date, time of day, hardware identifier or PLC tag. The list of what is needed is in [API.md](API.md#writes-from-generated-code).
+- **A controller has to tell the length of the data block.** One that does not gets no write, also when its answer is that it has no such service. S7-300 CPUs are recorded telling it; whether an S7-1200 or S7-1500 does is not known, so writes may be impossible there.
+- **Writes need an export in XML.** Only that says whether a data block is part of a safety program. One from a source file (`.db`) is refused, and so is every block whose language is not `DB`. This rests on what Siemens documents about the prefix `F_`; no export of a safety program was there to test with.
+- **What the checks before a write cannot see:**
+  - *A change between the check and the write.* The marker is read in one request and the value is written in the next one. A project that is loaded in between is not seen.
+  - *A marker that nobody renewed.* Two members of one type change places, the data block keeps its length, and its old marker stays. No new code can be made from that project, but a program that was built before writes to the wrong place (`TestSameLengthRevision` shows it). Renew the marker with each change of the data block.
+  - *A repeated write.* After an unknown outcome the `Writer` that sent the write refuses the value. Another `Writer`, the program after a restart, and the functions of `client` know nothing of it (`TestNewWriterForgets` shows it).
+  - *The wrong controller.* Two machines with one project have one marker.
+  - *Harm.* A value that fits its type can still be the wrong one. The checks are no safety function and replace no interlock in the PLC.
 - **It cannot know the controller.** Classic S7comm has no names and no types. A controller with another project answers with other bytes, and they decode to wrong values without an error. `typed.Block.Check` finds another length of the data block, where the CPU tells it. Its answer is known from S7-300 CPUs only; an odd length and one of 65,536 bytes may stay unverified ([API.md](API.md#gen-and-typed)).
 - **Data blocks with optimized access cannot be read**: classic S7comm does not address them.
 - **A `computed` offset is a claim of the rules** in package `project`; its limits are under [Project files](#project-files).
 - **Whole data blocks and their members have names, single elements and members of structures have none.** An array or a structure is read as a whole.
 - **PLC tags of a structure**, and addresses past the process image (`:P`), get no name.
-- **No batch.** Each `Read` is a call of its own; `Client.ReadItems` puts several places into one request.
-- **Evidence.** The 511 values of the 24 data blocks with a layout that the kept code has are read from Snap7's server, from python-snap7's and from our own. The servers hold bytes and know no types, so this shows places and decoding, and not what a CPU does. No controller took part.
+- **No batch.** Each `Read` is a call of its own; `Client.ReadItems` puts several places into one request. Each `Write` takes three requests, so it is for set points and commands, and not for fast control.
+- **Evidence of reads.** The 511 values of the 24 data blocks with a layout that the kept code has are read from Snap7's server, from python-snap7's and from our own. The servers hold bytes and know no types, so this shows places and decoding, and not what a CPU does. No controller took part.
 
 ## Decision points: what has none
 

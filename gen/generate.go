@@ -50,6 +50,12 @@ type Options struct {
 	// A name with a point, a bracket or a quotation mark in it is in quotation marks:
 	// Motor."a.b". An entry for which there is nothing is an error.
 	Rename map[string]string
+	// Writable are the values that the code can also write, each with its full name,
+	// such as Motor.Speed, Motor.Limits.High or Motor.Axis[1].Position. Nothing is
+	// there by itself, and there is no pattern. One that cannot be written is an
+	// error with the reason, ErrNotWritable. That is every one of a source file (.db).
+	// See the package documentation.
+	Writable []string
 	// Size is the most bytes that the code can have; DefaultSize when it is 0.
 	Size int
 }
@@ -69,6 +75,8 @@ type Value struct {
 	Name  string // in the PLC: a block, a block and a member of it, or a tag
 	Go    string
 	State project.State // how its place is known: computed, verified or given
+	// Writable: this name writes the value. The one that reads it is another.
+	Writable bool
 }
 
 // Omitted is a data block, a tag or a member that has no typed name. Its type may be
@@ -121,6 +129,9 @@ func Generate(p *project.Project, m *project.Manifest, o Options) (*Code, error)
 			}
 		}
 	}
+	if err := g.writables(o.Writable, blocks); err != nil {
+		return nil, err
+	}
 	for _, b := range blocks {
 		if err := g.block(b); err != nil {
 			return nil, err
@@ -156,6 +167,9 @@ type block struct {
 	decl   *project.DataBlock
 	layout *project.Layout
 	typ    *project.Type
+
+	writable []target
+	places   map[string]project.Offset // of each value, by its path; set for one to write
 }
 
 // structure is a Go type.
@@ -215,7 +229,7 @@ func (g *generator) value(name, goName, source string, state project.State) erro
 	if err := g.scope.add(goName, name); err != nil {
 		return err
 	}
-	g.out.Values = append(g.out.Values, Value{name, goName, state})
+	g.out.Values = append(g.out.Values, Value{Name: name, Go: goName, State: state})
 	g.values.WriteString(source)
 	return g.take(len(source))
 }
@@ -267,7 +281,7 @@ func (g *generator) block(b *block) error {
 		}
 	}
 	g.values.WriteString(")\n")
-	return nil
+	return g.writes(b, v)
 }
 
 func (g *generator) tag(t *project.Tag) error {

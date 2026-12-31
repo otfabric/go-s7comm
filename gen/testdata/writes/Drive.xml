@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Blocks.GlobalDB ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="Static">
+    <Member Name="Setpoint" Datatype="Real" />
+    <Member Name="Ramp" Datatype="Real" />
+    <Member Name="Enable" Datatype="Bool" />
+    <Member Name="Reset" Datatype="Bool" />
+    <Member Name="Status" Datatype="Struct">
+      <AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>
+      <Member Name="Running" Datatype="Bool" />
+      <Member Name="Hours" Datatype="DInt" />
+      <Member Name="Last" Datatype="Struct">
+        <Member Name="Fault" Datatype="Int" />
+      </Member>
+    </Member>
+    <Member Name="Axis" Datatype="Array[1..2] of &quot;UT_Joint&quot;" />
+    <Member Name="Grid" Datatype="Array[0..1, -1..1] of Int" />
+    <Member Name="Hold" Datatype="Time"><StartValue>T#5s</StartValue></Member>
+    <Member Name="Name" Datatype="String[6]" />
+    <Member Name="LayoutMarker" Datatype="Array[0..4] of DWord">
+      <AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>
+      <Subelement Path="0"><StartValue>16#53374D01</StartValue></Subelement>
+      <Subelement Path="1"><StartValue>16#310C25D9</StartValue></Subelement>
+      <Subelement Path="2"><StartValue>16#ED898D74</StartValue></Subelement>
+      <Subelement Path="3"><StartValue>16#F49876CF</StartValue></Subelement>
+      <Subelement Path="4"><StartValue>16#39E3FD13</StartValue></Subelement>
+    </Member>
+  </Section>
+</Sections></Interface>
+      <MemoryLayout>Standard</MemoryLayout>
+      <Name>Drive</Name>
+      <Number>20</Number>
+      <ProgrammingLanguage>DB</ProgrammingLanguage>
+    </AttributeList>
+  </SW.Blocks.GlobalDB>
+</Document>

@@ -5,7 +5,7 @@
 **Status:** draft
 **Previous release:** v0.28.0
 
-Minor release: Go code from a Siemens project (milestone M2.5, reads). Every function of v0.28.0 behaves as before.
+Minor release: Go code from a Siemens project (milestone M2.5). Every function of v0.28.0 behaves as before, with one addition to what `project` reports, under Changed.
 
 ### Added
 
@@ -13,12 +13,17 @@ Minor release: Go code from a Siemens project (milestone M2.5, reads). Every fun
 - **What cannot be read is listed with the reason,** in `Code.Omitted` and at the end of the file: data blocks with optimized access or know-how protection, types and limits that are not known, blocks without a number, tags without a usable address.
 - **Package `typed`** (experimental) is what generated code reads with. `ReadOnly.Read` returns a Go type; bytes that are no value of their type are errors with their names, beside all other values. `Block.Check` compares the length of a data block with that of the project, and tells a match, a mismatch (`ErrBlock`) and what is not known (`ErrUnverified`) apart.
 
-There is no write in either package.
+- **Writes from generated code** (experimental, tried with simulators only, not for production). `gen.Options.Writable` lists single values by name; nothing can be written by itself, and a value that the project restricts, at whatever level, is an error (`gen.ErrNotWritable`). The data block has to end with a marker of its layout, whose values `gen.Marker` computes and a person enters in TIA Portal. `typed.Writable.Write` asks a function of the program for permission, compares the length and that marker before each write, sends one request, and returns one of four outcomes. What is not known refuses: a controller that does not tell the length, and a data block from a source file (`.db`), which does not say whether it is part of a safety program; an export in XML does. After an unknown outcome that `Writer` refuses the value until `Writer.Resolve`; another one does not know of it. `typed.Block.CheckMarker` only reads. The rules, and what they cannot prevent, are in [ADR 0004](docs/adr/0004-writes-from-generated-code.md).
+
+### Changed
+
+- **Package `project`: more in `Project.Issues`.** Attributes that restrict access and that a file gives for a member of a type where the type is used, or for one element of an array, were left out without a word. Each is now an issue. The model has them no more than before.
 
 ### Tests
 
 - 511 values of 24 data blocks of s7-ground-truth, read with generated code from Snap7's server, python-snap7's and our own, equal to the values of that set. No controller took part.
-- Kept code of three projects; code of five exports of real projects compiles; `FuzzGenerate`.
+- Writes with generated code to the same three servers, with every bit of the data block compared after each. No refused write sends a Write Var job. Two revisions of a project with data blocks of one length.
+- Kept code of four projects; code of five exports of real projects compiles; `FuzzGenerate`, `FuzzWritable`.
 
 ---
 

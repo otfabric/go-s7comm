@@ -94,7 +94,7 @@ go-s7comm/
 ├── server/            In-memory S7 server for tests (setup, Read Var, Write Var)
 ├── project/           Offline reader for TIA Portal exports (data blocks, types, tags)
 ├── gen/               Offline generator: Go types and typed names from a project
-├── typed/             What generated code reads values with
+├── typed/             What generated code reads and writes values with
 ├── plus/              Module of its own, experimental: S7commPlus sessions over TLS (no reads yet)
 ├── interop/           Build-tagged (`-tags=interop`) Snap7 black-box tests
 ├── internal/capture/  Reader for the recorded captures (tests only)
@@ -294,7 +294,9 @@ speed, err := plc.MotorSpeed.Read(ctx, c) // float32
 motor, err := plc.Motor.Read(ctx, c)      // plc.MotorDB, the whole data block
 ```
 
-Generated code reads and does not write. A data block with optimized access has no offsets, so it gets a type and no name to read it with; the file lists what was left out and why. The code says what the project declares, and cannot say what the controller runs. See [API.md](API.md#gen-and-typed).
+Generated code reads. It also writes the values that you list one by one, when the project is an export in XML, the data block carries a marker of its layout, the controller tells the length that fits, and your program permits each write. That is experimental and was tried with simulators only; it is no safety function. See [Writes from generated code](API.md#writes-from-generated-code).
+
+A data block with optimized access has no offsets, so it gets a type and no name to read it with; the file lists what was left out and why. The code says what the project declares, and cannot say what the controller runs. See [API.md](API.md#gen-and-typed).
 
 ## Test server
 

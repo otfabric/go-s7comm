@@ -20,9 +20,9 @@ import (
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
 
 // serve starts a simulator with data blocks, and returns a client of it.
-func serve(t *testing.T, pdu int, blocks []Block) (*server.Server, *client.Client) {
+func serve(t *testing.T, config server.Config, blocks []Block) (*server.Server, *client.Client) {
 	t.Helper()
-	srv, err := server.New(server.Config{MaxPDUSize: pdu})
+	srv, err := server.New(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestTruth(t *testing.T) {
 		blocks, values := 0, 0
 		current, old := Blocks(t, "../..")
 		for _, set := range [][]Block{current, old} {
-			_, c := serve(t, pdu, set)
+			_, c := serve(t, server.Config{MaxPDUSize: pdu}, set)
 			for _, b := range set {
 				b.Compare(t.Context(), t, c)
 				blocks, values = blocks+1, values+b.Values
@@ -101,7 +101,7 @@ func TestCompareFails(t *testing.T) {
 		b = current[0]
 		b.Image, b.leaves = bytes.Clone(image), append([]leaf(nil), b.leaves...)
 		tc.change()
-		_, c := serve(t, 480, []Block{b})
+		_, c := serve(t, server.Config{}, []Block{b})
 		f := &failures{TB: t}
 		b.Compare(context.Background(), f, c)
 		if f.n != tc.want {
