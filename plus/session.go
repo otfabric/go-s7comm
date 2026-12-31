@@ -36,6 +36,11 @@ const (
 
 	keepAliveInterval = 10 * time.Second
 	keepAliveCount    = 3
+
+	// writeGrace is what a request that is being written gets after its context
+	// has ended. Without it, a cancel that falls together with a write would
+	// end a session in which nothing is wrong.
+	writeGrace = 100 * time.Millisecond
 )
 
 // Info describes an open session.
@@ -57,17 +62,26 @@ type Info struct {
 // than one goroutine.
 //
 // A session does not reconnect. It ends when Close is called, when the
-// connection is lost, or when the CPU sends something that is not expected.
+// connection is lost, or when the CPU sends something that is not expected,
+// such as a reply with another number or function than that of the request. It
+// also ends when the context of a call ends and its request cannot be written,
+// because the CPU does not read.
 type Session struct {
 	log          *slog.Logger
 	closeTimeout time.Duration
+	writeGrace   time.Duration
 	transport    *tsduConn
 	tls          *tls.Conn // nil until the CPU has agreed to start TLS
 	info         Info
 
-	// Only the goroutine that opens the session uses these, and after it the
-	// one call of Close that does the work.
+	in *wire.Reader // of what arrives under TLS
+
+	// turn is held by whoever has a request under way, up to its reply.
+	turn chan struct{}
+	// These belong to whoever has the turn. Until the session is open that is
+	// the goroutine that opens it. reads counts the requests that read.
 	sequence uint16
+	reads    uint32
 	id       uint32
 
 	reading sync.WaitGroup
@@ -82,8 +96,10 @@ type Session struct {
 
 // exchange is a request that waits for its reply.
 type exchange struct {
-	sequence uint16
-	reply    chan wire.Response // has room for the one reply
+	function  wire.Function
+	sequence  uint16
+	reply     chan wire.Response // has room for the one reply
+	abandoned bool               // nobody waits any more; whoever receives the reply gives the turn back
 }
 
 // Dial connects to the CPU at address, a host or an IP address with an
@@ -160,8 +176,10 @@ func open(ctx context.Context, conn net.Conn, cfg Config) (*Session, error) {
 	s := &Session{
 		log:          cfg.Logger,
 		closeTimeout: cfg.CloseTimeout,
+		writeGrace:   writeGrace,
 		transport:    newTSDUConn(iso),
 		done:         make(chan struct{}),
+		turn:         make(chan struct{}, 1),
 	}
 	// From here on the end of ctx closes the connection, and that ends
 	// whatever step is waiting.
@@ -192,16 +210,16 @@ func (s *Session) open(ctx context.Context, cfg Config) (Stage, error) {
 	if err := conn.HandshakeContext(ctx); err != nil {
 		return StageTLS, s.handshakeError(err)
 	}
-	s.tls = conn
+	s.tls, s.in = conn, wire.NewReader(conn, maxMessage)
 	state := conn.ConnectionState()
 	s.info = Info{Certificate: state.PeerCertificates[0], TLSVersion: state.Version, CipherSuite: state.CipherSuite}
 	s.reading.Go(s.read)
 
-	version, err := s.create()
+	version, err := s.create(ctx)
 	if err != nil {
 		return StageCreate, err
 	}
-	return StageSetup, s.setup(version)
+	return StageSetup, s.setup(ctx, version)
 }
 
 // startTLS asks the CPU, in the clear, to start TLS.
@@ -267,8 +285,8 @@ func (s *Session) handshakeError(err error) error {
 }
 
 // create creates the session object and returns the version to set it up with.
-func (s *Session) create() ([]byte, error) {
-	payload, _, err := s.request(wire.FuncCreateObject, wire.Version1, wire.CreateSession)
+func (s *Session) create(ctx context.Context) ([]byte, error) {
+	payload, _, err := s.request(ctx, wire.FuncCreateObject, wire.Version1, wire.CreateSession)
 	if err != nil {
 		return nil, err
 	}
@@ -282,8 +300,8 @@ func (s *Session) create() ([]byte, error) {
 }
 
 // setup sends the version of the session back, which completes it.
-func (s *Session) setup(version []byte) error {
-	_, value, err := s.request(wire.FuncSetMultiVariables, wire.Version2, func(seq uint16) []byte {
+func (s *Session) setup(ctx context.Context, version []byte) error {
+	_, value, err := s.request(ctx, wire.FuncSetMultiVariables, wire.Version2, func(seq uint16) []byte {
 		return wire.SetupSession(seq, s.id, version)
 	})
 	if err == nil && value != 0 {
@@ -304,41 +322,97 @@ func (s *Session) fragmentSize() int {
 	return s.transport.unit - tpktHeader - tlsOverhead - frameSizes
 }
 
-// request sends a request under TLS and waits for its reply, or for the end of
-// the session. It returns the payload and the return value in it.
-func (s *Session) request(f wire.Function, version byte, build func(uint16) []byte) ([]byte, wire.ReturnValue, error) {
-	x := &exchange{sequence: s.next(), reply: make(chan wire.Response, 1)}
+// request sends a request under TLS and waits for its reply, for the end of
+// the session or for the end of ctx. It returns the payload and the return
+// value in it. Requests from several goroutines go one after the other.
+//
+// A request whose ctx ends is on its way all the same, and there is nothing
+// that calls it back. Its reply is dropped when it comes, and the next request
+// waits for that. When it could not even be written, the session ends.
+func (s *Session) request(ctx context.Context, f wire.Function, version byte, build func(uint16) []byte) ([]byte, wire.ReturnValue, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	select {
+	case s.turn <- struct{}{}:
+	case <-s.done:
+		return nil, 0, s.Err()
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	}
+	x := &exchange{function: f, sequence: s.next(), reply: make(chan wire.Response, 1)}
 	s.mu.Lock()
 	s.pending = x
 	s.mu.Unlock()
-	for _, frame := range wire.Frames(version, build(x.sequence), s.fragmentSize()) {
-		if _, err := s.tls.Write(frame); err != nil {
-			s.end(readError(err)) // unless the reader has seen a better reason
-			return nil, 0, s.Err()
+	if err := s.write(ctx, wire.Frames(version, build(x.sequence), s.fragmentSize())); err != nil {
+		s.end(readError(err)) // unless there was a better reason before
+		if ended := ctx.Err(); ended != nil {
+			return nil, 0, fmt.Errorf("%w, and with it the session: %w", ended, s.Err())
 		}
-	}
-	reply, ok := s.wait(x)
-	if !ok {
 		return nil, 0, s.Err()
 	}
+	reply, err := s.wait(ctx, x)
+	if err != nil {
+		return nil, 0, err // the turn is over with the session, or with the late reply
+	}
+	<-s.turn
 	value, err := accepted(f, reply)
 	return reply.Payload, value, err
 }
 
-// wait returns the reply to x, or false when the session ends without it.
-func (s *Session) wait(x *exchange) (wire.Response, bool) {
+// errHalfWritten ends a session whose CPU does not read.
+var errHalfWritten = fmt.Errorf("%w by this side: the context of a request ended while the CPU did not take it, "+
+	"and nothing can follow a request that may be half written", ErrDisconnected)
+
+// write sends the frames of a request. When ctx ends and they are not through
+// writeGrace later, it ends the session.
+func (s *Session) write(ctx context.Context, frames [][]byte) error {
+	written := make(chan struct{})
+	defer close(written)
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-written:
+		case <-time.After(s.writeGrace):
+			s.end(errHalfWritten)
+		}
+	})
+	defer stop()
+	for _, frame := range frames {
+		if _, err := s.tls.Write(frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// wait returns the reply to x, or the reason why there is none.
+func (s *Session) wait(ctx context.Context, x *exchange) (wire.Response, error) {
 	select {
 	case reply := <-x.reply:
-		return reply, true
+		return reply, nil
 	case <-s.done:
+	case <-ctx.Done():
+		s.mu.Lock()
+		x.abandoned = s.pending == x
+		s.mu.Unlock()
+		if x.abandoned {
+			return wire.Response{}, ctx.Err()
+		}
+		// The reply is there already. Either it is handed over, or it was a
+		// wrong one and ends the session.
+		select {
+		case reply := <-x.reply:
+			return reply, nil
+		case <-s.done:
+		}
 	}
 	// The CPU may have replied and then ended the connection. The reply was
 	// handed over before the end, so it is there now, or never.
 	select {
 	case reply := <-x.reply:
-		return reply, true
+		return reply, nil
 	default:
-		return wire.Response{}, false
+		return wire.Response{}, s.Err()
 	}
 }
 
@@ -360,9 +434,8 @@ func accepted(f wire.Function, reply wire.Response) (wire.ReturnValue, error) {
 
 // read receives everything that the CPU sends under TLS, until the session ends.
 func (s *Session) read() {
-	r := wire.NewReader(s.tls, maxMessage)
 	for {
-		m, err := r.Next()
+		m, err := s.in.Next()
 		if err != nil {
 			s.end(readError(err))
 			return
@@ -389,9 +462,18 @@ func (s *Session) receive(m wire.Message) error {
 	s.mu.Lock()
 	x := s.pending
 	s.pending = nil
+	abandoned := x != nil && x.abandoned
 	s.mu.Unlock()
+	s.in.SetLimit(maxMessage)
 	if x == nil || x.sequence != reply.Sequence {
 		return fmt.Errorf("%w: reply to %s, number %d, that nothing waits for", ErrProtocol, reply.Function, reply.Sequence)
+	}
+	if x.function != reply.Function && !reply.Function.IsError() {
+		return fmt.Errorf("%w: reply to %s in place of %s, with its number %d", ErrProtocol, reply.Function, x.function, reply.Sequence)
+	}
+	if abandoned {
+		<-s.turn
+		return nil
 	}
 	x.reply <- reply
 	return nil
@@ -444,6 +526,8 @@ func (s *Session) Err() error {
 	return s.err
 }
 
+// Close ends whatever Browse is doing, after the request that is under way.
+//
 // Close asks the CPU to delete the session, closes the connection and waits
 // until nothing of the session runs any more. It takes at most
 // Config.CloseTimeout. Whether the CPU did delete the session is only logged:
@@ -463,7 +547,7 @@ func (s *Session) Close() error {
 		if s.id != 0 && s.Err() == nil {
 			// The number is the first one of the counter for requests that
 			// change something, as S7CommPlusDriver counts.
-			_, _, err := s.request(wire.FuncDeleteObject, wire.Version2, func(seq uint16) []byte {
+			_, _, err := s.request(context.Background(), wire.FuncDeleteObject, wire.Version2, func(seq uint16) []byte {
 				return wire.DeleteSession(seq, s.id, 1)
 			})
 			s.log.Debug("s7commplus: session deleted", "error", err)

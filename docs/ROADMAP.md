@@ -62,7 +62,7 @@ State of 2026-12-31. M1 is closed with v0.28.0, which also has M2.1 to M2.3.
 | M0 | Baseline, references, ADRs 0001 to 0003 | The repository of the harness is renamed to s7comm-interop, and the change is merged there. Its release v0.10.0 has the images under the new names, and this repository pins them. The image of our own server is published under the new name since v0.28.0, go-otfp uses the new name ([go-otfp PR 59](https://github.com/otfabric/go-otfp/pull/59)), and the engineering inventory has it. Closed |
 | M1 | 1.1 to 1.5. The clients of Snap7 and python-snap7 pass against our server with the published images of harness v0.10.0, on amd64 and arm64 | Closed. A client of a third lineage (the last part of 1.4) follows by itself |
 | M2 | 2.1, 2.2, 2.3; 2.4 in s7commctl, released with v0.15.0 on 2026-12-30; 2.5a and 2.5b, with v0.29.0; 2.5c merged in s7commctl. With v0.30.0: start values as bytes, internal until M3 uses them; the grammar of XML exports from Siemens' schemas; every type of STEP 7 V20 in [one list](DATA-TYPES.md) that the code is tested against. Writes are experimental and were tried with simulators only | Release of 2.5c in s7commctl; a test of writes with real controllers; SIMATIC SD (2.6) |
-| M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture. Slice 1, the session over TLS, in module [plus](../plus/README.md), without a test on a CPU | Slice 2, browsing. It runs beside the classic work and waits for none of it |
+| M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture. Slice 1, the session over TLS, and slice 2, browsing names and types, in module [plus](../plus/README.md), without a test on a CPU | Slice 3, reads. It runs beside the classic work and waits for none of it |
 | M3 | [ADR 0005](adr/0005-digital-twin.md), accepted 2026-12-31 | All four steps |
 | M4 to M6 | | not started |
 
@@ -128,7 +128,8 @@ A first check was made for this plan: a calculator written after Siemens' pages 
 | Slice | State |
 |---|---|
 | 1, session | In module [plus](../plus/README.md), which stays experimental, tested with the server of s7commplus-python and the corpus of s7commplus-lean, and with no CPU. Open: what [its README](../plus/README.md#not-settled) lists, and the suite in the harness |
-| 2 to 6 | not started |
+| 2, browsing | In the same module: names, types and settings, checked with seven recorded replies of one CPU, whose TLS context is not known, and with the same server and corpus; with no CPU. Open: what the README lists |
+| 3 to 6 | not started |
 
 ## M3: the twin
 

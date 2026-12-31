@@ -123,10 +123,13 @@ The client of [module plus](plus/README.md) against the test server of [s7commpl
 | Unknown authority, another name, another digest | refused, `plus.ErrCertificate` |
 | A server without TLS. It says yes to the start of TLS and ends the connection at the first record | refused, `plus.ErrDisconnected` |
 | The server killed while a session is open | the session ends, `plus.ErrDisconnected` |
+| Browsing a data block that the server declares, with 16 scalar types, String and WString; a function block, a function and an object of an unknown class by name | pass |
+| Browsing a data block without a type, and the areas, which the server does not have | refused, and in the result with the return value |
+| Browsing arrays, structures and a user-defined type. The server cannot declare them: it replays types that were recorded from one CPU, a 1512C-1 PN; whether they came over TLS is not known ([provenance](plus/internal/wire/testdata/s7commplus-python/README.md)) | pass |
 
-Run on 2026-12-30 on linux/arm64 with `make plus-interop`; `interop.yml` repeats it on linux/amd64 and linux/arm64 for every pull request.
+Run on 2026-12-31 on linux/arm64 with `make plus-interop`; `interop.yml` repeats it on linux/amd64 and linux/arm64 for every pull request.
 
-**What it does not show.** The server is an emulator for the tests of its own client. It does not look at what the request that creates the session has in it, and accepts any form of the request that deletes it. It shares its origin with the other public implementations. No CPU took part, and there is no recorded TLS session of one.
+**What it does not show.** The server is an emulator for the tests of its own client. It does not look at what the request that creates the session has in it, and accepts any form of the request that deletes it. Replayed types show that the client asks for them as the server expects, and nothing more about the types. For long replies the server is set to split them into frames of 900 octets: by itself it sends one COTP data unit that is larger than the 1,024 octets it has agreed to, and go-cotp refuses that. It shares its origin with the other public implementations, so passing against it is interoperability and not independent evidence. No CPU took part, and there is no recorded TLS session of one.
 
 ## Our own server (not a peer)
 

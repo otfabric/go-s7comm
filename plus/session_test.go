@@ -139,7 +139,7 @@ func (p *cpu) sendHex(s string) { p.send(unhex(s)) }
 func message(version byte, f wire.Function, seq uint16, payload string) []byte {
 	b := binary.BigEndian.AppendUint16([]byte{0x32, 0, 0}, uint16(f))
 	b = append(binary.BigEndian.AppendUint16(append(b, 0, 0), seq), 0)
-	return wire.Frames(version, append(b, unhex(payload)...), 0xFFFF)[0]
+	return bytes.Join(wire.Frames(version, append(b, unhex(payload)...), 0xFFFF), nil)
 }
 
 func (p *cpu) reply(r request, payload string) {
@@ -890,17 +890,17 @@ func TestReplyThenEnd(t *testing.T) {
 // The same without a connection: both are there before the wait begins. Go
 // picks one of them at random, so it takes some rounds to see both.
 func TestWaitPrefersReply(t *testing.T) {
-	s := &Session{done: make(chan struct{})}
+	s := &Session{done: make(chan struct{}), err: ErrDisconnected}
 	close(s.done)
 	x := &exchange{reply: make(chan wire.Response, 1)}
 	for range 100 {
 		x.reply <- wire.Response{Sequence: 7}
-		if reply, ok := s.wait(x); !ok || reply.Sequence != 7 {
-			t.Fatalf("%+v, %t", reply, ok)
+		if reply, err := s.wait(t.Context(), x); err != nil || reply.Sequence != 7 {
+			t.Fatalf("%+v, %v", reply, err)
 		}
 	}
-	if reply, ok := s.wait(x); ok {
-		t.Errorf("a reply that was not sent: %+v", reply)
+	if reply, err := s.wait(t.Context(), x); err != ErrDisconnected {
+		t.Errorf("a reply that was not sent: %+v, %v", reply, err)
 	}
 }
 

@@ -17,9 +17,10 @@ What go-s7comm does not do, or does only partly. API behaviour is in [API.md](AP
 
 It is in a module of its own, [plus](plus/README.md), which is experimental and has only a part of it:
 
-- **Sessions only.** Module `plus` opens a session, keeps it and closes it. It does not browse, read, write or log in with a password.
+- **Sessions and browsing only.** Module `plus` opens a session, keeps it and closes it, and lists names and types in it. It does not read or write values, or log in with a password.
+- **Browsing has gaps**, and its result names them: arrays of function block instances come without their dimensions. The names of user-defined types, and offsets, are not in the result at all ([evidence for each element](plus/README.md#evidence-for-browsing)).
 - **TLS only.** When a CPU does not start TLS, or uses a session key, the opening fails with an error that says what was observed, not what the CPU supports. The session-key kind will not be added ([ADR 0002](docs/adr/0002-s7commplus-profile.md)).
-- **No CPU, no recording.** It was not tested with a CPU, and no recorded TLS session of one is available. There is no specification of Siemens either. It rests on public implementations that go back largely to one origin, so their agreement is weak evidence ([what each part rests on](plus/README.md#what-this-rests-on)).
+- **No CPU, no recorded session.** It was not tested with a CPU, and no recorded TLS session of one is available. For browsing there are seven replies of one CPU, which another project recorded and cut; whether they came over TLS is not known. There is no specification of Siemens either. It rests on public implementations that go back largely to one origin, so their agreement is weak evidence ([what each part rests on](plus/README.md#what-this-rests-on)).
 - **Not settled:** the form of the request that deletes a session, on which the sources disagree; whether a CPU ends a session that is quiet for long, since no source has a keep-alive message; empty COTP data units, which end the session ([details](plus/README.md#not-settled)).
 
 ## Project files

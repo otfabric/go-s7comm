@@ -4,9 +4,13 @@
 //
 // It is experimental: its API and its behaviour may change in any version.
 //
-// It has the session only: it connects, starts TLS, checks the certificate of
-// the CPU, creates the session, keeps it and closes it. It does not browse,
-// read or write.
+// It opens a session: it connects, starts TLS, checks the certificate of the
+// CPU, creates the session, keeps it and closes it. In a session it browses:
+// Session.Browse gives the names, types and settings of the data blocks and of
+// the tags. It does not read or write values.
+//
+// What Browse does not understand, or what the CPU refuses, is in its result
+// with the reason, in a field Err. It is not guessed and not left out.
 //
 // TLS is the only kind of session. When the CPU does not start TLS, or sends a
 // frame that is protected with a session key, the opening fails with
@@ -20,6 +24,8 @@
 //
 // Siemens has published no specification of S7commPlus. This package was
 // tested with a test server and with cases for its decoders, both from other
-// projects. It was not tested with a CPU, and no recorded TLS session of a CPU
-// was available. The README says what each part rests on.
+// projects, which share their ancestry, and with seven recorded replies of one
+// CPU that one of them has published. Whether those came over TLS is not known.
+// It was not tested with a CPU, and no recorded TLS session of a CPU was
+// available. The README says what each part rests on.
 package plus

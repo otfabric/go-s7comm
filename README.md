@@ -95,7 +95,7 @@ go-s7comm/
 ├── project/           Offline reader for TIA Portal exports (data blocks, types, tags)
 ├── gen/               Offline generator: Go types and typed names from a project
 ├── typed/             What generated code reads and writes values with
-├── plus/              Module of its own, experimental: S7commPlus sessions over TLS (no reads yet)
+├── plus/              Module of its own, experimental: S7commPlus sessions over TLS, browsing (no reads yet)
 ├── interop/           Build-tagged (`-tags=interop`) Snap7 black-box tests
 ├── internal/capture/  Reader for the recorded captures (tests only)
 ├── internal/gentest/  Kept generated code and its comparison with s7-ground-truth (tests only)
