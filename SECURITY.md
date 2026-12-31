@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in `go-s7comm`, please report it responsibly.
+If you discover a security vulnerability in `go-s7comm`, or in its module [plus](plus/README.md) (`github.com/otfabric/go-s7comm/plus`), please report it responsibly.
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
@@ -10,7 +10,7 @@ Instead, please email **security@otfabric.io**, or open a private advisory on Gi
 
 - A description of the vulnerability
 - Steps to reproduce the issue, ideally a minimal program or test
-- The affected version(s)
+- The affected version(s), and which module: go-s7comm has the tags `vX.Y.Z`, plus the tags `plus/vX.Y.Z`
 - Any potential impact you've identified
 
 We will acknowledge your report within 48 hours and aim to provide a fix or mitigation within 7 days for critical issues.
@@ -21,6 +21,10 @@ We will acknowledge your report within 48 hours and aim to provide a fix or miti
 |---------|-----------|
 | Latest release | Yes |
 | Older releases | Best effort |
+
+This holds for each of the two modules. Module `plus` is experimental: a fix comes with its next version, which may change its API.
+
+Reports of what a real controller did with module `plus` are [no vulnerability reports](plus/README.md#reports-from-a-controller), and are public: do not send passwords, keys, recordings of a login or contents of a project there.
 
 ## Security Considerations
 
@@ -41,7 +45,7 @@ In module `plus`, the security of the connection and access to the CPU are two t
 | Connection | Is the traffic protected by TLS, and was the certificate of the other end checked | `plus.Session.Info`, with `CertificateChecked` | What the CPU allows this client |
 | Access | Which access level does the CPU advertise for this session | `plus.Session.Access` | Who the CPU is, whether anybody is in between, or what it does allow in fact |
 
-The module does not log in, has no field for a password and does not try another way when a CPU wants a login. "Full access" in `plus.Session.Access` means that the CPU says it has no protection, and so asks nobody for a password.
+The module only reads. It does not log in, has no field for a password and does not try another way when a CPU wants a login. The certificate of the CPU is checked by default: without `plus.Config.RootCAs` or `plus.Config.PinnedSHA256` there is no session, unless `plus.Config.InsecureAcceptAnyCertificate` says that anybody may be at the other end. [Tests hold these properties](plus/README.md#what-is-held-by-tests). "Full access" in `plus.Session.Access` means that the CPU says it has no protection, and so asks nobody for a password.
 
 ### The Test Server
 

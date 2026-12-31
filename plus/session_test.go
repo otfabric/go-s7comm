@@ -97,6 +97,7 @@ type cpu struct {
 	raw    *tsduConn
 	stream net.Conn // raw, or the TLS connection over it
 	in     *wire.Reader
+	last   wire.Function // of the request before
 }
 
 type request struct {
@@ -113,10 +114,15 @@ func (p *cpu) read() (request, error) {
 	if err != nil {
 		return request{}, err
 	}
-	return request{
+	r := request{
 		m.Version, wire.Function(binary.BigEndian.Uint16(m.Data[3:])), binary.BigEndian.Uint16(m.Data[7:]),
 		binary.BigEndian.Uint32(m.Data[9:]), m.Data[13], m.Data[14:],
-	}, nil
+	}
+	if err := inScope(p.last, r); err != nil {
+		p.t.Error(err) // in every test that has a CPU
+	}
+	p.last = r.function
+	return r, nil
 }
 
 // expect reads a request, which must be f.
@@ -173,6 +179,12 @@ func startCPU(t *testing.T, tpdu int, script func(*cpu)) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)
+	acceptCPU(t, l, tpdu, script)
+	return l.Addr().String()
+}
+
+// acceptCPU runs script for the next connection to l, and closes l after the test.
+func acceptCPU(t *testing.T, l net.Listener, tpdu int, script func(*cpu)) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		conn, err := l.Accept()
@@ -189,7 +201,6 @@ func startCPU(t *testing.T, tpdu int, script func(*cpu)) string {
 		script(&cpu{t: t, raw: raw, stream: raw, in: wire.NewReader(raw, 1<<20)})
 	})
 	t.Cleanup(func() { _ = l.Close(); wg.Wait() })
-	return l.Addr().String()
 }
 
 func waitDone(t *testing.T, s *Session) {

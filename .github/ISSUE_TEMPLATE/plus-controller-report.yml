@@ -1,0 +1,102 @@
+name: Module plus with a real controller
+description: What happened when you tried S7commPlus (module plus) with an S7-1200 or S7-1500
+title: "plus: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Module plus is experimental and was never tested with a real CPU by this project, so any result helps, also "the session does not open". One form for each CPU and firmware.
+
+        **This page is public.** Do not send passwords, a recording of a login, certificates with their keys, TLS key logs, contents or names of a project, addresses, serial numbers, or names of people, companies or plants. Look through every text before you paste it.
+
+        [What to run, and what to send](https://github.com/otfabric/go-s7comm/blob/main/plus/README.md#reports-from-a-controller). To report a vulnerability, see [SECURITY.md](https://github.com/otfabric/go-s7comm/blob/main/SECURITY.md) instead.
+  - type: checkboxes
+    id: allowed
+    attributes:
+      label: The controller
+      options:
+        - label: I am allowed to test this controller.
+          required: true
+        - label: It is not in production and controls nothing.
+          required: true
+        - label: This report has no passwords, no project contents, no addresses and no names.
+          required: true
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU
+      description: The type and the order number.
+      placeholder: CPU 1512C-1 PN, 6ES7 512-1CK01-0AB0
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      placeholder: V2.9.4
+    validations:
+      required: true
+  - type: input
+    id: tia
+    attributes:
+      label: Version of TIA Portal that the project was made with
+      placeholder: V19 Update 2
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of module plus, and of Go
+      placeholder: plus v0.1.0, go1.26.0 linux/amd64
+    validations:
+      required: true
+  - type: dropdown
+    id: access
+    attributes:
+      label: Access level that is set in the project
+      description: The level without a password. This module does not log in, so please do not send one.
+      options:
+        - Full access (no protection)
+        - Read access
+        - HMI access
+        - No access (complete protection)
+        - Another one, or users and roles (please say which below)
+        - I do not know
+    validations:
+      required: true
+  - type: dropdown
+    id: secure
+    attributes:
+      label: Is "only secure PG/PC and HMI communication" switched on?
+      options:
+        - "Yes"
+        - "No"
+        - I do not know
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of the example "report"
+      description: It has no names and no values of the project. An error of the connection can have an address in it, which you should take out.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: worked
+    attributes:
+      label: What worked
+      description: Opening, browsing, reading. For values, say which data types you read and what you compared them with, such as a watch table.
+  - type: textarea
+    id: failed
+    attributes:
+      label: What failed, or was wrong
+      description: The error as it is, without names of the project. A wrong value without an error is the most important thing that you can report.
+  - type: dropdown
+    id: recording
+    attributes:
+      label: Could you make a recording?
+      description: Please do not attach one. We answer here first, with what is needed and how to clean it.
+      options:
+        - "No"
+        - Yes, from a laboratory and with a project made for it

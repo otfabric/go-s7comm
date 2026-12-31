@@ -1,16 +1,19 @@
 # go-s7comm/plus
 
-Sessions with S7-1200 and S7-1500 CPUs over S7commPlus, in Go. A module of its own beside [go-s7comm](../README.md), which speaks classic S7comm:
+**Experimental, and not ready for production.** Its API and behaviour may change in any version. It was never tested with a real CPU, only with recorded replies, a simulator and tests of its own.
+
+This module opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus, in Go. It is a module of its own beside [go-s7comm](../README.md), which speaks classic S7comm:
 
 ```sh
 go get github.com/otfabric/go-s7comm/plus
 ```
 
-**What it does today:** it opens a session over TLS, checks the certificate of the CPU, keeps the session and closes it. In a session it browses the names, types and settings of data blocks and tags, reads values of data blocks by their names, and reports the access level that the CPU advertises. It does not write, [log in](#access), subscribe, or read tags. What is next is in [ADR 0002](../docs/adr/0002-s7commplus-profile.md).
+- **It only reads.** It opens a session over TLS, checks the certificate of the CPU, browses the names, types and settings of data blocks and tags, reads values of data blocks by their names, and reports the access level that the CPU advertises. No request that it can send writes a value, or starts, stops or loads anything ([how that is held](#what-is-held-by-tests)).
+- **It does not** [log in](#access), subscribe, read tags, or fall back to anything else when a session over TLS cannot be opened.
+- **What it rests on is weak.** Siemens has published no specification of S7commPlus. We know of no public recording of a whole TLS session of a CPU, and the public implementations go back largely to one origin. [Every feature with its evidence, and what is missing](../docs/FEATURE-STATUS.md#module-plus-s7commplus), has recorded replies, the simulator and real controllers in columns of their own; [What this rests on](#what-this-rests-on) goes through the parts.
+- **Do you have a CPU to try it with?** That is what this version is for: [Reports from a controller](#reports-from-a-controller).
 
-**It is experimental.** The API and the behaviour may change in any version, and none is released yet.
-
-**It was never tested with a real CPU,** only with recorded replies, a simulator and tests of its own. Siemens has published no specification of S7commPlus, and we know of no public recording of a whole TLS session of a CPU: there are four replies that are said to be from one. Read [what this rests on](#what-this-rests-on) before you use it.
+[Release notes](RELEASE.md) · [Errors](#which-cpus) · [Access levels and login](ACCESS.md) · [Security](../SECURITY.md#s7commplus-the-connection-and-access-to-the-cpu) · what is next: [ADR 0002](../docs/adr/0002-s7commplus-profile.md)
 
 ## Use
 
@@ -383,18 +386,62 @@ None of those is evidence of its own for reading either.
 - **Empty COTP data units.** Several S7 clients skip units without data as a keep-alive. go-cotp refuses them, so one would end the session. No recording with one is known.
 - **Values that are refused.** Arrays of numbers of variable length, arrays of eight octets for each element, and packed structures are not read. If the reply that opens a session has one, `Dial` fails with `ErrProtocol`.
 
-### Reports and recordings from a CPU
+## What is held by tests
 
-A report is welcome, whatever it says: the order number and firmware, the version of TIA Portal, and the error. Leave out addresses, names and serial numbers.
+These are properties of the module, and a change that breaks one fails a test:
 
-So is a recorded session, as a fixture for the tests, under these conditions:
+| Property | Test |
+|---|---|
+| Seven functions of the protocol can be sent. Three read. The other four start TLS, create the session, complete it and delete it. The one that could write a value, SetMultiVariables, is sent once in a session, with the session itself and its attribute 306 as the address | `TestRequestsThatCanBeSent` and `TestSetupSessionAddress` against the source of the encoders. `inScope` in [scope_test.go](scope_test.go) looks at every request that the CPU of the tests receives, in all of them |
+| No exported function writes a value | `TestExportedFunctions` has the whole list |
+| The certificate is checked unless `InsecureAcceptAnyCertificate` is set. A `Config` that says nothing about it is refused before anything is sent | `TestCertificateCheckIsTheDefault`, `TestCertificateRefused`; `TestWarningWithoutCheck` for the warning in the log |
+| There is no field, option or function for a password | `TestNoPasswordAndNoWrite` has all fields of `Config` |
+| When a session cannot be opened, nothing more is sent and no second connection is made. The module does not import classic S7comm | `TestNothingElseIsTried`, `TestNothingElseIsTriedWithoutAccess`, `TestDependencies` |
+
+They show what this module does. They show nothing about what a CPU does with it.
+
+## Reports from a controller
+
+**We ask for them.** This module was released before any test with a real CPU, so that it can get some. If you have a CPU that you may use for it, please say what happened, whatever it was. "The session does not open" is worth as much as "it works", and a wrong value without an error is worth the most.
+
+**Which CPU.** Only one that you are allowed to test, that is not in production and controls nothing: on a desk or in a laboratory, best with a project made for this. The module writes no value and does not start, stop or load anything. But it does create a session in the CPU and delete it, and it asks as fast as the CPU answers. What that does to a CPU under load is not known.
+
+**What to do**
+
+1. Run [the example "report"](example_report_test.go), with the certificate authority of the project or a pinned certificate. It prints how the CPU names itself, its access level, what it listed, and each reason why something is missing. It prints no names and no values of the project.
+2. Read some variables by name, as in `ExampleSession_Read`, and compare them with a watch table in TIA Portal. Members of structures, elements of arrays, and dates and times are the least tested.
+3. Fill in [the form](https://github.com/otfabric/go-s7comm/issues/new?template=plus-controller-report.yml).
+
+**What to send:** the CPU with its order number, the firmware, the version of TIA Portal, the access level that is set in the project, the version of this module, what worked, and what failed with its error.
+
+**What not to send:** passwords, or a recording of a login; certificates with their keys, TLS key logs; contents or names of a project; addresses, serial numbers; names of people, companies or plants. The issues are public. If a secret did get out, replace it: deleting the text does not take it back.
+
+### What becomes of a report
+
+It gets a line here, with a link to the issue, marked **reported by a user, not checked by us**. It does not change the column "Real controller" in the [matrix](../docs/FEATURE-STATUS.md#module-plus-s7commplus), nor any other statement here about what works. Only what this project has checked itself does, and then it says how that was done.
+
+| CPU and firmware | TIA Portal | Version | Access level | What was reported | State |
+|---|---|---|---|---|---|
+| none yet | | | | | |
+
+### Recordings
+
+A recorded session would be the first public one over TLS that we know of, and could be a fixture for the tests. **Do not attach one to an issue.** Say in the form that you could make one, and wait for the answer. The conditions are:
 
 - **From a laboratory.** A CPU that controls nothing, with a project made for the recording, and nobody's production data in it. Do not record a plant for this.
 - **Authorized.** You may record the device, and whoever owns the recording agrees that it is published under a licence that this repository can use.
-- **Sanitized.** What is needed are the S7commPlus messages after TLS was removed, not the network traffic. Take out names, addresses, serial numbers and texts of the project, and say what was changed.
-- **Without secrets.** Do not send passwords, password hashes, private keys, certificates with their keys, TLS key logs or session keys, and nothing that is used in production, encrypted or not. Do not record a login: such a recording needs an arrangement of its own with the maintainer first, because it holds what is needed to guess the password ([what it could be for](ACCESS.md#what-would-reopen-the-login)). Decrypt on your side, and use a certificate and a project that you throw away afterwards.
+- **Without secrets.** No passwords, password hashes, private keys, certificates with their keys, TLS key logs or session keys, and nothing that is used in production, encrypted or not. Decrypt on your side, and use a certificate and a project that you throw away afterwards.
+- **Without a login.** Such a recording holds what is needed to guess the password. It needs an arrangement of its own with the maintainer first ([what it could be for](ACCESS.md#what-would-reopen-the-login)).
+- **Clean.** What is needed are the S7commPlus messages after TLS was removed, as hexadecimal text, and not the network traffic: a capture file also has addresses of the network and the hardware, times, and other traffic.
 
-Open an issue that describes the recording first, without attaching it. If a secret did get out, replace it: deleting the file does not take it back.
+To clean it:
+
+1. Best have nothing to clean: names such as `Block1` and `Value1` in the project, no comments, and a device name that says nothing.
+2. Replace a text by another one with as many octets. The messages have lengths in them, and would not be readable otherwise. This holds for names, comments, values of texts, and serial numbers.
+3. Then look for the old texts in the result, as UTF-8 and as UTF-16, and for the addresses as text and as octets.
+4. Write down what was changed, and that the rest is as it was recorded.
+
+This module has no function that records. We can say in the issue what fits your case.
 
 ## Limits on what a CPU can send
 

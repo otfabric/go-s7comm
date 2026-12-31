@@ -29,4 +29,6 @@ Add a fuzz target for any new decoder of untrusted input.
 2. Add tests, including error paths.
 3. Update [API.md](API.md), [ERRORS.md](ERRORS.md) and [LIMITATIONS.md](LIMITATIONS.md) when behaviour changes, and add a section to [RELEASE.md](RELEASE.md) for user-visible changes.
 
+Did you try module [plus](plus/README.md) (S7commPlus) with a real controller? [Please report what happened](plus/README.md#reports-from-a-controller): what to send, and what not.
+
 Report security issues as described in [SECURITY.md](SECURITY.md), not in public issues.

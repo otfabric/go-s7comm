@@ -1,6 +1,6 @@
 name: Release
 
-run-name: Release (${{ inputs.bump }}) from ${{ github.ref_name }}
+run-name: Release ${{ inputs.module }} (${{ inputs.bump }}) from ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
@@ -14,6 +14,17 @@ on:
           - minor
           - major
         default: patch
+      module:
+        description: >-
+          The module to release: go-s7comm (tags vX.Y.Z), or the nested module
+          plus, S7commPlus (tags plus/vX.Y.Z, notes in plus/RELEASE.md). Each
+          has its own version, and a run tags one of them only.
+        required: true
+        type: choice
+        options:
+          - go-s7comm
+          - plus
+        default: go-s7comm
 
 permissions:
   contents: write
@@ -23,6 +34,34 @@ jobs:
     uses: otfabric/.github/.github/workflows/go-package-release.yml@v3.10.0
     with:
       bump: ${{ inputs.bump }}
-      release-name-prefix: go-s7comm
+      module-dir: ${{ inputs.module == 'plus' && 'plus' || '.' }}
+      release-name-prefix: ${{ inputs.module == 'plus' && 'go-s7comm/plus' || 'go-s7comm' }}
       update-major-tag: false
     secrets: inherit
+
+  # GitHub calls the newest release "latest", whatever its module. That name is for
+  # go-s7comm, so it goes back to its highest version. Also after a run that failed:
+  # the release may be there already.
+  latest:
+    name: Latest stays with go-s7comm
+    needs: release
+    if: ${{ !cancelled() && inputs.module == 'plus' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft or .prerelease | not) | .tag_name' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          test -n "$tag"
+          gh release edit "$tag" --latest --repo "$GITHUB_REPOSITORY"
+          for _ in 1 2 3 4 5; do
+            now=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [ "$now" = "$tag" ]; then echo "latest is $tag"; exit 0; fi
+            sleep 3
+          done
+          echo "::error::latest is $now and not $tag"
+          exit 1
