@@ -210,9 +210,14 @@ func (s *Session) Browse(ctx context.Context) (*Program, error) {
 	return p, nil
 }
 
-// failed is the error of a call that sends more than one request.
+// failed is the error of a call that sends more than one request. When the session is
+// over by now, that comes first, and what the CPU answered before it is kept.
 func (s *Session) failed(ctx context.Context, call string, err error) error {
-	return fmt.Errorf("s7commplus: %s: %w", call, s.endOr(ctx, err))
+	end := s.endOr(ctx, err)
+	if (isRefusal(err) || isAnswer(err) || errors.Is(err, ErrEmptyProgram)) && !errors.Is(end, err) {
+		end = fmt.Errorf("%w; before that: %w", end, err)
+	}
+	return fmt.Errorf("s7commplus: %s: %w", call, end)
 }
 
 // endOr returns why the session ended, and not the refusal of one object that came

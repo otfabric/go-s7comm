@@ -870,6 +870,32 @@ func TestEndOr(t *testing.T) {
 	}
 }
 
+// The session can end after the last answer and before the call returns. The error has
+// both then, whatever the answer was, and says nothing twice.
+func TestFailedKeepsTheAnswer(t *testing.T) {
+	p := ints(1)
+	s := opened(t, slow(), p.serve)
+	refusal := &RefusedError{Request: "first"}
+	answers := map[string]error{"refusal": refusal, "login": loginNeeded(refusal), "nothing": ErrEmptyProgram, "limit": ErrLimit, "protocol": ErrProtocol}
+	for name, answer := range answers {
+		if got := s.failed(t.Context(), "read", answer); got.Error() != "s7commplus: read: "+answer.Error() || !errors.Is(got, answer) {
+			t.Errorf("open, %s: %v", name, got)
+		}
+	}
+	_ = s.Close()
+	for name, answer := range answers {
+		got := s.failed(t.Context(), "read", answer)
+		if want := "s7commplus: read: " + s.Err().Error() + "; before that: " + answer.Error(); got.Error() != want || !errors.Is(got, answer) || !errors.Is(got, s.Err()) {
+			t.Errorf("ended, %s: %v; want %s", name, got, want)
+		}
+	}
+	for name, end := range map[string]error{"the end itself": s.Err(), "with the answer": fmt.Errorf("%w; before that: %w", s.Err(), refusal)} {
+		if got := s.failed(t.Context(), "read", end); got.Error() != "s7commplus: read: "+end.Error() {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
 // A member can have more than one thing that is missing, or no name.
 func TestBrowseMembersNotComplete(t *testing.T) {
 	refusedType := "0c000000 11223344 15 0ac0 08 0000 0000 00000000 00000000 e9030000" + strings.Repeat("00", 88) // an array of instances

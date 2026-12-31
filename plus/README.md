@@ -76,7 +76,7 @@ When the CPU refuses to say, or answers with something that is no level, there i
 | `Browse`: some types refused, `AccessNone`; others came and are not understood | none | refused: `ErrAuthenticationRequired`, `RefusedError`; the others: `ErrProtocol` or `ErrLimit` | yes |
 | `Browse`: no block and no tag | `ErrEmptyProgram`; with it the first `RefusedError` and the first `ErrProtocol`, if any; `ErrAuthenticationRequired` at `AccessNone` | as above | yes |
 | `Browse`: the list of the blocks refused | `RefusedError`; `ErrAuthenticationRequired` at `AccessNone` | | no |
-| Refused, and `ctx` or the session ended during the request for the level | that of `ctx` or of the session, and the first `RefusedError` | what was found before it | yes, but none without the list of the blocks |
+| Refused, and `ctx` ended during the request for the level, or the session during it or before the call returned | that of `ctx` or of the session, and the first `RefusedError` | what was found before it | yes, but none without the list of the blocks |
 | Any of these at another level, or at one that is not known | as above, without `ErrAuthenticationRequired` | as above, without it | as above |
 | Refused, and something good beside it | none | `RefusedError`. The level is not asked for: `Session.Access` gives it | yes |
 
