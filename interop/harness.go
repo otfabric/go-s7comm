@@ -17,10 +17,10 @@ import (
 	"time"
 )
 
-// Multi-arch index digests for s7comm-interop v0.10.0.
+// Multi-arch index digests for s7comm-interop v0.11.0.
 const (
-	defaultNativeImage = "ghcr.io/otfabric/s7comm-interop-native@sha256:6d991a5d72c42a5b69d4b432e0b44e3b9637094c41b4b4ad610afaf4bcc08e3d"
-	defaultPythonImage = "ghcr.io/otfabric/s7comm-interop-python@sha256:19008ac7c99848bfd53673dc186989f17ed9c0f652b9139c591588156a9f45f2"
+	defaultNativeImage = "ghcr.io/otfabric/s7comm-interop-native@sha256:37b0040d9461d2cc5436f459555dfff64d17044aea31f60929af5aaac5fd820f"
+	defaultPythonImage = "ghcr.io/otfabric/s7comm-interop-python@sha256:f60430b735d4814f32ccc7a6ecfee03917aef313ad5f1f425c9b98788d18dbc2"
 )
 
 type serverEndpoint struct {

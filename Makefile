@@ -8,9 +8,9 @@
 # Parent otfabric/go.work may pin older modules; isolate toolchain commands.
 export GOWORK := off
 
-# Pinned s7comm-interop v0.10.0 multi-arch index digests (override to test other builds).
-SNAP_INTEROP_NATIVE_IMAGE ?= ghcr.io/otfabric/s7comm-interop-native@sha256:6d991a5d72c42a5b69d4b432e0b44e3b9637094c41b4b4ad610afaf4bcc08e3d
-SNAP_INTEROP_PYTHON_IMAGE ?= ghcr.io/otfabric/s7comm-interop-python@sha256:19008ac7c99848bfd53673dc186989f17ed9c0f652b9139c591588156a9f45f2
+# Pinned s7comm-interop v0.11.0 multi-arch index digests (override to test other builds).
+SNAP_INTEROP_NATIVE_IMAGE ?= ghcr.io/otfabric/s7comm-interop-native@sha256:37b0040d9461d2cc5436f459555dfff64d17044aea31f60929af5aaac5fd820f
+SNAP_INTEROP_PYTHON_IMAGE ?= ghcr.io/otfabric/s7comm-interop-python@sha256:f60430b735d4814f32ccc7a6ecfee03917aef313ad5f1f425c9b98788d18dbc2
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)

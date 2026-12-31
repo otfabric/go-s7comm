@@ -339,7 +339,7 @@ Useful targets:
 
 ## Interop tests
 
-Black-box tests against both [s7comm-interop](https://github.com/otfabric/s7comm-interop) v0.10.0 servers (native Snap7 and pure-Python), using the full canonical fixture matrix. Servers listen on host ports **1102** (native), **2102** (python) and **2103** (python-snap7's own handlers); rack/slot is **0/2**.
+Black-box tests against both [s7comm-interop](https://github.com/otfabric/s7comm-interop) v0.11.0 servers (native Snap7 and pure-Python), using the full canonical fixture matrix. Servers listen on host ports **1102** (native), **2102** (python) and **2103** (python-snap7's own handlers); rack/slot is **0/2**.
 
 ```sh
 make interop

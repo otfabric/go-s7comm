@@ -4,14 +4,14 @@ Evidence that go-s7comm works with S7 implementations it does not contain. Nothi
 
 ## Peers
 
-Both peers run from [s7comm-interop](https://github.com/otfabric/s7comm-interop) v0.10.0 (formerly snap7-interop; container contract 1.2, fixture schema 1.1.0), as multi-arch images pinned by digest in the [Makefile](Makefile) and [.github/workflows/interop.yml](.github/workflows/interop.yml).
+Both peers run from [s7comm-interop](https://github.com/otfabric/s7comm-interop) v0.11.0 (formerly snap7-interop; container contract 1.2, fixture schema 1.1.0), as multi-arch images pinned by digest in the [Makefile](Makefile) and [.github/workflows/interop.yml](.github/workflows/interop.yml).
 
 | Peer | Implementation | Image digest |
 |---|---|---|
-| native | Snap7 1.4.3 from its official repository, [davenardella/snap7](https://github.com/davenardella/snap7) at `30f37da3114024a71ba93f7fd855c680b97a406f`, unmodified | `ghcr.io/otfabric/s7comm-interop-native@sha256:6d991a5d72c42a5b69d4b432e0b44e3b9637094c41b4b4ad610afaf4bcc08e3d` |
-| python | python-snap7 3.9.0, its own engine in Python, no libsnap7 | `ghcr.io/otfabric/s7comm-interop-python@sha256:19008ac7c99848bfd53673dc186989f17ed9c0f652b9139c591588156a9f45f2` |
+| native | Snap7 1.4.3 from its official repository, [davenardella/snap7](https://github.com/davenardella/snap7) at `30f37da3114024a71ba93f7fd855c680b97a406f`, unmodified | `ghcr.io/otfabric/s7comm-interop-native@sha256:37b0040d9461d2cc5436f459555dfff64d17044aea31f60929af5aaac5fd820f` |
+| python | python-snap7 3.9.1, its own engine in Python, no libsnap7 | `ghcr.io/otfabric/s7comm-interop-python@sha256:f60430b735d4814f32ccc7a6ecfee03917aef313ad5f1f425c9b98788d18dbc2` |
 
-Upstream versions are from s7comm-interop `versions.yaml` at v0.10.0.
+Upstream versions are from s7comm-interop `versions.yaml` at v0.11.0.
 
 ## Results
 
@@ -44,7 +44,7 @@ Upstream versions are from s7comm-interop `versions.yaml` at v0.10.0.
 
 `TestSnapInteropTypedItems` adds what the fixtures leave out: DINT writes, a REAL array over two requests, eight bits of one byte and random typed items, written with `WriteItems`, compared as bytes with `ReadDB`, and read back with `ReadItems`. It passes on both peers.
 
-Recorded: a local `make interop` against the published v0.10.0 images (linux/arm64) on 2026-12-30: all 22 fixtures and the typed items passed on both peers. CI repeats it on linux/amd64 and linux/arm64 for every pull request.
+Recorded: a local `make interop` against the published v0.11.0 images (linux/arm64) on 2026-12-31: all 22 fixtures and the typed items passed on both peers. CI repeats it on linux/amd64 and linux/arm64 for every pull request.
 
 ### Generated code
 
@@ -130,9 +130,11 @@ Run on 2026-12-30 on linux/arm64 with `make plus-interop`; `interop.yml` repeats
 
 ## Our own server (not a peer)
 
-s7comm-interop publishes go-s7comm's own `server` package behind the same contract as `ghcr.io/otfabric/s7comm-interop-otfabric` (adapter `otfabric`, `independentEngine: false`), built from the latest go-s7comm release. The manual **Self-interop** workflow runs this repository's client against its `:latest` and logs the digest. A pass there shows that the client and a released server of this library agree on the wire; it is not independent verification and adds nothing to the results above. Some fixture steps differ on purpose, listed in `knownDifferences` in [interop/runner.go](interop/runner.go), by item for a multi-item step. The server answers a write to a read-only area with `0x03` (write-protected, the Siemens code, and what a recorded S7-1200 sends), where both peers send `0x0A`: step 1 of `read-only-reject` and items 1 and 2 of `multi-item-read-only`. The released server does not serve the block functions, so `block-list` is unsupported; since v0.28.0 it can, once the harness's adapter gives it the blocks. s7comm-interop classifies it as an intentional difference ([COMPATIBILITY.md](https://github.com/otfabric/s7comm-interop/blob/main/docs/COMPATIBILITY.md#write-to-a-read-only-area-0x03-and-0x0a)); the codes are compared in [ERRORS.md](ERRORS.md#refused-access-item-codes-and-header-errors).
+s7comm-interop publishes go-s7comm's own `server` package behind the same contract as `ghcr.io/otfabric/s7comm-interop-otfabric` (adapter `otfabric`, `independentEngine: false`), built from the latest go-s7comm release. The manual **Self-interop** workflow runs this repository's client against its `:latest` and logs the digest. A pass there shows that the client and a released server of this library agree on the wire; it is not independent verification and adds nothing to the results above. Some fixture steps differ on purpose, listed in `knownDifferences` in [interop/runner.go](interop/runner.go), by item for a multi-item step. The server answers a write to a read-only area with `0x03` (write-protected, the Siemens code, and what a recorded S7-1200 sends), where both peers send `0x0A`: step 1 of `read-only-reject` and items 1 and 2 of `multi-item-read-only`. s7comm-interop classifies it as an intentional difference ([COMPATIBILITY.md](https://github.com/otfabric/s7comm-interop/blob/main/docs/COMPATIBILITY.md#write-to-a-read-only-area-0x03-and-0x0a)); the codes are compared in [ERRORS.md](ERRORS.md#refused-access-item-codes-and-header-errors).
 
-Last run, 2026-12-30: Self-interop ([run 52828792045](https://github.com/otfabric/go-s7comm/actions/runs/52828792045)), the client of v0.28.0 against `s7comm-interop-otfabric:v0.28.0` (`sha256:bea098e584c09c620237591ddc117b2a71223b1e4b931fb66d43fa68d65bf74f`): all 22 fixtures passed with the differences above, none skipped. s7comm-interop's Own stack run of the same image ([run 52828140619](https://github.com/otfabric/s7comm-interop/actions/runs/52828140619), references of harness v0.10.0): 19 pass and 3 known differences against each reference. Images up to v0.27.0 have the name `snap7-interop-otfabric`.
+Last run, 2026-12-31: Self-interop **failed** ([run 52980699275](https://github.com/otfabric/go-s7comm/actions/runs/52980699275)), the client of v0.30.0 against `s7comm-interop-otfabric:v0.30.0` (`sha256:63f07ee3222d768e8ef5a17751f90fa76b99d15381af7c653f37550b14b89d7d`). Everything passed but the writes of generated code, which were refused: the adapter in that image does not give the server its data blocks, so a client is not told their length, and without that such a write is not sent. The adapter is fixed in harness v0.11.0. An image is not replaced, so the one of the next go-s7comm release is the first that has it; until then `block-list` fails there too, because it is no longer listed as a difference.
+
+Last run that passed, 2026-12-30: Self-interop ([run 52828792045](https://github.com/otfabric/go-s7comm/actions/runs/52828792045)), the client of v0.28.0 against `s7comm-interop-otfabric:v0.28.0` (`sha256:bea098e584c09c620237591ddc117b2a71223b1e4b931fb66d43fa68d65bf74f`): all 22 fixtures passed with the differences above and `block-list`, which that image refuses; none skipped. s7comm-interop's Own stack run of the same image ([run 52828140619](https://github.com/otfabric/s7comm-interop/actions/runs/52828140619), references of harness v0.10.0): 19 pass and 3 known differences against each reference. Images up to v0.27.0 have the name `snap7-interop-otfabric`.
 
 ## Reproduce
 
