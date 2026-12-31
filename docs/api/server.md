@@ -740,3 +740,29 @@ func (s *Server) Write(area Area, db, start int, data []byte) error
 ```
 
 Write changes an area from the host side; ReadOnly does not apply.
+
+#### func (Server) WriteSpans
+
+```go
+func (s *Server) WriteSpans(spans ...Span) error
+```
+
+WriteSpans writes several spans from the host side as one step, in their order: no request and no Read has a part of them. ReadOnly does not apply. All spans are checked before one byte is written, so with an error nothing is changed; the error matches ErrUnknownArea or ErrOutOfRange and has the index of the span.
+
+The lock is the one of Write and of a Write Var job. It is held for as long as it takes to check and copy the spans, and no code of the application runs meanwhile, so WriteSpans may be called from every hook. With Config.OnWrite a Write Var job applies its items one by one, and WriteSpans can come between two of them. The slices of the spans are read until WriteSpans returns, and not kept.
+
+### type Span
+
+```go
+type Span struct {
+	Area  Area
+	DB    int // the number for AreaDB, and ignored otherwise
+	Start int
+	Data  []byte
+	// Mask has the bits of Data that are written, and is as long as Data. The others keep
+	// the value that they have. A nil Mask writes all of them.
+	Mask []byte
+}
+```
+
+Span is bytes to write at a place of an area, for [Server.WriteSpans](#func-server-writespans).

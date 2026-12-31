@@ -128,6 +128,8 @@ The number of values that `Project.Variables` gives is not limited, because type
 
 Package `twin` serves the memory of a [test server](#the-test-server), so the same rules hold: bind it to loopback or an isolated network. By default every client can connect and write; `Options.Server` has `Admit` and the other decision points. The start values of a project are readable for each client, also those that an engineer did not mean to show. Write protection of a data block is a behaviour of the simulation and no access control. What a project can make it allocate is bounded by `twin.Limits` ([API.md](API.md#twin)); the bytes of all data blocks are added up before there is memory for one, and what `twin.New` lists ends at a number of entries and of bytes. The time grows with the bytes of the data blocks: a full 16 MiB of nothing but `Bool` takes some seconds.
 
+A scenario is input like a project. `ParseScenario` checks its size before it reads, counts values, signals and points as they come, and builds nothing deeper than the format. A number that no `float64` comes near to is refused before anything is worked out with its exponent. A short file can ask for much: 45,000 points for one long `WString` are 1 MB of text and 1.5 GB of values. `Limits.ScenarioBytes` ends that in `New`. `Limits.Steps` ends a call of `Advance` with too many steps before the clock moves, `Values` and `Bytes` bound one step, and `Events` the events that wait. The functions of steps are code of your program: nothing here protects from them.
+
 ### Limits on what a peer can send
 
 What one call of the client accepts from its peer, where the limit is enforced, and the test that asserts it. An answer or a list past a limit is refused with an error that matches `ErrProtocolFailure`.

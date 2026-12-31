@@ -487,7 +487,7 @@ func float(s string, size int) (float64, error) {
 	if err != nil || strings.Trim(s, "0123456789+-.eE") != "" {
 		return 0, ErrForm
 	}
-	f, err := strconv.ParseFloat(s, size)
+	f, err := Float(s, size)
 	switch {
 	case errors.Is(err, strconv.ErrRange):
 		return 0, ErrRange

@@ -113,7 +113,7 @@ func (r *reader) startsOf(ix index, t Type, starts []StartValue) (startIndex, er
 	var out startIndex
 	for k := range starts {
 		s, twice := &starts[k], false
-		of, ok := r.p.find(ix, t, s.steps)
+		of, _, ok := r.p.find(ix, t, s.steps)
 		if ok {
 			twice = out.add(s.steps, k)
 		}
@@ -310,9 +310,10 @@ func (t *Type) single() bool { return t.Kind == KindElementary && len(t.Dimensio
 // index finds members by name. It is made for each list of members once.
 type index map[*Member]map[string]int
 
-func (ix index) member(ms []Member, name string) *Member {
+// member returns the number of a member, or -1.
+func (ix index) member(ms []Member, name string) int {
 	if len(ms) == 0 {
-		return nil
+		return -1
 	}
 	names, ok := ix[&ms[0]]
 	if !ok {
@@ -323,9 +324,9 @@ func (ix index) member(ms []Member, name string) *Member {
 		ix[&ms[0]] = names
 	}
 	if i, ok := names[fold(name)]; ok {
-		return &ms[i]
+		return i
 	}
-	return nil
+	return -1
 }
 
 // membersOf returns the members of a structure or user-defined type.
@@ -338,20 +339,21 @@ func (p *Project) membersOf(t *Type) []Member {
 	return t.Members
 }
 
-// find returns the type of what the steps lead to in a variable of type t, and gives the
-// steps the numbers of their elements.
-func (p *Project) find(ix index, t Type, steps []step) (Type, bool) {
+// find returns the type of what the steps lead to in a variable of type t, with the member
+// that is declared for it, or nil, and gives the steps the numbers of their elements.
+func (p *Project) find(ix index, t Type, steps []step) (Type, *Member, bool) {
+	var m *Member
 	for k := range steps {
 		s := &steps[k]
 		if s.name == "" {
 			if len(s.index) != len(t.Dimensions) {
-				return t, false
+				return t, nil, false
 			}
 			s.at = 0
 			for i, n := range s.index {
 				d := t.Dimensions[i]
 				if d.Text != "" || n < d.Low || n > d.High {
-					return t, false
+					return t, nil, false
 				}
 				s.at = s.at*(d.High-d.Low+1) + n - d.Low // below MaxElements
 			}
@@ -359,15 +361,17 @@ func (p *Project) find(ix index, t Type, steps []step) (Type, bool) {
 			continue
 		}
 		if len(t.Dimensions) > 0 {
-			return t, false
+			return t, nil, false
 		}
-		m := ix.member(p.membersOf(&t), s.name)
-		if m == nil {
-			return t, false
+		ms := p.membersOf(&t)
+		i := ix.member(ms, s.name)
+		if i < 0 {
+			return t, nil, false
 		}
+		m = &ms[i]
 		t = m.Type
 	}
-	return t, true
+	return t, m, true
 }
 
 // StartFrom says where the start value of a variable comes from.

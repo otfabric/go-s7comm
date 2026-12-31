@@ -5,7 +5,7 @@
 **Status:** draft
 **Previous release:** v0.30.0
 
-Minor release: a simulated controller made from a Siemens project, for tests of programs that talk to one. It is the first of four steps of [ADR 0005](docs/adr/0005-digital-twin.md). The API has additions only. The client, the server and `typed` behave as before. Package `project` has a fix for platforms with 32 bits, and `project` and `gen` report more: see Fixed and Changed.
+Minor release: a simulated controller made from a Siemens project, for tests of programs that talk to one. It has the first two of four steps of [ADR 0005](docs/adr/0005-digital-twin.md). The API has additions only. The client, the server and `typed` behave as before. Package `project` has a fix for platforms with 32 bits, and `project` and `gen` report more: see Fixed and Changed.
 
 **It is a simulator and no PLC runtime:** it runs no PLC program and does not do what PLCSIM does. A write that works with it is no evidence that a real controller accepts it.
 
@@ -18,7 +18,14 @@ Minor release: a simulated controller made from a Siemens project, for tests of 
   - an identity that says "Simulated PLC", unless the program sets another.
 - **Strict by default.** A start value that is not understood makes no twin, and `ErrIncomplete` has all of them. `Options.ZeroUnknown` takes zeros and lists them. `Twin.Report` also has every data block and tag that was left out (`Omitted`), or that is there with less than the project says (`Limited`), with the reason.
 - **Only recorded behaviour of a CPU family.** A twin of an S7-300 tells the length of its data blocks, lists them and counts them, so writes of generated code work with it. S7-400, S7-1200 and S7-1500 are not recorded doing that, so a twin of those does not, and generated code refuses to write. `Options.BlockLengths` turns it on, with an event.
-- `Twin.Close(ctx)` ends the server and waits for the functions of the program that the twin called, and says which did not return.
+- **Behaviour in steps.** `Twin.Every` runs a Go function in a cycle. It reads and sets values by the names of the project (`twin.Get`, `twin.Set`), and what it sets is applied as a whole or not at all. An error, a panic or a step over its time stops the task, with an event. A value that does not fit exactly fails the step.
+- `Twin.Do` runs one function as a step now, without a task, and returns its error.
+- **Scenarios in JSON** (`twin.ParseScenario`): constant, steps, ramp, sine, toggle, counter and noise with a seed, in the format of go-ads. A mistake in the file, or a value that its type does not have, is found before anything runs.
+- **Simulated time** (`Options.Simulated`, `Twin.Advance`): a test moves the clock, and the same scenario gives the same values and events each time, on every processor. In real time a step that is late is not made up for, and is counted.
+- **Events** (`Options.Events`) for steps that failed and steps that were missed, with a number each. The twin never waits for that function.
+- `Twin.Close(ctx)` ends the contexts of the steps and the server, and waits for the functions of the program that the twin called, and says which did not return.
+- **`server.Server.WriteSpans`** writes several spans of memory from the host side, bits with a mask, as one step: all are checked before one byte is written, and no request sees a part.
+- **`project.NamesOf`** finds values by their full names, such as `Motor.Axis[2].Speed`.
 - **`project.Project.Layouts`** gives the layouts of all data blocks, or of those that are named. It checks the manifest once.
 - **`project.Layout.Values`** gives the values of a layout without writing the path of each.
 
@@ -42,6 +49,7 @@ Minor release: a simulated controller made from a Siemens project, for tests of 
 - The bytes of 25 data blocks of s7-ground-truth from the sources alone, read by generated code and by the clients of Snap7 and python-snap7. No controller took part.
 - Generated writes from end to end, with every bit of the data block compared; a second project with values to write, for the S7-300.
 - The table of CPU families is compared with all recordings of the repository.
+- A scenario has the same digest of all values and events in 100 runs, on arm64, amd64 and 386, and on a quarter of a processor.
 - What is allocated for projects that are small as text and large as data has a bound in tests.
 
 ---

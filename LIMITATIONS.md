@@ -81,7 +81,12 @@ Packages `gen` and `typed`:
 Package `twin`:
 
 - **It is a simulator made from a project.** It runs no PLC program, has no timing of a CPU and no password, and is not compared with a CPU. A program that works with it fits the export, which says nothing about a plant.
-- **Values stay as they are until somebody writes them.** Behaviour in steps, scenarios, a simulated clock, faults and restarts are not there yet ([ADR 0005](docs/adr/0005-digital-twin.md), steps 3.2 and 3.3).
+- **Values change by steps, by a scenario and by clients, and not by a PLC program.** Faults, restarts, Stop and Run at a time, and another project while it runs are not there yet ([ADR 0005](docs/adr/0005-digital-twin.md), step 3.3).
+- **A step is applied as a whole, and two requests of a client are two moments.** A read that needs more than one request can have a part from before a step and a part from after it. All items of one request are from one moment here; nothing says that a CPU does the same.
+- **Real time is not exact.** A step comes as late as the machine makes it, and one that is late by a period or more is not made up for. Only simulated time gives the same run twice, and only when the test waits for the answers of clients before it moves the clock.
+- **A function that does not return cannot be ended**, because Go has no way to do that. Its goroutine stays; the twin goes on without it and says so.
+- **A step can set a data block with write protection**, which a program in a controller cannot.
+- **The goroutine that calls `Close`, `Do` or `Flush` is recognised by the number that Go prints for it.** A hook of `Options.Server`, or a goroutine that a step started, is not: when the call waits for the function that waits for it, it does so until its context ends. The same holds for every function if a release of Go prints that number in another way.
 - **Only data blocks with a layout and a number.** One with optimized access is not there, and neither is an instance data block. `Report().Omitted` names those that package `project` read; what it did not read is in `Project.Issues`.
 - **Start values that are not understood** make no twin, or are zeros when the program permits it: values inside a system type such as `IEC_TIMER`, a value for a whole array or structure, `$$` before a hex digit, a character outside ASCII without a code page, and a constant whose value the export does not have.
 - **The default of a type** is put together from two pages of Siemens: one says that a data block uses it, the other has examples of the values for what a function did not write ([API.md](API.md#twin)). Measured data blocks confirm it for `Int` and `DTL` only, so not for `Char` and `WChar`, which start with a space.
