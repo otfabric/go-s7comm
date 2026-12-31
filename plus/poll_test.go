@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: MIT
+
+package plus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/otfabric/go-cotp"
+	"github.com/otfabric/go-s7comm/plus/internal/wire"
+)
+
+// These are the tests of the function poll in example_poll_test.go, on virtual
+// time: whoever copies it gets one that was tested.
+
+// polled runs f in a bubble with a session with p, over a pipe.
+func polled(t *testing.T, p *plant, f func(t *testing.T, s *Session, v []*Variable)) {
+	pki() // its dates are for the real time
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		wg.Go(func() {
+			iso, err := cotp.Accept(context.Background(), server, cotp.ServerConfig{LocalSelector: []byte(remoteTSAP), MaxTPDULength: 1024})
+			must(err)
+			raw := newTSDUConn(iso)
+			defer func() { _ = raw.Close() }()
+			c := &cpu{t: t, raw: raw, stream: raw, in: wire.NewReader(raw, 1<<20)}
+			c.open()
+			p.serve(c)
+		})
+		s, err := Open(t.Context(), client, pinned())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		program, err := s.Browse(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.requests()
+		f(t, s, variables(t, program, "D1.m0", "D1.m1"))
+	})
+}
+
+// slower makes the CPU take a time for the request of a round that has the values.
+func (p *plant) slower(round int, d time.Duration) {
+	n := 0
+	p.answered = func(request, payload string) string {
+		if request == "1.100 1.101" {
+			if n++; n == round {
+				time.Sleep(d)
+			}
+		}
+		return payload
+	}
+}
+
+var errEnough = errors.New("enough")
+
+// rounds polls until there were n rounds, and returns when each began and how many
+// were left out before it. Each report takes the time that is given for it.
+func rounds(t *testing.T, s *Session, v []*Variable, n int, reports ...time.Duration) (all []string) {
+	t.Helper()
+	start := time.Now()
+	err := PollExample(t.Context(), s, v, func(began time.Time, missed int, results []Result) error {
+		if got := outcomes(results); got != "int16 0; int16 1" {
+			t.Errorf("round %d: %s", len(all)+1, got)
+		}
+		all = append(all, fmt.Sprint(began.Sub(start), " ", missed))
+		if len(all) <= len(reports) {
+			time.Sleep(reports[len(all)-1])
+		}
+		if len(all) == n {
+			return errEnough
+		}
+		return nil
+	})
+	if !errors.Is(err, errEnough) {
+		t.Error(err)
+	}
+	return all
+}
+
+func TestPollRounds(t *testing.T) {
+	const ms = time.Millisecond
+	tests := map[string]struct {
+		read    time.Duration   // what the CPU takes for the second round
+		reports []time.Duration // what the reports take
+		want    []string
+	}{
+		"in time":                       {want: []string{"0s 0", "1s 0", "2s 0", "3s 0"}},
+		"a slow round":                  {read: 2500 * ms, want: []string{"0s 0", "1s 0", "4s 2", "5s 0"}},
+		"a round of just an interval":   {read: 1000 * ms, want: []string{"0s 0", "1s 0", "2s 0", "3s 0"}},
+		"a round a little over it":      {read: 1001 * ms, want: []string{"0s 0", "1s 0", "3s 1", "4s 0"}},
+		"a round of two intervals":      {read: 2000 * ms, want: []string{"0s 0", "1s 0", "3s 1", "4s 0"}},
+		"a slow report":                 {reports: []time.Duration{0, 0, 3200 * ms}, want: []string{"0s 0", "1s 0", "2s 0", "6s 3"}},
+		"the round and its report slow": {read: 700 * ms, reports: []time.Duration{0, 700 * ms}, want: []string{"0s 0", "1s 0", "3s 1", "4s 0"}},
+		"every report slow":             {reports: slices.Repeat([]time.Duration{1500 * ms}, 4), want: []string{"0s 0", "2s 1", "4s 1", "6s 1"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			p := ints(2)
+			p.slower(2, tt.read)
+			polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+				if got := rounds(t, s, v, len(tt.want), tt.reports...); !slices.Equal(got, tt.want) {
+					t.Errorf("got %q, want %q", got, tt.want)
+				}
+				// A round is one Read, and nothing else is asked.
+				one := append([]string{"1.100 1.101"}, described...)
+				if got := p.requests(); !slices.Equal(got, slices.Repeat(one, len(tt.want))) {
+					t.Errorf("requests: %q", got)
+				}
+			})
+		})
+	}
+}
+
+// What ends the polling ends it at once, and says why.
+func TestPollEnds(t *testing.T) {
+	never := func(p *plant) { p.slower(2, time.Hour) }
+	tests := map[string]struct {
+		plant func(p *plant)
+		end   func(s *Session, cancel func())
+		after time.Duration
+		want  error
+		open  bool // the session is open after it
+	}{
+		"ctx between two rounds":     {end: func(_ *Session, cancel func()) { cancel() }, after: 1500 * time.Millisecond, want: context.Canceled, open: true},
+		"ctx in a round":             {plant: never, end: func(_ *Session, cancel func()) { cancel() }, after: 1500 * time.Millisecond, want: context.Canceled, open: true},
+		"Close between two rounds":   {end: func(s *Session, _ func()) { _ = s.Close() }, after: 1500 * time.Millisecond, want: ErrClosed},
+		"Close in a round":           {plant: never, end: func(s *Session, _ func()) { go func() { _ = s.Close() }() }, after: 1500 * time.Millisecond, want: ErrClosed},
+		"a lost connection":          {end: func(s *Session, _ func()) { _ = s.transport.Close() }, after: 1500 * time.Millisecond, want: ErrDisconnected},
+		"a CPU that does not answer": {plant: never, end: func(*Session, func()) {}, after: 11 * time.Second, want: context.DeadlineExceeded, open: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			p := ints(2)
+			if tt.plant != nil {
+				tt.plant(p)
+			}
+			polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				start, n := time.Now(), 0
+				var took time.Duration
+				var err error
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					err = PollExample(ctx, s, v, func(time.Time, int, []Result) error { n++; return nil })
+					took = time.Since(start)
+				}()
+				time.Sleep(tt.after)
+				tt.end(s, cancel)
+				<-done
+				// Close waits for CloseTimeout before it gives up on the CPU.
+				limit := tt.after
+				if tt.plant != nil && !tt.open {
+					limit += 2 * time.Second
+				}
+				if !errors.Is(err, tt.want) || took > limit || n == 0 {
+					t.Errorf("ended after %v and %d rounds with %v; want %v", took, n, err, tt.want)
+				}
+				if open := s.Err() == nil; open != tt.open {
+					t.Errorf("the session: %v", s.Err())
+				}
+			})
+		})
+	}
+}
+
+// After ErrStale the caller decides. Nothing is browsed or opened again.
+func TestPollStale(t *testing.T) {
+	p := ints(2)
+	polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+		n := 0
+		err := PollExample(t.Context(), s, v, func(_ time.Time, _ int, results []Result) error {
+			if n++; n == 2 {
+				p.change(func() { p.types[typeOfBlock][0].id, p.types[typeOfBlock][1].id = 101, 100 })
+			}
+			if n == 3 {
+				if results[0].Value != nil || results[1].Value != nil {
+					t.Error(outcomes(results))
+				}
+				return results[0].Err
+			}
+			return nil
+		})
+		if !errors.Is(err, ErrStale) || n != 3 || s.Err() != nil {
+			t.Error(n, err, s.Err())
+		}
+		if log := p.requests(); slices.Contains(log, fmt.Sprintf("%08x", wire.ProgramID)) {
+			t.Errorf("requests: %q", log)
+		}
+	})
+}
+
+// Known limit: it is no subscription. A value that changes and changes back
+// between two rounds is not seen, and nothing tells of it.
+func TestPollLimitationChangeBetweenRounds(t *testing.T) {
+	p := ints(2)
+	polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+		set := func(value string) { p.change(func() { p.values["1.100"] = value }) }
+		time.AfterFunc(1200*time.Millisecond, func() { set("00070063") })
+		time.AfterFunc(1800*time.Millisecond, func() { set("00070000") })
+		if got := rounds(t, s, v, 4); !slices.Equal(got, []string{"0s 0", "1s 0", "2s 0", "3s 0"}) {
+			t.Errorf("%q", got)
+		}
+	})
+}
+
+// Known limit: Read is no less a Read when it is repeated. The program is changed
+// before the values of a round and changed back before the end of its check.
+func TestPollLimitationChangedBackInARound(t *testing.T) {
+	p := ints(2)
+	polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+		n := 0
+		p.change(func() {
+			p.answered = func(request, payload string) string {
+				if request == "1.100 1.101" {
+					if n++; n == 2 {
+						return "00 01 0007 0063 02 0007 0063 00 00 05 00000000"
+					}
+				}
+				return payload
+			}
+		})
+		var got []string
+		err := PollExample(t.Context(), s, v, func(_ time.Time, _ int, results []Result) error {
+			if got = append(got, outcomes(results)); len(got) == 3 {
+				return errEnough
+			}
+			return nil
+		})
+		if want := []string{"int16 0; int16 1", "int16 99; int16 99", "int16 0; int16 1"}; !errors.Is(err, errEnough) || !slices.Equal(got, want) {
+			t.Errorf("%q, %v", got, err)
+		}
+	})
+}
+
+// Other calls use the session while it is polled. Each value depends on its
+// address, so the reply to another request would be seen.
+func TestPollBesideOthers(t *testing.T) {
+	p := ints(2)
+	p.answered = func(_, payload string) string {
+		time.Sleep(10 * time.Millisecond)
+		return payload
+	}
+	polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+		var wg sync.WaitGroup
+		var stop atomic.Bool
+		for i := range 4 {
+			wg.Go(func() {
+				for !stop.Load() {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Duration(rand.IntN(400))*time.Millisecond)
+					results, err := s.Read(ctx, v[i%2])
+					cancel()
+					if err != nil {
+						if !errors.Is(err, context.DeadlineExceeded) {
+							t.Error(err)
+						}
+					} else if got := outcomes(results); got != fmt.Sprintf("int16 %d", i%2) {
+						t.Error(got)
+					}
+					time.Sleep(time.Millisecond)
+				}
+			})
+		}
+		// They delay the rounds, and none is left out.
+		if got := rounds(t, s, v, 20); got[19] != "19s 0" {
+			t.Errorf("%q", got)
+		}
+		stop.Store(true)
+		wg.Wait()
+	})
+}

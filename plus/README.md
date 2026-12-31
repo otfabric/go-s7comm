@@ -6,7 +6,7 @@ Sessions with S7-1200 and S7-1500 CPUs over S7commPlus, in Go. A module of its o
 go get github.com/otfabric/go-s7comm/plus
 ```
 
-**What it does today:** it opens a session over TLS, checks the certificate of the CPU, keeps the session and closes it. In a session it browses the names, types and settings of data blocks and tags, and reads values of data blocks by their names. It does not write, log in with a password, or read tags. What is next is in [ADR 0002](../docs/adr/0002-s7commplus-profile.md).
+**What it does today:** it opens a session over TLS, checks the certificate of the CPU, keeps the session and closes it. In a session it browses the names, types and settings of data blocks and tags, and reads values of data blocks by their names. It does not write, log in with a password, subscribe, or read tags. What is next is in [ADR 0002](../docs/adr/0002-s7commplus-profile.md).
 
 **It is experimental.** The API and the behaviour may change in any version, and none is released yet.
 
@@ -131,6 +131,33 @@ A download that leaves the name, numbers and types of a variable as they are giv
 An application that cannot accept this has to see to it by other means that nobody loads the PLC between `Browse` and the end of `Read`.
 
 The protocol has a checksum of the symbol for this, in every address. This module sends 0, with which a CPU compares nothing, say the sources: it is not known well enough how to compute it ([below](#not-settled)).
+
+### Polling
+
+There is no function for it: a loop around `Read` in the application is short, and what else a function would have to decide, only the application knows. [example_poll_test.go](example_poll_test.go) has such a loop, `poll`, to copy and to change. It is tested here, on virtual time ([poll_test.go](poll_test.go)). What it does:
+
+- **A round is one `Read`,** with its time and an outcome for each variable. There is one round at a time.
+- **No burst.** When a round and what is done with it take longer than the interval, the rounds that were due meanwhile are left out and counted, and not made up for. So a slow application makes the polling slower. Results do not pile up, since nothing is kept but the round that is worked on.
+- **It ends** with the context, with the session, or when the application says so. It does not open a session or browse again. After `ErrStale`, the application decides.
+- **A round has a time limit.** A CPU that does not answer would hold it for as long as the connection lasts. After the limit the session is still open, and the next request waits for the late reply.
+
+**It is no subscription.** A value that changes and changes back between two rounds is not seen (`TestPollLimitationChangeBetweenRounds`). And each round has the [limits of `Read`](#when-the-program-of-the-cpu-changes), the best-effort check included: repeating it makes them no smaller (`TestPollLimitationChangedBackInARound`).
+
+**What a round costs.** The check is most of it: two requests for each data block and one for each type on the way, in every round, one after the other. `TestReadCost` counts them against the CPU that the tests imitate:
+
+| Variables | Requests for values | Requests of the check | Together |
+|---|---|---|---|
+| 1 | 1 | 3 | 4 |
+| 20 of one block | 1 | 3 | 4 |
+| 100 of one block | 5 | 3 | 8 |
+| 1, two structures deep | 1 | 5 | 6 |
+| 1 of each of 20 blocks, all of one type | 1 | 41 | 42 |
+| 1 of each of 20 blocks, each with a type of its own | 1 | 60 | 61 |
+| 5 of each of these 20 blocks | 5 | 60 | 65 |
+
+The reply for a type has all its members, also when one of them is polled. In the recorded replies that is 30 to 82 octets for a member, so about 30 to 80 KiB in each round for a block with 1,000 members.
+
+So take variables from few blocks, and small ones where the project can still be changed. **How often a CPU can be asked is not known here:** no source says it, and nothing was measured with a CPU. The example begins with one second. Look at how long a round takes, and choose an interval that is much longer. Whoever runs the plant decides whether a CPU in production may be polled at all.
 
 ### Which CPUs
 
@@ -268,9 +295,10 @@ None of those is evidence of its own for reading either.
 - **The number after 65535.** Each request has a number of 16 bits. After the last one this module sends 0, as the Python family does; S7CommPlusDriver goes on with 1.
 - **A block without a type.** The sources say that the CPU gives 0 for a block that is only in the load memory, and leave such a block out. Here it is in the list, with `ErrNoType`.
 - **What fits a type.** A member is refused, with `Err`, when it has a layout that members of its type are not known to have: a number with the fields of a structure, or a structure without the id of a type. Members that share a name or a number have an `Err` as well: they cannot be told apart.
-- **The checksum of a symbol.** An address has one, and with 0 the CPU compares none, say the sources. The checksum that comes with a member is not the one: s7commplus-python reports that PLCSIM Advanced V8 refused it. OpenPEData and node-red-contrib-s7-plus have a formula for the right one, and say that a CPU refuses the item when it does not fit; the second one says that it was checked with S7-1200 V4.7 and S7-1500 V2.9 and V4.1. We cannot test that: the server computes none, and no recording has one. So it is not used, and `Read` asks for the types again instead.
-- **When a program was changed.** A type has the time of its change, in a recorded attribute. Whether a download changes it is not known, so nothing here rests on it.
+- **The checksum of a symbol.** An address has one, and with 0 the CPU compares none, say the sources. The checksum that comes with a member is not the one: s7commplus-python reports that PLCSIM Advanced V8 refused it. OpenPEData and node-red-contrib-s7-plus have a formula for the right one, and say that a CPU refuses the item when it does not fit; the second one says that it was checked with S7-1200 V4.7 and S7-1500 V2.9 and V4.1. We cannot test that: the server computes none, and no recording has one. So it is not used, and `Read` asks for the types again instead. In the formula of node-red-contrib-s7-plus are the names, the types and the lower bound of an array, and not the upper bound, the length of a text or the name of the data block. So it would not replace all of the comparison.
+- **When a program was changed.** A type has the time of its change, in a recorded attribute. aleph-us/s7commplus reads two times of the data block, of the change of its interface (attribute 2543) and of the last load (8067), as items of the request for the values, and drops the values when one of them is another one. That would save the requests of the check. It would also see a block that was changed and loaded back, if a load always sets the second time. s7commplus-python says that S7-1500 CPUs with V2.9 and V3.0 have both, and asks for them in another way. No recording that we have shows what a download does to them, nor a change of a type that the block uses, so nothing here rests on them.
 - **What a CPU does during a download.** No source says it. Values and types come in requests of their own.
+- **Subscriptions of the protocol.** They are not implemented. The test server of s7commplus-python v0.11.0 has them, and s7commplus-go has a test in which its client gets values from that server over TLS. Both are from one maintainer. The documents of the server say that the layout of a notification is that of a recording of TIA Portal, and that no recording shows the whole reply to the request, the credits, an item with an error, or whether a CPU sends values that did not change; there the server does what the clients expect.
 - **Names that are not ASCII.** A CPU sends UTF-8, according to s7commplus-python. Its test server sends UTF-16. This module takes a name with a zero octet for UTF-16. That fits every name of a CPU, but not a name of the test server without one letter below U+0100.
 - **The request that deletes the session.** S7CommPlusDriver sends the id of the session, a qualifier and a counter; the Python family sends four zero octets. This module sends the first form, since it names what to delete, as both lines do for a subscription. `Close` waits for the reply, within `Config.CloseTimeout`, logs it, and closes the connection whatever it says. If a CPU does not take the request, the session may keep its place in the CPU until the CPU notices that the connection is gone.
 - **Keep-alive.** No source has a message with which a client keeps a session alive. This module uses the keep-alive of TCP (`Config.KeepAlive`), and reads the system events that a CPU sends by itself. Whether a CPU ends a session in which nothing is asked for a long time is not known. If it does, there are two ways: a harmless read at an interval, which a program can do with `Read`, or what a recording shows TIA Portal or a panel to do.

@@ -803,3 +803,59 @@ func FuzzValues(f *testing.F) {
 		}
 	})
 }
+
+// TestReadCost has the numbers of the table in the README, for one Read and so for
+// one round of polling.
+func TestReadCost(t *testing.T) {
+	const blocks = 20
+	many := func(sameType bool) (*plant, []string) {
+		p := &plant{names: map[byte]string{}, kinds: map[byte]uint32{}, types: map[uint32][]decl{}, values: map[string]string{}}
+		var names []string
+		for n := range byte(blocks) {
+			kind := uint32(typeOfBlock)
+			if !sameType {
+				kind += uint32(n)
+			}
+			p.names[n+1], p.kinds[n+1] = fmt.Sprintf("D%d", n+1), kind
+			p.types[kind] = []decl{{name: "x", id: 9, typ: 5}}
+			p.values[fmt.Sprintf("%d.9", n+1)] = "00070001"
+			names = append(names, fmt.Sprintf("D%d.x", n+1))
+		}
+		return p, names
+	}
+	nested := oneBlock(decl{name: "a", id: 9, typ: 17, inner: 0x92020001})
+	nested.types[0x92020001] = []decl{{name: "b", id: 1, typ: 17, inner: 0x92020002}}
+	nested.types[0x92020002] = []decl{{name: "x", id: 1, typ: 5}}
+	nested.values["1.9.1.1"] = "00070001"
+	own, ownNames := many(false)
+	same, sameNames := many(true)
+
+	tests := map[string]struct {
+		p             *plant
+		names         []string
+		values, check int // requests
+	}{
+		"1 variable":                                   {ints(1), numbered(1), 1, 3},
+		"20 variables of one block":                    {ints(20), numbered(20), 1, 3},
+		"100 variables of one block":                   {ints(100), numbered(100), 5, 3},
+		"1 variable, two structures deep":              {nested, []string{"D1.a.b.x"}, 1, 5},
+		"1 variable of each of 20 blocks, one type":    {same, sameNames, 1, 41},
+		"1 variable of each of 20 blocks, own types":   {own, ownNames, 1, 60},
+		"100 variables of 20 blocks, five of each one": {own, slices.Repeat(ownNames, 5), 5, 60},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s, program := tt.p.browsed(t)
+			v := variables(t, program, tt.names...)
+			for range 2 { // the second one costs the same: nothing is kept
+				results, err := s.Read(t.Context(), v...)
+				if err != nil || slices.ContainsFunc(results, func(r Result) bool { return r.Err != nil }) {
+					t.Fatal(outcomes(results), err)
+				}
+				if got := len(tt.p.requests()); got != tt.values+tt.check {
+					t.Errorf("%d requests, want %d and %d", got, tt.values, tt.check)
+				}
+			}
+		})
+	}
+}

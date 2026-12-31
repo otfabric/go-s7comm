@@ -14,6 +14,7 @@ The first version: a session over TLS, browsing in it, and reading values by nam
 - `Session`: `Info`, `Done`, `Err` and `Close`.
 - `Session.Browse`: the names, types and settings of data blocks and of the tags in the areas, and the names of the other blocks. What the CPU refuses or this module does not understand is in the result, with the reason in `Err`.
 - `Program.Variable` and `Session.Read`: values of data blocks by name, several in one call, with a value or an error for each. `Value` gives one as its Go type. The type in the reply has to be that of the variable; nothing is converted. After the values, `Read` compares the names and types with those that `Browse` found, and drops a value whose variable is not the same any more (`ErrStale`): a best-effort consistency check.
+- An example of polling, `poll` in `example_poll_test.go`: rounds of `Read` at an interval, one at a time, with those that were left out counted. It is code to copy, and no function of the module. The README has what a round costs.
 - The certificate of the CPU is checked, with a certificate authority or with pinned digests. `Config.InsecureAcceptAnyCertificate` switches that off.
 - Errors for what was observed when a session could not be opened: `ErrTLSNotOffered`, `ErrSessionKey`, `CertificateError`, `RefusedError` and others, with the stage in `OpenError`.
 
