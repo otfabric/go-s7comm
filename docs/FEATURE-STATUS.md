@@ -8,7 +8,8 @@ None of this is a conformance claim: nothing is certified, no Siemens test has b
 
 | go-s7comm | Go | s7comm-interop (snap7-interop before v0.10.0) | Supported |
 |---|---|---|---|
-| v0.29.x | 1.26 or later (CI: 1.26 and 1.27) | v0.10.0 (contract 1.2) | latest release ([SECURITY.md](../SECURITY.md)) |
+| v0.30.x | 1.26 or later (CI: 1.26 and 1.27) | v0.10.0 (contract 1.2) | latest release ([SECURITY.md](../SECURITY.md)) |
+| v0.29.x | 1.26 or later (CI: 1.26 and 1.27) | v0.10.0 (contract 1.2) | no |
 | v0.28.x | 1.26 or later (CI: 1.26 and 1.27) | v0.10.0 (contract 1.2) | no |
 | v0.20.x to v0.27.x | 1.26 or later (CI: 1.26 and 1.27) | the version in the notes of each release ([RELEASE.md](../RELEASE.md)) | no |
 | v0.19.x | 1.26 or later (CI: 1.26 and 1.27) | v0.6.1 (contract 1.1) | no |

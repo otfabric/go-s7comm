@@ -234,8 +234,8 @@ func judgeFixture(t *testing.T, ref string, fx *CompiledFixture, steps []seenSte
 	unsupported := 0
 	for i, exp := range fx.Expectations {
 		// The codes of package server are the Siemens ones, as for the otfabric
-		// image. The block functions it serves, once it has blocks.
-		if want, ok := knownDifferences[fmt.Sprintf("%s/%s/%d", otfabric, fx.ID, i)]; ok && exp.Operation != "list-blocks" {
+		// image.
+		if want, ok := knownDifferences[fmt.Sprintf("%s/%s/%d", otfabric, fx.ID, i)]; ok {
 			exp.WantOutcome = want
 		}
 		for j := range exp.Items {

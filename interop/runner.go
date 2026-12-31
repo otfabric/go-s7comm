@@ -41,8 +41,6 @@ var knownDifferences = map[string]Outcome{
 	"otfabric/read-only-reject/1":       OutcomeWriteProtected,
 	"otfabric/multi-item-read-only/0.1": OutcomeWriteProtected,
 	"otfabric/multi-item-read-only/0.2": OutcomeWriteProtected,
-	// The test server serves no user data: the block functions are refused.
-	"otfabric/block-list/0": OutcomeUnsupported,
 }
 
 func runFixtureAgainst(t *testing.T, server, host string, port, rack, slot int, fx *CompiledFixture) {
