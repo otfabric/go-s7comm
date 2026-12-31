@@ -5,7 +5,7 @@
 **Status:** draft
 **Previous release:** v0.30.0
 
-Minor release: a simulated controller made from a Siemens project, for tests of programs that talk to one. It has the first three of four steps of [ADR 0005](docs/adr/0005-digital-twin.md). The API has additions only. The client, the server and `typed` behave as before. Package `project` has a fix for platforms with 32 bits, and `project` and `gen` report more: see Fixed and Changed.
+Minor release: a simulated controller made from a Siemens project, for tests of programs that talk to one. It has the first three of four steps of [ADR 0005](docs/adr/0005-digital-twin.md). The API has additions only. The client and `typed` are the same code as in v0.30.0, and a server that uses none of the new functions answers as before. Package `project` has a fix for platforms with 32 bits, takes more for protected, and `gen` is faster: see Fixed and Changed.
 
 **It is a simulator and no PLC runtime:** it runs no PLC program and does not do what PLCSIM does. A write that works with it is no evidence that a real controller accepts it. The guide is [Test without a PLC](docs/guides/test-without-a-plc.md).
 
@@ -37,18 +37,29 @@ Minor release: a simulated controller made from a Siemens project, for tests of 
 
 ### Fixed
 
-- **Offsets of large arrays with a program of 32 bits** (386, arm), since v0.28.0. The size of an array of more than one dimension could wrap: `Array[0..8191,0..16383] of DWord` got a layout with a size that is far too small, or below zero, where the answer is that a data block has no more than 65,536 bytes. Generated code from such a program had those offsets. With 64 bits the answer was right.
-- **`project.Project.Layout`: know-how protection counts with every value but `false`.** Before, an attribute `IsKnowHowProtected` with `1` or with spaces around `true` was taken for none, and of two such attributes only the first one was read. `0` counts as well: only `false` does not. A data block that has one has no offsets now, as others with know-how protection.
-- **`project.Read`: a start value in XML with the name of a constant and no value** was lost, as if the member had no start value. It is in `Project.Issues` now, with the reason `start`.
-- **`project.Read`** refuses structures and types deeper than `MaxDepth` also in a data block that is an array of a structure.
-- **`gen.Generate` with long names or many data blocks** took time and memory that did not fit the size of the project. A source of 30 KB with 29 structures in each other and 64 KB of `Bool` took 54 seconds and allocated 32 GB; now it takes 0.2 seconds and 34 MB. The time also grew with the square of the number of data blocks in the manifest.
+All of these are in package `project` or `gen`. Each was run against the published versions that are named.
+
+- **Offsets of large arrays in a program of 32 bits** (386, arm), v0.28.0 to v0.30.0. The size of an array of more than one dimension could wrap: `Array[0..8191,0..16383] of DWord` got a layout with a size that is far too small, where the answer is that a data block has no more than 65,536 bytes. Code that `gen` wrote in such a program (v0.29.0 and v0.30.0) had those offsets: generate it again. For `Array[0..8191,0..255] of String[254]` it had a data block of 4 bytes. In a program of 64 bits the answer was right.
+- **Know-how protection counts with every value but `false`**, v0.28.0 to v0.30.0. Before, an attribute `IsKnowHowProtected` with `1`, with `0` or with spaces around `true` was taken for none, and of two such attributes only the first one was read. A data block that has one has no offsets now, as others with know-how protection.
+- **`project.Read`: a start value in XML with the name of a constant and no value** was taken for no start value, v0.28.0 to v0.30.0. It is in `Project.Issues` now, with the reason `start`.
+- **`project.Read`** took one level more than `MaxDepth` of structures and types in a data block that is an array of a structure, v0.28.0 to v0.30.0. That is `ErrLimit` now.
+- **`gen.Generate` took time and memory that did not fit the size of the project**, v0.29.0 and v0.30.0. Measured on one machine, v0.30.0 and now: a source of 29 KB with 29 structures in each other, long names and 64 KB of `Bool`, 1.9 s and 16 GB allocated, now 0.13 s and 34 MB. 4,000 small data blocks, 4.8 s and 4.1 GB, now 0.16 s and 91 MB: the time grew with the square of their number.
 
 ### Changed
 
-- **Package `project` (experimental):** an empty `IsKnowHowProtected`, `IsWriteProtectedInAS` or `IsOnlyStoredInLoadMemory` in an XML export is kept as an attribute without a value, beside the issue that it had before, and counts as protection. `gen` writes no value of such a data block, as before.
+What a program can notice that only takes this version. The API has additions only, and a check of the API does not show these.
+
+- **Package `project` (experimental):** an empty `IsKnowHowProtected`, `IsWriteProtectedInAS` or `IsOnlyStoredInLoadMemory` in an XML export is kept as an attribute without a value, beside the issue that it had before (none in v0.28.0), and counts as protection. With an empty `IsKnowHowProtected` a data block has no offsets now. `gen` writes no value of a data block with any of the three, as before.
 - **The reason why a data block has no offsets** names the type that the member is in, where it named the data block before: `Layout.Notes` has it in `In`, and `gen` writes it in a comment. So generated code can differ in such a comment.
-- `project.Project.Layout` returns `ErrLimit` when the reasons why a data block has no layout have more than 64 MiB of paths.
+- **Errors.** `project.Project.Layout` returns `project.ErrLimit` when the reasons why a data block has no layout have more than 64 MiB of paths. New are `project.ErrName`, `server.ErrDisconnected` and those of `twin`. No error was renamed or removed, and none that was there matches another one now.
+- **`server`: a write that is under way when the server is closed** is not applied, also without `Config.OnWrite`. Before, that was so only with that hook. Its client gets no answer, and cannot know the outcome, as before.
+- **`server`: new values** of an exported type can reach a program that uses the new functions: the outcome `OutcomeItemFault`, and `ErrDisconnected` as the reason of a closed or refused connection. Without them there are none.
+- **`server`: the time of an answer** is the same within what can be measured: 40,000 reads, 20,000 reads of 18 items, 40,000 writes and 300 connections over the loopback interface, three times with each version.
 - The digests of data blocks and the markers of generated code are the same as with v0.30.0.
+
+### Not in this release
+
+Module [plus](plus/README.md) (S7commPlus) has versions and notes of its own ([plus/RELEASE.md](plus/RELEASE.md)), and was not released. What it can do is no part of this version.
 
 ### Tests
 
