@@ -170,8 +170,23 @@ func (p *cpu) setup()  { p.reply(p.expect(wire.FuncSetMultiVariables), "00 00000
 func (p *cpu) open()   { p.startTLS(); p.create(); p.setup() }
 func (p *cpu) delete() { p.reply(p.expect(wire.FuncDeleteObject), "00 000003b3 00000000") }
 
-// drain waits until the client has closed the connection.
-func (p *cpu) drain() { _, _ = io.Copy(io.Discard, p.stream) }
+// drain waits until the client has closed the connection. What comes until then is looked
+// at as well: read does that.
+func (p *cpu) drain() {
+	for {
+		if _, err := p.read(); err != nil {
+			if errors.Is(err, wire.ErrMalformed) || errors.Is(err, wire.ErrLimit) || errors.Is(err, wire.ErrProtectedFrame) {
+				p.t.Errorf("CPU received something that is no request: %v", err)
+			}
+			p.ignore()
+			return
+		}
+	}
+}
+
+// ignore is drain for what is no S7commPlus: a handshake that the CPU does not take part in,
+// and octets of a test.
+func (p *cpu) ignore() { _, _ = io.Copy(io.Discard, p.stream) }
 
 // startCPU runs script for one connection on loopback and returns its address.
 // The test ends when the script has.
@@ -320,7 +335,7 @@ func TestOpenRefused(t *testing.T) {
 		{"no TLS after a yes", pinned(), func(p *cpu) {
 			p.reply(p.expect(wire.FuncInitSSL), "00 00000000")
 			p.sendHex("7201001432000004ca0000000100")
-			p.drain()
+			p.ignore()
 		}, StageTLS, ErrTLSNotOffered, 0},
 		{"connection ends in place of a reply", pinned(), func(p *cpu) {
 			p.expect(wire.FuncInitSSL)
@@ -638,7 +653,7 @@ func TestContextEndsWithLastReply(t *testing.T) {
 func TestOpenEnds(t *testing.T) {
 	scripts := map[Stage]func(*cpu){
 		StageStartTLS: func(p *cpu) { p.drain() },
-		StageTLS:      func(p *cpu) { p.reply(p.expect(wire.FuncInitSSL), "00 00000000"); p.drain() },
+		StageTLS:      func(p *cpu) { p.reply(p.expect(wire.FuncInitSSL), "00 00000000"); p.ignore() },
 		StageCreate:   func(p *cpu) { p.startTLS(); p.drain() },
 		StageSetup:    func(p *cpu) { p.startTLS(); p.create(); p.drain() },
 	}
@@ -918,7 +933,7 @@ func TestWaitPrefersReply(t *testing.T) {
 func TestStreamAdapter(t *testing.T) {
 	address := startCPU(t, 1024, func(p *cpu) {
 		p.send([]byte("abc"))
-		p.drain()
+		p.ignore()
 	})
 	conn, err := net.Dial("tcp", address)
 	must(err)

@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,14 +30,24 @@ var requests = map[string]string{
 	"ReadAccessLevel": "FuncGetVarSubStreamed",
 }
 
-// TestRequestsThatCanBeSent holds that list against the source: only appendHeader makes the header
-// of a request, and only these functions call it, each with one function code.
+// codes are the numbers of the functions. The last two are of replies.
+var codes = map[string]string{
+	"FuncExplore": "0x04BB", "FuncCreateObject": "0x04CA", "FuncDeleteObject": "0x04D4", "FuncSetMultiVariables": "0x0542",
+	"FuncGetMultiVariables": "0x054C", "FuncGetVarSubStreamed": "0x0586", "FuncInitSSL": "0x05B3",
+	"funcError": "0x04B1", "funcError2": "0x05A9",
+}
+
+// TestRequestsThatCanBeSent holds these lists against the source. Only appendHeader makes
+// the header of a request. It is called by the functions in the list and from nowhere else,
+// a variable outside of functions included, once in each and with its function code by name.
+// No other function gives octets away, and none changes an octet of a request afterwards.
 func TestRequestsThatCanBeSent(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, headers := map[string]string{}, 0
+	got, numbers := map[string]string{}, map[string]string{}
+	var octets, headers, imports []string
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -45,41 +56,107 @@ func TestRequestsThatCanBeSent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, i := range file.Imports {
+			if i.Name != nil {
+				t.Errorf("%s has another name for %s", name, i.Path.Value)
+			}
+			imports = append(imports, i.Path.Value)
+		}
 		for _, d := range file.Decls {
-			f, ok := d.(*ast.FuncDecl)
-			if !ok {
-				continue
+			where := "outside of functions"
+			f, isFunc := d.(*ast.FuncDecl)
+			if isFunc {
+				where = f.Name.Name
+				if r := f.Type.Results; r != nil && len(r.List) == 1 {
+					if a, ok := r.List[0].Type.(*ast.ArrayType); ok {
+						if e, ok := a.Elt.(*ast.Ident); ok && e.Name == "byte" {
+							octets = append(octets, where)
+						}
+					}
+				}
 			}
 			calls := 0
-			ast.Inspect(f.Body, func(n ast.Node) bool {
+			ast.Inspect(d, func(n ast.Node) bool {
 				switch n := n.(type) {
+				case *ast.FuncLit:
+					if !isFunc {
+						t.Errorf("%s: a function in a variable", name)
+					}
+				case *ast.ValueSpec:
+					if typ, ok := n.Type.(*ast.Ident); ok && typ.Name == "Function" && !isFunc {
+						for i, v := range n.Values {
+							numbers[n.Names[i].Name] = v.(*ast.BasicLit).Value
+						}
+					}
 				case *ast.CallExpr:
-					if called, ok := n.Fun.(*ast.Ident); ok && called.Name == "appendHeader" {
-						calls++
-						if code, ok := n.Args[1].(*ast.Ident); ok {
-							got[f.Name.Name] = code.Name
+					called, ok := n.Fun.(*ast.Ident)
+					if !ok || called.Name != "appendHeader" {
+						break
+					}
+					calls++
+					code, ok := n.Args[1].(*ast.Ident)
+					if _, twice := got[where]; !ok || twice {
+						t.Errorf("%s has a second request, or one with a function that is not from the list", where)
+						break
+					}
+					got[where] = code.Name
+				case *ast.AssignStmt:
+					for _, to := range n.Lhs {
+						if _, ok := to.(*ast.IndexExpr); ok && requests[where] != "" {
+							t.Errorf("%s changes an octet of the request", where)
 						}
 					}
 				case *ast.Ident:
-					if n.Name == "appendHeader" {
+					if n.Name == "appendHeader" && where != "appendHeader" {
 						calls-- // a use that is no call leaves less than 0
 					}
 					if n.Name == "opRequest" {
-						headers++
-						if f.Name.Name != "appendHeader" {
-							t.Errorf("%s makes a request without appendHeader", f.Name.Name)
-						}
+						headers = append(headers, where)
 					}
 				}
 				return true
 			})
 			if calls != 0 {
-				t.Errorf("%s uses appendHeader other than by a call", f.Name.Name)
+				t.Errorf("%s uses appendHeader other than by a call", where)
 			}
 		}
 	}
-	if !maps.Equal(got, requests) || headers != 1 {
-		t.Errorf("requests by the function that builds them, with %d headers:\n got %v\nwant %v", headers, got, requests)
+	if !maps.Equal(got, requests) {
+		t.Errorf("requests by the function that builds them:\n got %v\nwant %v", got, requests)
+	}
+	if !maps.Equal(numbers, codes) {
+		t.Errorf("function codes:\n got %v\nwant %v", numbers, codes)
+	}
+	slices.Sort(headers)
+	if want := []string{"appendHeader", "outside of functions"}; !slices.Equal(headers, want) { // it uses the constant
+		t.Errorf("the operation of a request is in %q, want %q", headers, want)
+	}
+	// ReadTypeID is ReadValues for one address. The others are parts of a request, and
+	// bytes is for reading.
+	want := append(slices.Collect(maps.Keys(requests)), "ReadTypeID", "append", "appendHeader", "appendObject", "appendQualifier", "appendVLQ", "bytes")
+	slices.Sort(want)
+	if slices.Sort(octets); !slices.Equal(octets, want) {
+		t.Errorf("functions that return octets:\n got %q\nwant %q", octets, want)
+	}
+	slices.Sort(imports)
+	pure := []string{`"bytes"`, `"encoding/binary"`, `"errors"`, `"fmt"`, `"io"`, `"math"`, `"math/bits"`, `"sync/atomic"`, `"unicode/utf16"`}
+	if imports = slices.Compact(imports); !slices.Equal(imports, pure) { // nothing that connects
+		t.Errorf("imports:\n got %q\nwant %q", imports, pure)
+	}
+}
+
+// What the list says is also what is in the octets.
+func TestFunctionInRequests(t *testing.T) {
+	for want, b := range map[Function][]byte{
+		0x05B3: InitSSL(1), 0x04CA: CreateSession(1), 0x0542: SetupSession(1, 2, nil), 0x04D4: DeleteSession(1, 2, 3), 0x04BB: Explore(1, 2, 3, 4),
+		0x054C: ReadValues(1, 2, 3), 0x0586: ReadAccessLevel(1, 2, 3),
+	} {
+		if got := Function(binary.BigEndian.Uint16(b[3:])); got != want || b[0] != 0x31 {
+			t.Errorf("%s in place of %s", got, want)
+		}
+	}
+	if got := Function(binary.BigEndian.Uint16(ReadTypeID(1, 2, 3, 4)[3:])); got != FuncGetMultiVariables {
+		t.Errorf("ReadTypeID: %s", got)
 	}
 }
 

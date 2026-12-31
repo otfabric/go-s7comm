@@ -331,7 +331,7 @@ func TestCancelWhileWriting(t *testing.T) {
 // A context that ends while a request is being written, which then goes
 // through, does not end the session.
 func TestCancelDuringWrite(t *testing.T) {
-	s := opened(t, pinned(), func(c *cpu) { c.drain() })
+	s := opened(t, pinned(), func(c *cpu) { c.ignore() })
 	s.writeGrace = time.Minute
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

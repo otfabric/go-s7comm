@@ -388,17 +388,17 @@ None of those is evidence of its own for reading either.
 
 ## What is held by tests
 
-These are properties of the module, and a change that breaks one fails a test:
+Tests hold these properties. They compare the exported names with their signatures, and the places that build and send requests, with lists: a change there fails until somebody changes the list. The CPU that the tests imitate looks at every request that it reads, in every test.
 
 | Property | Test |
 |---|---|
-| Seven functions of the protocol can be sent. Three read. The other four start TLS, create the session, complete it and delete it. The one that could write a value, SetMultiVariables, is sent once in a session, with the session itself and its attribute 306 as the address | `TestRequestsThatCanBeSent` and `TestSetupSessionAddress` against the source of the encoders. `inScope` in [scope_test.go](scope_test.go) looks at every request that the CPU of the tests receives, in all of them |
-| No exported function writes a value | `TestExportedFunctions` has the whole list |
+| Seven functions of the protocol can be sent. Three read. The other four start TLS, create the session, complete it and delete it. The one that could write a value, SetMultiVariables, is sent once in a session, with the session itself and its attribute 306 as the address | `TestRequestsThatCanBeSent`, `TestFunctionInRequests` and `TestSetupSessionAddress` for the encoders; `TestPlacesThatSend` for where they are used, and that nothing changes a request; `inScope` in [scope_test.go](scope_test.go) for what arrives |
+| Nothing exported writes a value or takes a password: no function, method, parameter, field or variable | `TestExportedAPI`, with all of it in [api.txt](testdata/api.txt); `TestNoPasswordAndNoWrite` for the names |
 | The certificate is checked unless `InsecureAcceptAnyCertificate` is set. A `Config` that says nothing about it is refused before anything is sent | `TestCertificateCheckIsTheDefault`, `TestCertificateRefused`; `TestWarningWithoutCheck` for the warning in the log |
-| There is no field, option or function for a password | `TestNoPasswordAndNoWrite` has all fields of `Config` |
-| When a session cannot be opened, nothing more is sent and no second connection is made. The module does not import classic S7comm | `TestNothingElseIsTried`, `TestNothingElseIsTriedWithoutAccess`, `TestDependencies` |
+| When a session cannot be opened, nothing more is sent and no second connection is made | `TestNothingElseIsTried`, `TestNothingElseIsTriedWithoutAccess`. After a TCP connect that was refused nobody is there to see a second one, so for that it is only `TestPlacesThatSend`: one place connects, in no loop |
+| The module does not import classic S7comm, nor a package other than `net` and `crypto/tls` that connects by itself | `TestDependencies` |
 
-They show what this module does. They show nothing about what a CPU does with it.
+They find changes of these kinds, and are no proof that no other way exists. They show what this module does, and nothing about what a CPU does with it.
 
 ## Reports from a controller
 
@@ -408,13 +408,23 @@ They show what this module does. They show nothing about what a CPU does with it
 
 **What to do**
 
-1. Run [the example "report"](example_report_test.go), with the certificate authority of the project or a pinned certificate. It prints how the CPU names itself, its access level, what it listed, and each reason why something is missing. It prints no names and no values of the project.
+1. Run the command `plus-report`. It needs Go 1.26 or later, and nothing of this repository:
+
+   ```sh
+   go run github.com/otfabric/go-s7comm/plus/cmd/plus-report@latest -address 192.0.2.10 -ca authority.pem
+   ```
+
+   `-ca` is a file with the certificate authority of the TIA Portal project, in the form PEM. In its place, `-pin` takes the SHA-256 of the certificate of the CPU, 64 hexadecimal digits, for example when the certificate does not have the address that you use. One of the two is needed: [the certificate](#the-certificate) is always checked. `-timeout` is 5 minutes.
+
+   It opens one session, asks for the access level and for the names and types, and closes it. It reads no value, and has no option for a password. It prints the versions, how the CPU names itself, its access level, how many blocks and tags it listed, and each reason why something is missing or why there is no session.
+
+   It prints no names and no values of the project, and of an error only what kind it is and at which stage. **The errors of this module and of Go say more:** they can have the name of a certificate authority, names and addresses that are in a certificate, the name of a host, and addresses of the network. So take these four out when you send an error of your own program.
 2. Read some variables by name, as in `ExampleSession_Read`, and compare them with a watch table in TIA Portal. Members of structures, elements of arrays, and dates and times are the least tested.
 3. Fill in [the form](https://github.com/otfabric/go-s7comm/issues/new?template=plus-controller-report.yml).
 
-**What to send:** the CPU with its order number, the firmware, the version of TIA Portal, the access level that is set in the project, the version of this module, what worked, and what failed with its error.
+**What to send:** the CPU with its order number, the firmware, the version of TIA Portal, the access level that is set in the project, the version of this module, what worked, and what failed, with the output of the command. An error of another program only without the names and addresses in it.
 
-**What not to send:** passwords, or a recording of a login; certificates with their keys, TLS key logs; contents or names of a project; addresses, serial numbers; names of people, companies or plants. The issues are public. If a secret did get out, replace it: deleting the text does not take it back.
+**What not to send:** passwords, or a recording of a login; certificates with their keys, TLS key logs; contents or names of a project, which the name of its certificate authority can be; names of hosts, addresses, serial numbers; names of people, companies or plants. The issues are public. If a secret did get out, replace it: deleting the text does not take it back.
 
 ### What becomes of a report
 
@@ -438,8 +448,9 @@ To clean it:
 
 1. Best have nothing to clean: names such as `Block1` and `Value1` in the project, no comments, and a device name that says nothing.
 2. Replace a text by another one with as many octets. The messages have lengths in them, and would not be readable otherwise. This holds for names, comments, values of texts, and serial numbers.
-3. Then look for the old texts in the result, as UTF-8 and as UTF-16, and for the addresses as text and as octets.
-4. Write down what was changed, and that the rest is as it was recorded.
+3. Unpack the parts that are compressed, or leave them out. According to the public sources, a CPU compresses the contents of program blocks with zlib, and with dictionaries that are not in the message; other parts may be compressed too. The search of the next step finds nothing in them, whatever they say. A message with a part that you cannot unpack has to go as a whole.
+4. Then look for the old texts in the result, as UTF-8 and as UTF-16, and for the addresses as text and as octets. Finding nothing is no proof: read what is left.
+5. Write down what was changed, and that the rest is as it was recorded.
 
 This module has no function that records. We can say in the issue what fits your case.
 

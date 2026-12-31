@@ -32,6 +32,7 @@ Module [plus](plus/README.md) has its own tests, with the same gates. To repeat 
 | Interoperability with the test server of s7commplus-python v0.11.0 | `make plus-interop`, Docker. The image is built from `python:3.13-slim`, pinned by digest, and packages pinned by version and hash ([Dockerfile](plus/interop/testdata/python/Dockerfile), [requirements.txt](plus/interop/testdata/python/requirements.txt)). A test that cannot start it fails | `interop.yml`, every pull request, on linux/amd64 and linux/arm64 |
 | Each fuzz target | `make fuzz MODULES=plus FUZZTIME=5m` | `ci.yml` for 10 seconds; `extended.yml` for 5 minutes, one job for each |
 | 32 bits | `cd plus && GOARCH=386 go test -count=1 ./...`, on a machine that runs linux/386 | `extended.yml` |
+| That the output of `plus-report` has no names and addresses, also when there is no session | `cd plus && go test -count=1 -run 'Report|Text' . ./internal/report`; against the test server, `TestReport` in `plus/interop` | with the tests above |
 | That the module only reads, has no password, checks certificates by default and tries nothing else | `cd plus && go test -count=1 ./...`; [the tests by name](plus/README.md#what-is-held-by-tests) | with the tests above |
 
 `extended.yml` runs every night, and by hand for a commit that is to be released. `make fuzz-targets` lists the targets that it finds.

@@ -7,7 +7,9 @@ body:
       value: |
         Thank you. Module plus is experimental and was never tested with a real CPU by this project, so any result helps, also "the session does not open". One form for each CPU and firmware.
 
-        **This page is public.** Do not send passwords, a recording of a login, certificates with their keys, TLS key logs, contents or names of a project, addresses, serial numbers, or names of people, companies or plants. Look through every text before you paste it.
+        **This page is public.** Do not send passwords, a recording of a login, certificates with their keys, TLS key logs, contents or names of a project, addresses, serial numbers, or names of people, companies or plants. Look through every text before you paste it. **An error can have such names in it:** of the certificate authority, which often has the name of the project, names and addresses that are in the certificate, the name of a host, and addresses of the network. The command below prints none of them.
+
+        Run `go run github.com/otfabric/go-s7comm/plus/cmd/plus-report@latest -address <CPU> -ca <file>`, only on a controller that is not in production.
 
         [What to run, and what to send](https://github.com/otfabric/go-s7comm/blob/main/plus/README.md#reports-from-a-controller). To report a vulnerability, see [SECURITY.md](https://github.com/otfabric/go-s7comm/blob/main/SECURITY.md) instead.
   - type: checkboxes
@@ -77,8 +79,8 @@ body:
   - type: textarea
     id: output
     attributes:
-      label: Output of the example "report"
-      description: It has no names and no values of the project. An error of the connection can have an address in it, which you should take out.
+      label: Output of plus-report
+      description: What the command wrote, also when there was no session. It has no names, no addresses and no values of the project.
       render: text
     validations:
       required: true
@@ -91,7 +93,7 @@ body:
     id: failed
     attributes:
       label: What failed, or was wrong
-      description: The error as it is, without names of the project. A wrong value without an error is the most important thing that you can report.
+      description: An error of your own program only without the names of certificate authorities, the names and addresses from certificates, host names and addresses in it. A wrong value without an error is the most important thing that you can report.
   - type: dropdown
     id: recording
     attributes:

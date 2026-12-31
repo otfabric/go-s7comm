@@ -178,6 +178,40 @@ DATA_BLOCK B { S7_Optimized_Access := 'FALSE' } READ_ONLY STRUCT a : Int := 9; E
 	}
 }
 
+// seesReset reports whether Snap7's client says of a connection that ends that it was reset,
+// where it says at other times that nothing came. Which one depends on a race in the client:
+// TMsgSocket::WaitForData sets the error "reset" when the end is there already as it begins
+// to wait, and runs into its timeout else. The server closes in the ordinary way in both
+// cases. It is so for the two faults that end the connection without a part of an answer.
+func seesReset(ref string, fault twin.FaultKind, got seenStep) bool {
+	return ref == "native" && (fault == twin.FaultDisconnect || fault == twin.FaultRestart) &&
+		got.Outcome == OutcomeTransportFailure && strings.HasSuffix(strings.TrimSpace(got.Error), "TCP : Connection reset by peer")
+}
+
+// TestSeesReset has what is let through beside the timeout, and that nothing else is.
+func TestSeesReset(t *testing.T) {
+	const reset = " ISO : An error occurred during recv TCP : Connection reset by peer"
+	step := func(o Outcome, text string) seenStep { return seenStep{Outcome: o, Error: text} }
+	for _, tt := range []struct {
+		ref   string
+		fault twin.FaultKind
+		got   seenStep
+		want  bool
+	}{
+		{"native", twin.FaultDisconnect, step(OutcomeTransportFailure, reset), true},
+		{"native", twin.FaultRestart, step(OutcomeTransportFailure, reset), true},
+		{"native", twin.FaultCutAnswer, step(OutcomeTransportFailure, reset), false},
+		{"native", twin.FaultSilence, step(OutcomeTransportFailure, reset), false},
+		{"python", twin.FaultDisconnect, step(OutcomeTransportFailure, reset), false},
+		{"native", twin.FaultDisconnect, step(OutcomeTransportFailure, "TCP : Connection refused"), false},
+		{"native", twin.FaultDisconnect, step(OutcomeSuccess, reset), false},
+	} {
+		if seesReset(tt.ref, tt.fault, tt.got) != tt.want {
+			t.Errorf("%s %s %+v: want %t", tt.ref, tt.fault, tt.got, tt.want)
+		}
+	}
+}
+
 // TestTwinReferenceClientsFaults has what clients that others wrote make of a fault that comes
 // with their write, and whether the write took effect. The next client is served as before.
 func TestTwinReferenceClientsFaults(t *testing.T) {
@@ -228,7 +262,8 @@ func TestTwinReferenceClientsFaults(t *testing.T) {
 					return []map[string]any{{"type": "db", "number": 1, "size": 2, "access": "read-write", "dataBase64": base64.StdEncoding.EncodeToString(b)}}
 				}
 				got := runFixtureIn(t, ref, port, "fault", area([]byte{0, 7}), []map[string]any{step("write", "data", map[string]any{"hex": "0102"}, "accepted")})[0]
-				if got.Outcome != want || tw.FaultCount(fault.Name) != 1 {
+				asWanted := got.Outcome == want || seesReset(ref.Name, fault.Kind, got)
+				if !asWanted || tw.FaultCount(fault.Name) != 1 {
 					t.Errorf("%s %s, want %s; the fault came %d times", got.Outcome, got.Error, want, tw.FaultCount(fault.Name))
 				}
 				after := runFixtureIn(t, ref, port, "after", area(tt.holds), []map[string]any{step("read", "length", 2, map[string]any{"hex": hex.EncodeToString(tt.holds)})})[0]

@@ -82,13 +82,13 @@ Recorded: a local `make interop` against the published v0.11.0 images (linux/arm
 | The answer after one second | success | success | done |
 | No answer | timeout | timeout | not done |
 | Done, and no answer | timeout | timeout | **done** |
-| Disconnected | timeout, after 5 s | connection closed | not done |
+| Disconnected | timeout, after 5 s, or connection reset | connection closed | not done |
 | Done, and disconnected in the middle of the answer | timeout, after 5 s | connection closed | **done** |
-| Simulated restart | timeout, after 5 s | connection closed | not done |
+| Simulated restart | timeout, after 5 s, or connection reset | connection closed | not done |
 | Another project | success | success | done, **in the other project** |
 
 - No client can tell the lines with "done" and "not done" apart when it gets no answer. That is so for each S7 client: it has to look at the value.
-- Snap7's client reports a connection that ends as a timeout.
+- Snap7's client reports a connection that ends as a timeout, or as `Connection reset by peer`. The server closes it in the ordinary way both times: a plain TCP client saw that in all of 180 tries. The difference is a race in the client: `TMsgSocket::WaitForData` takes the end for a reset when it is there already as the client begins to wait, and runs into its timeout else. The test accepts both for these two faults, and for no other client or fault.
 - Neither client notices another project, and neither says that it does. Generated code of this module compares the data block before it writes.
 - The next client is served after each of them.
 

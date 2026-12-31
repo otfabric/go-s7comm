@@ -1,0 +1,150 @@
+const AccessFull AccessLevel = "full access"
+const AccessHMI AccessLevel = "HMI access"
+const AccessNone AccessLevel = "no access"
+const AccessRead AccessLevel = "read access"
+const AccessUnknown AccessLevel = "unknown access level"
+const BitFlagRetain BitFlags = 0x80
+const ClassCyclicInterruptOB Class = 2640
+const ClassDataBlock Class = 2574
+const ClassDataType Class = 3932
+const ClassFunction Class = 2579
+const ClassFunctionBlock Class = 2578
+const ClassProgramCycleOB Class = 2647
+const ClassTechnologyObject Class = 4600
+const DefaultCloseTimeout = 2 * time.Second
+const DefaultKeepAlive = 30 * time.Second
+const DefaultOpenTimeout = 10 * time.Second
+const FlagAccessible Flags = 0x0200
+const FlagReadOnly Flags = 0x0400
+const FlagVisible Flags = 0x0800
+const ListingEmpty Listing = "the CPU listed none"
+const ListingFull Listing = "all that the CPU listed"
+const ListingPartial Listing = "not all that was asked for is known"
+const StageConnect Stage = "TCP connect"
+const StageCreate Stage = "creation of the session"
+const StageSetup Stage = "setup of the session"
+const StageStartTLS Stage = "start of TLS"
+const StageTLS Stage = "TLS handshake"
+const StageTransport Stage = "COTP connect"
+func (a Access) String() string
+func (c *tsduConn) Close() error
+func (c *tsduConn) LocalAddr() net.Addr
+func (c *tsduConn) Read(p []byte) (int, error)
+func (c *tsduConn) RemoteAddr() net.Addr
+func (c *tsduConn) SetDeadline(t time.Time) error
+func (c *tsduConn) SetReadDeadline(t time.Time) error
+func (c *tsduConn) SetWriteDeadline(t time.Time) error
+func (c *tsduConn) Write(p []byte) (int, error)
+func (c Class) String() string
+func (e *CertificateError) Error() string
+func (e *CertificateError) Unwrap() []error
+func (e *OpenError) Error() string
+func (e *OpenError) Unwrap() error
+func (e *RefusedError) Error() string
+func (e partsError) Error() string
+func (e partsError) Unwrap() []error
+func (n *partName) String() string
+func (p *Program) ListedBlocks() (Listing, error)
+func (p *Program) ListedTags() (Listing, error)
+func (p *Program) Variable(name string) (*Variable, error)
+func (s *Session) Access(ctx context.Context) (Access, error)
+func (s *Session) Browse(ctx context.Context) (*Program, error)
+func (s *Session) Close() error
+func (s *Session) Done() <-chan struct{}
+func (s *Session) Err() error
+func (s *Session) Info() Info
+func (s *Session) Read(ctx context.Context, variables ...*Variable) ([]Result, error)
+func (t DataType) String() string
+func (v *Variable) Array() (d Dimension, ok bool)
+func (v *Variable) DataType() DataType
+func (v *Variable) Name() string
+func Dial(ctx context.Context, address string, cfg Config) (*Session, error)
+func Open(ctx context.Context, conn net.Conn, cfg Config) (*Session, error)
+func Value[T any](r Result) (T, error)
+type Access struct
+type Access.Level AccessLevel
+type Access.Number uint32
+type AccessLevel string
+type Area struct
+type Area.Err error
+type Area.ID uint32
+type Area.Name string
+type Area.Type *Type
+type BitFlags uint8
+type Block struct
+type Block.Class Class
+type Block.Err error
+type Block.ID uint32
+type Block.Name string
+type Block.Number uint32
+type Block.Type *Type
+type CertificateError struct
+type CertificateError.Certificate *x509.Certificate
+type CertificateError.Err error
+type CertificateError.SHA256 [sha256.Size]byte
+type Class uint32
+type Config struct
+type Config.CloseTimeout time.Duration
+type Config.InsecureAcceptAnyCertificate bool
+type Config.KeepAlive time.Duration
+type Config.Logger *slog.Logger
+type Config.OpenTimeout time.Duration
+type Config.PinnedSHA256 [][sha256.Size]byte
+type Config.RootCAs *x509.CertPool
+type Config.ServerName string
+type DataType uint8
+type Dimension struct
+type Dimension.Count uint32
+type Dimension.Lower int32
+type Flags uint16
+type Info struct
+type Info.Certificate *x509.Certificate
+type Info.CertificateChecked bool
+type Info.CipherSuite uint16
+type Info.Device string
+type Info.TLSVersion uint16
+type Listing string
+type Member struct
+type Member.BitFlags BitFlags
+type Member.DataType DataType
+type Member.Dimensions []Dimension
+type Member.Err error
+type Member.Flags Flags
+type Member.ID uint32
+type Member.Length uint16
+type Member.Name string
+type Member.Struct *Type
+type OpenError struct
+type OpenError.Err error
+type OpenError.Stage Stage
+type Program struct
+type Program.Areas []Area
+type Program.Blocks []Block
+type RefusedError struct
+type RefusedError.Request string
+type RefusedError.Return uint64
+type Result struct
+type Result.Err error
+type Result.Value any
+type Session struct
+type Stage string
+type Type struct
+type Type.ID uint32
+type Type.Members []Member
+type Variable struct
+var ErrAuthenticationRequired = errors.New("the CPU advertises no access without a login, and this package does not log in")
+var ErrCertificate = errors.New("the certificate of the CPU is not accepted")
+var ErrClosed = errors.New("session closed")
+var ErrConfig = errors.New("invalid configuration")
+var ErrDisconnected = errors.New("the connection to the CPU ended")
+var ErrEmptyProgram = errors.New("the CPU shows no block and no tag")
+var ErrLimit = errors.New("a limit of this package is exceeded")
+var ErrName = errors.New("no such variable")
+var ErrNoAccessLevel = errors.New("the CPU reports no access level")
+var ErrNoType = errors.New("the CPU names no type for the block")
+var ErrProtocol = errors.New("unexpected S7commPlus data")
+var ErrSessionKey = errors.New("the CPU sent a frame protected with a session key, which is not supported")
+var ErrStale = errors.New("the CPU no longer describes the variable as it did for Browse")
+var ErrTLSNotOffered = errors.New("the CPU did not start TLS")
+var ErrUnsupported = errors.New("reading this variable is not supported")
+var ErrValue = errors.New("not a value of the type of the variable")
