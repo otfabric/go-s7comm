@@ -16,22 +16,39 @@ import (
 	"github.com/otfabric/go-s7comm/plus"
 )
 
-func browse(t *testing.T, env ...string) *plus.Program {
+// browse returns the program of a new server, with the server and a session.
+func browse(t *testing.T, env ...string) (*plus.Program, *plus.Session, *server) {
 	t.Helper()
 	s := startServer(t, true, env...)
 	session, err := plus.Dial(t.Context(), s.address, plus.Config{PinnedSHA256: [][sha256.Size]byte{s.pin}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = session.Close() }()
+	t.Cleanup(func() {
+		if err := session.Err(); err != nil {
+			t.Errorf("the session ended: %v", err)
+		}
+		_ = session.Close()
+	})
 	p, err := session.Browse(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session.Err() != nil {
-		t.Errorf("the session ended: %v", session.Err())
+	return p, session, s
+}
+
+// recording returns recorded types that the server can replay.
+func recording(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile("../internal/wire/testdata/s7commplus-python/recordings.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return p
+	var recorded map[string]string
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	return recorded[name]
 }
 
 func members(t *plus.Type) string {
@@ -71,7 +88,7 @@ func blockOf(t *testing.T, p *plus.Program, id uint32) plus.Block {
 
 // The blocks that the server declares itself.
 func TestBrowse(t *testing.T) {
-	p := browse(t)
+	p, _, _ := browse(t)
 	const want = "Bool0 Bool, Bool1 Bool, Byte Byte, Char Char, Word Word, Int Int, DWord DWord, DInt DInt, Real Real, LReal LReal, USInt USInt, UInt UInt, " +
 		"UDInt UDInt, SInt SInt, ULInt ULInt, LInt LInt, LWord LWord, String String[254], WString WString[254]"
 	b := blockOf(t, p, 0x8A0E000A)
@@ -103,14 +120,6 @@ func TestBrowse(t *testing.T) {
 // Arrays, structures and user-defined types, which the server only replays:
 // the types are a recording of a CPU.
 func TestBrowseReplayed(t *testing.T) {
-	raw, err := os.ReadFile("../internal/wire/testdata/s7commplus-python/recordings.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var recorded map[string]string
-	if err := json.Unmarshal(raw, &recorded); err != nil {
-		t.Fatal(err)
-	}
 	tests := []struct {
 		recording, blocks string
 		want              map[uint32]string
@@ -123,7 +132,7 @@ func TestBrowseReplayed(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.recording, func(t *testing.T) {
-			p := browse(t, "S7PLUS_TYPES="+recorded[tt.recording], "S7PLUS_BLOCKS="+tt.blocks)
+			p, _, _ := browse(t, "S7PLUS_TYPES="+recording(t, tt.recording), "S7PLUS_BLOCKS="+tt.blocks)
 			for id, want := range tt.want {
 				if b := blockOf(t, p, id); b.Err != nil || !strings.HasSuffix(members(b.Type), want) {
 					t.Errorf("%v\n got %s\nwant %s", b.Err, members(b.Type), want)

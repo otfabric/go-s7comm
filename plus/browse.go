@@ -186,16 +186,21 @@ var areas = []struct {
 // ends 0.1 s later and Browse returns with it. Nothing can follow a request that
 // may be half written.
 func (s *Session) Browse(ctx context.Context) (*Program, error) {
-	b := browser{s: s, types: map[uint32]*browsed{}, errs: map[error]error{}}
+	b := newBrowser(s)
 	p, err := b.program(ctx)
-	if err == nil {
-		s.log.Debug("s7commplus: browsed", "blocks", len(p.Blocks), "types", len(b.types), "members", b.members, "octets", b.octets)
-		return p, nil
+	if err != nil {
+		return nil, s.failed(ctx, "browse", err)
 	}
+	s.log.Debug("s7commplus: browsed", "blocks", len(p.Blocks), "types", len(b.types), "members", b.members, "octets", b.octets)
+	return p, nil
+}
+
+// failed is the error of a call that sends more than one request.
+func (s *Session) failed(ctx context.Context, call string, err error) error {
 	if ended := s.Err(); ended != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
 		err = ended // and not the refusal of one object that came before the end
 	}
-	return nil, fmt.Errorf("s7commplus: browse: %w", err)
+	return fmt.Errorf("s7commplus: %s: %w", call, err)
 }
 
 // browsed is a type, or the reason why it is not there.
@@ -220,6 +225,7 @@ func (t *browsed) get() (*Type, error) {
 	return t.result, nil
 }
 
+// browser asks for descriptions, and counts what they take.
 type browser struct {
 	s       *Session
 	types   map[uint32]*browsed
@@ -227,6 +233,10 @@ type browser struct {
 	errs    map[error]error
 	octets  int
 	members int
+}
+
+func newBrowser(s *Session) *browser {
+	return &browser{s: s, types: map[uint32]*browsed{}, errs: map[error]error{}}
 }
 
 func (b *browser) program(ctx context.Context) (*Program, error) {
@@ -315,9 +325,11 @@ func blocksOf(objects []wire.Object) (blocks []wire.Object, inside []int, err er
 	return blocks, inside, nil
 }
 
+// dataBlocks is the upper half of the id of a data block; the lower one is its number.
+const dataBlocks = 0x8A0E
+
 // block returns the block that o describes, and the id of its type or 0.
 func (b *browser) block(ctx context.Context, o wire.Object) (Block, uint32, error) {
-	const dataBlocks = 0x8A0E // the upper half of the id; the lower one is the number
 	block := Block{ID: o.ID, Class: Class(o.Class), Name: o.Name, Number: o.Number}
 	if o.Err != nil {
 		block.Err = readError(o.Err)
@@ -448,6 +460,7 @@ func typeIn(objects []wire.Object, id uint32) (wire.Object, error) {
 var (
 	errNoName      = fmt.Errorf("%w: a member without a name", ErrProtocol)
 	errUnknownType = fmt.Errorf("%w: a member of an unknown type", ErrProtocol)
+	errTwice       = fmt.Errorf("%w: a member with the name or the number of another one", ErrProtocol)
 )
 
 // keep makes the result of o, but for the types of its members. It keeps
@@ -478,6 +491,37 @@ func (b *browser) keep(t *browsed, o wire.Object) {
 		if raw.Struct != 0 {
 			t.inner = append(t.inner, innerType{i, raw.Struct})
 		}
+	}
+	t.result.refuseTwice()
+}
+
+// refuseTwice marks the members that share a name or a number, and so cannot be
+// told apart.
+func (t *Type) refuseTwice() {
+	names, ids := make(map[string]int, len(t.Members)), make(map[uint32]int, len(t.Members))
+	for i := range t.Members {
+		m := &t.Members[i]
+		first, sameName := names[m.Name]
+		other, sameID := ids[m.ID]
+		if sameName {
+			m.refuse(errTwice)
+			t.Members[first].refuse(errTwice)
+		} else {
+			names[m.Name] = i
+		}
+		if sameID {
+			m.refuse(errTwice)
+			t.Members[other].refuse(errTwice)
+		} else {
+			ids[m.ID] = i
+		}
+	}
+}
+
+// refuse sets Err, unless it has a reason.
+func (m *Member) refuse(err error) {
+	if m.Err == nil {
+		m.Err = err
 	}
 }
 
@@ -553,19 +597,29 @@ func (b *browser) typeOf(ctx context.Context, block uint32) (uint32, error) {
 		return 0, readError(err)
 	}
 	if refused != 0 {
-		return 0, &RefusedError{Request: wire.FuncGetMultiVariables.String(), Return: uint64(refused)}
+		return 0, refusedItem(refused)
 	}
 	return id, nil
 }
 
 // read sends a request that reads, and returns the payload of its reply.
 func (b *browser) read(ctx context.Context, f wire.Function, build func(seq uint16, session, integrity uint32) []byte) ([]byte, error) {
+	payload, value, err := b.send(ctx, f, build)
+	if err == nil && value != 0 {
+		// The public clients read nothing behind such a value either.
+		err = &RefusedError{Request: f.String(), Return: uint64(value)}
+	}
+	return payload, err
+}
+
+// send is read for a reply that is of use with a return value other than 0.
+func (b *browser) send(ctx context.Context, f wire.Function, build func(seq uint16, session, integrity uint32) []byte) ([]byte, wire.ReturnValue, error) {
 	s := b.s
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
 	if closed {
-		return nil, ErrClosed
+		return nil, 0, ErrClosed
 	}
 	payload, value, err := s.request(ctx, f, wire.Version2, func(seq uint16) []byte {
 		s.in.SetLimit(maxBrowseMessage)
@@ -573,11 +627,7 @@ func (b *browser) read(ctx context.Context, f wire.Function, build func(seq uint
 		return build(seq, s.id, s.reads)
 	})
 	if b.octets += len(payload); b.octets > maxBrowseOctets {
-		return nil, fmt.Errorf("%w of %d octets", errTooMuch, maxBrowseOctets)
+		return nil, 0, fmt.Errorf("%w of %d octets", errTooMuch, maxBrowseOctets)
 	}
-	if err == nil && value != 0 {
-		// The public clients read nothing behind such a value either.
-		err = &RefusedError{Request: f.String(), Return: uint64(value)}
-	}
-	return payload, err
+	return payload, value, err
 }

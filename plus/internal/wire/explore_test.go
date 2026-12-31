@@ -5,7 +5,6 @@ package wire
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -342,39 +341,6 @@ func TestDecodeExploreKeepsNoInput(t *testing.T) {
 	}
 }
 
-func TestDecodeTypeID(t *testing.T) {
-	tests := []struct {
-		name, in string
-		id       uint32
-		refused  ReturnValue
-		err      error
-	}{
-		{"id", "00 01 0012 92000029 00 00 05 00000000", 0x92000029, 0, nil},
-		{"no type", "00 01 0012 00000000 00 00 05 00000000", 0, 0, nil},
-		{"with flags", "00 01 8012 92000029 00 00", 0x92000029, 0, nil},
-		{"refused", "00 00 01 d180b3a08086b9ff89 00 05 00000000", 0, 0xA2019A00019CFF89, nil},
-		{"neither", "00 00 00 05 00000000", 0, 0, ErrMalformed},
-		{"both", "00 01 0012 92000029 00 01 05 00", 0, 0, ErrMalformed},
-		{"another item", "00 02 0012 92000029 00 00", 0, 0, ErrMalformed},
-		{"twice", "00 01 0012 92000029 01 0012 92000029 00 00", 0, 0, ErrMalformed},
-		{"error of another item", "00 00 02 05 00", 0, 0, ErrMalformed},
-		{"two errors", "00 00 01 05 01 05 00", 0, 0, ErrMalformed},
-		{"a number", "00 01 0004 05 00 00", 0, 0, ErrUnsupported},
-		{"an array", "00 01 1012 01 92000029 00 00", 0, 0, ErrUnsupported},
-		{"cut off", "00 01 0012 9200", 0, 0, ErrMalformed},
-		{"no errors", "00 01 0012 92000029 00", 0, 0, ErrMalformed},
-		{"empty", "", 0, 0, ErrMalformed},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			id, refused, err := DecodeTypeID(unhex(t, tt.in))
-			if id != tt.id || refused != tt.refused || !errors.Is(err, tt.err) {
-				t.Errorf("%08X, %v, %v; want %08X, %v, %v", id, refused, err, tt.id, tt.refused, tt.err)
-			}
-		})
-	}
-}
-
 func FuzzDecodeExplore(f *testing.F) {
 	for _, in := range recordings(f) {
 		if len(in) < 1500 { // the larger one has nothing more for the fuzzer
@@ -437,18 +403,6 @@ func FuzzDecodeMember(f *testing.F) {
 		}
 		if layout := m.Flags >> 12; layout == 0 && m.Err == nil {
 			t.Errorf("%x: %+v", in, m)
-		}
-	})
-}
-
-func FuzzDecodeTypeID(f *testing.F) {
-	for _, s := range []string{"00 01 0012 92000029 00 00 05 00000000", "00 00 01 d180b3a08086b9ff89 00 05 00000000"} {
-		f.Add(unhex(f, s))
-	}
-	f.Fuzz(func(t *testing.T, in []byte) {
-		id, refused, err := DecodeTypeID(in)
-		if id != 0 && (refused != 0 || err != nil) || id != 0 && !strings.Contains(hex.EncodeToString(in), fmt.Sprintf("%08x", id)) {
-			t.Errorf("%x: %08X, %v, %v", in, id, refused, err)
 		}
 	})
 }

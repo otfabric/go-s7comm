@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-// Package wire has the S7commPlus encoding that sessions and browsing need:
+// Package wire has the S7commPlus encoding that sessions, browsing and reads need:
 // integers of variable length, frames and their reassembly, headers, system
-// events, the reply that opens a session, objects and the types in them.
+// events, the reply that opens a session, objects and the types in them, and values.
 //
 // Siemens has published no specification. The layouts are facts read from
 // public implementations, which go back largely to one origin (the README of

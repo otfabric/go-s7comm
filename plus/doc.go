@@ -7,7 +7,14 @@
 // It opens a session: it connects, starts TLS, checks the certificate of the
 // CPU, creates the session, keeps it and closes it. In a session it browses:
 // Session.Browse gives the names, types and settings of the data blocks and of
-// the tags. It does not read or write values.
+// the tags. It reads values of data blocks by these names: Program.Variable finds
+// one, and Session.Read reads several, with an outcome for each. It does not
+// write values, and does not read tags.
+//
+// A value that is not of the type that Browse found is an error, and never
+// converted. So is one whose description in the CPU is not the same any more
+// after it was read. Session.Read says what that does not detect. The values of
+// one Read are not of one moment.
 //
 // What Browse does not understand, or what the CPU refuses, is in its result
 // with the reason, in a field Err. It is not guessed and not left out.
@@ -24,8 +31,8 @@
 //
 // Siemens has published no specification of S7commPlus. This package was
 // tested with a test server and with cases for its decoders, both from other
-// projects, which share their ancestry, and with seven recorded replies of one
-// CPU that one of them has published. Whether those came over TLS is not known.
-// It was not tested with a CPU, and no recorded TLS session of a CPU was
-// available. The README says what each part rests on.
+// projects, which share their ancestry, and with recorded replies of CPUs
+// that they have published: seven for browsing, whose kind of session is not
+// known, and nine for reading, four of them said to be over TLS. It was not
+// tested with a CPU, and no recording of a whole TLS session was available. The README says what each part rests on.
 package plus

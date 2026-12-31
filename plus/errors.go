@@ -35,14 +35,35 @@ var (
 	// or did not expect.
 	ErrProtocol = errors.New("unexpected S7commPlus data")
 
-	// ErrLimit means that a message of the CPU is larger, or nested deeper,
-	// than this package allows.
-	ErrLimit = errors.New("S7commPlus message exceeds a limit")
+	// ErrLimit means that something is over a limit of this package: a message
+	// of the CPU, by its size or its nesting, or what Browse or Read was asked
+	// for as a whole.
+	ErrLimit = errors.New("a limit of this package is exceeded")
 
 	// ErrNoType means that the CPU names no type for a data block, so that its
 	// members are not known. The sources say that it is so for a block that is
 	// only in the load memory.
 	ErrNoType = errors.New("the CPU names no type for the block")
+
+	// ErrName means that a Program has nothing with the name given to
+	// Program.Variable, that more than one thing has it, or that it is not
+	// written as the documentation of that method says.
+	ErrName = errors.New("no such variable")
+
+	// ErrUnsupported means that a variable exists, and that this package does not
+	// read it: there is no good evidence for how its value travels.
+	ErrUnsupported = errors.New("reading this variable is not supported")
+
+	// ErrStale means that the CPU does not describe a variable, after its value
+	// was read, as it did for Browse, or does not describe it any more. The
+	// program was changed, most likely, and the value may be that of something
+	// else. It is dropped. Browse again.
+	ErrStale = errors.New("the CPU no longer describes the variable as it did for Browse")
+
+	// ErrValue means that a value came that is none of the type that Browse
+	// found: the CPU sent another type or another number of elements, or something
+	// that is no value of the type, such as a Date_And_Time in the month 13.
+	ErrValue = errors.New("not a value of the type of the variable")
 
 	// ErrDisconnected means that the connection ended, and not by Close.
 	ErrDisconnected = errors.New("the connection to the CPU ended")

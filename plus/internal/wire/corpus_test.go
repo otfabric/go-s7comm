@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -167,6 +168,9 @@ func decodeCase(kind string, in []byte) (result string, consumed int, err error)
 	case "typeobject":
 		result, err = decodeType(in)
 		return result, 0, err
+	case "readreply":
+		result, err = decodeReply(in)
+		return result, 0, err
 	}
 	return result, c.off, c.err
 }
@@ -204,17 +208,61 @@ func decodeType(in []byte) (string, error) {
 	return "", errors.New("no such type")
 }
 
+// decodeReply reads the number of the items and the reply to a request for
+// them. The corpus does not look at what follows the two lists, so neither does
+// this; where DecodeValues accepts it, it has to say the same.
+func decodeReply(in []byte) (string, error) {
+	if len(in) == 0 {
+		return "", errors.New("no number of items")
+	}
+	c := cursor{b: in[1:]}
+	value := c.vu64()
+	items := c.items(int(in[0]))
+	if c.err != nil {
+		if value != 0 && strings.Contains(c.err.Error(), "were asked for") {
+			return "", errOtherItem
+		}
+		return "", c.err
+	}
+	if whole, err := DecodeValues(append(bytes.Clone(in[1:1+c.off]), 5, 0, 0, 0, 0), int(in[0])); err != nil || !reflect.DeepEqual(whole, items) {
+		return "", fmt.Errorf("DecodeValues: %+v, %v", whole, err)
+	}
+	var all []string
+	refused, missing := false, false
+	for _, i := range items {
+		switch v := i.Value; {
+		case i.Refused != 0:
+			refused = true
+			all = append(all, "-")
+		case !i.Answered:
+			missing = true
+		default:
+			all = append(all, "v"+valueText(scalar{typ: v.Type, raw: v.Raw, num: v.Num}))
+		}
+	}
+	if value != 0 && !refused {
+		return "refused", nil
+	}
+	if missing {
+		return "", errors.New("no answer for an item") // which is an error of that one in package plus
+	}
+	return strings.Join(all, ","), nil
+}
+
 var (
 	// errShortHeader is what the corpus leaves to the step after it.
 	errShortHeader = errors.New("the header ends early")
 	// errEnd marks a reply that differs from a good one behind its objects only.
 	errEnd = errors.New("other octets than zeros after the objects")
+	// errOtherItem marks a reply with an item that was not asked for, which the
+	// corpus takes for a refusal of all because of its return value.
+	errOtherItem = errors.New("another item")
 )
 
 // stricter reports whether err is one of the things that this package
 // refuses, by design, where the corpus goes on.
 func stricter(err error) bool {
-	return errors.Is(err, ErrProtectedFrame) || errors.Is(err, errShortHeader) || errors.Is(err, errEnd)
+	return errors.Is(err, ErrProtectedFrame) || errors.Is(err, errShortHeader) || errors.Is(err, errEnd) || errors.Is(err, errOtherItem)
 }
 
 // wantText is the answer of a case without what this package does not keep:
@@ -252,9 +300,9 @@ func wantVersion(t *testing.T, c corpusCase) string {
 
 func TestCorpus(t *testing.T) {
 	counts := map[string]int{"u32": 281, "u64": 289, "i32": 238, "i64": 241, "pvalue": 560, "createobj": 98, "reassemble": 263, "incoming": 316,
-		"vartypes": 168, "varnames": 98, "typeobject": 593}
+		"vartypes": 168, "varnames": 98, "typeobject": 593, "readreply": 196}
 	// What is refused here and accepted there, by design.
-	strict := map[string]int{"reassemble": 11, "incoming": 94, "typeobject": 18}
+	strict := map[string]int{"reassemble": 11, "incoming": 94, "typeobject": 18, "readreply": 4}
 	corpus := loadCorpus(t)
 	for kind, n := range counts {
 		t.Run(kind, func(t *testing.T) {

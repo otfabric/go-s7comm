@@ -182,9 +182,10 @@ func TestHostileLengthsAllocateLittle(t *testing.T) {
 		"list of names":   typeStart + "ac ffff ff 41",
 		"attributes":      typeStart + "a3 8169 0015 8fffffff7f",
 		"items":           "00 8fffffff7f 0012",
+		"array in item":   "00 01 100c 8fffffff7f 00",
 	} {
 		in, decode := unhex(t, in), func(b []byte) error { _, err := DecodeExplore(b); return err }
-		if name == "items" {
+		if strings.Contains(name, "item") {
 			decode = func(b []byte) error { _, _, err := DecodeTypeID(b); return err }
 		}
 		tests = append(tests, struct {
@@ -315,6 +316,8 @@ func TestValue(t *testing.T) {
 		{"0014 02 0000000000000000 04 01 aa", true, ErrUnsupported},
 		{"1002 03 010203", false, nil},
 		{"9003 02 01020304", false, nil},
+		{"100c 01 deadbeef", false, nil}, // as recorded, see TestDecodeValuesRecordings
+		{"100d 01 0000000000000001", false, ErrUnsupported},
 		{"1014 02 00 01 aa 00 00", false, nil},
 		{"4015 01 01 41 05 00 00", false, nil},
 		{"4014 01 00 01 41 00", false, nil},

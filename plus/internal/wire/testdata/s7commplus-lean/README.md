@@ -1,16 +1,26 @@
 # Decoder cases of s7commplus-lean
 
-`decode.json` has 3,145 of the 15,515 cases in `conformance/v1/decode.json` of [gijzelaerr/s7commplus-lean](https://github.com/gijzelaerr/s7commplus-lean) at commit `485d7893d6fe818599efc6b926399b55f189fec3`. Licence: MIT, in [LICENSE](LICENSE).
+`decode.json` has 3,353 of the 15,515 cases in `conformance/v1/decode.json` of [gijzelaerr/s7commplus-lean](https://github.com/gijzelaerr/s7commplus-lean) at commit `485d7893d6fe818599efc6b926399b55f189fec3`. Licence: MIT, in [LICENSE](LICENSE).
 
 | | |
 |---|---|
 | SHA-256 of the original | `fb6a2d752cd5796fc12e27e7514ef62f1f9dfe64e22f0149bbdbbb45cedf20eb` |
-| SHA-256 of this file | `6444a2ac66f63eccb51d50282b9b1c5bba7857ec0959189ed35f9ff669d6567a` |
-| Kinds kept | `u32`, `u64`, `i32`, `i64`, `pvalue`, `createobj`, `reassemble`, `incoming`: what a session needs. `vartypes`, `varnames`, `typeobject`: what browsing needs |
+| SHA-256 of this file | `21bc63ffe64286341aecd564f63829ad7c3a57038062853eb2b54894df5cb1b2` |
+| Kinds kept | `u32`, `u64`, `i32`, `i64`, `pvalue`, `createobj`, `reassemble`, `incoming`: what a session needs. `vartypes`, `varnames`, `typeobject`: what browsing needs. `readreply`: what reading needs. `tags`: only the 12 programs that the others of that kind were made from |
 | Changed | Nothing in a case. The other kinds are left out, and each case is on a line of its own |
 
-What the cases are: inputs with the answer that the decoder of that project gives, most of them made from a few seeds by cutting, extending and changing them. They show that two decoders agree. The seeds of `createobj` name a CPU 1214C with firmware V4.2; the project has recordings of such a CPU without TLS. Nothing here is from a session over TLS.
+What the cases are: inputs with the answer that the decoder of that project gives, most of them made from a few seeds by cutting, extending and changing them. They show that two decoders agree. The seeds of `createobj` name a CPU 1214C with firmware V4.2; the project has recordings of such a CPU without TLS. None of these cases is from a session over TLS.
 
 The kinds for browsing are made in the same way, with names and ids that no CPU has sent. What they give beyond the fields of this module, the checksum of a member and the time of a change, is not compared. `programobjects` is left out: its replies have no end, and give names in forms that no recording has.
 
-`TestCorpus` compares all of them, and lists where this module is stricter on purpose.
+`tags` are small made-up programs, with the address that the project gives for each value in them. `TestVariableAddressesInCorpus` in module `plus` compares the addresses. `readreply` has replies to reads, without what follows the two lists in them.
+
+`TestCorpus` compares all others, and lists where this module is stricter on purpose.
+
+## Recorded replies to reads
+
+`multiread-partial-failure.json` is `fixtures/s7-1500-v2.9-multiread-partial-failure.json` of the same project and commit, unchanged. SHA-256: `75dff23bc0415fd416aa3e827738b28076ba1980dc0e92de34d9ee57b10a4500`. It has four replies of a CPU 1512SP-1 PN (6ES7 512-1CK01-0AB0) with firmware V2.9, in which some items are refused. The file says that they are from a session over TLS with a password, and names an issue of s7commplus-python as its source. The addresses in the requests were offsets, not names.
+
+Five more are in `TestDecodeValuesRecordings` itself, with the place where each was published: s7commplus-lean, `Tests.lean`, and s7commplus-python, `tests/test_s7_codec.py`. They are of a CPU 1511-1 PN V2.9.9 (two), a CPU 1512SP F-1 PN V1.8.4 (a String and a WString by name) and a CPU 1214C V4.2 (an array of DWord). s7commplus-lean lists the first four with its sessions with a key; a comment in s7commplus-python says that a reply of the CPU 1511-1 PN with the same end was over TLS. For the array nothing is said.
+
+As for all of these, where they come from is known by the word of that project only.

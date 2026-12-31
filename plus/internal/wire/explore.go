@@ -77,53 +77,6 @@ func Explore(seq uint16, session, id, integrity uint32, attrs ...uint32) []byte 
 	return append(appendVLQ(b, integrity), 0, 0, 0, 0, 0)
 }
 
-// ReadTypeID returns the request for the id of the type of a data block. It
-// reads no value of the program.
-func ReadTypeID(seq uint16, session, block, integrity uint32) []byte {
-	b := appendHeader(nil, FuncGetMultiVariables, seq, session, flagsSession)
-	b = append(b, 0, 0, 0, 0, // no link
-		1, // one item
-		5, // of so many numbers
-		0) // no checksum of the symbol
-	b = appendVLQ(b, block)
-	b = append(b, 2) // the numbers below
-	b = append(appendVLQ(b, idActualValue), lidTypeInfo)
-	return append(appendVLQ(appendQualifier(b), integrity), 0, 0, 0, 0)
-}
-
-// DecodeTypeID reads the payload of the reply to ReadTypeID: the id, or the
-// return value with which the CPU refused the one item.
-func DecodeTypeID(payload []byte) (id uint32, refused ReturnValue, err error) {
-	c := cursor{b: payload}
-	c.vu64()
-	values, errs := 0, 0
-	for n := c.vu32(); n != 0 && c.err == nil; n = c.vu32() {
-		if values++; n != 1 || values > 1 {
-			c.fail(ErrMalformed, "value of item %d, and only one was asked for", n)
-			break
-		}
-		if s := c.scalar(); c.err == nil && s.typ != typeRID {
-			c.fail(ErrUnsupported, "id of a type as a value of type 0x%02X", s.typ)
-		} else if c.err == nil {
-			id = binary.BigEndian.Uint32(s.raw)
-		}
-	}
-	for n := c.vu32(); n != 0 && c.err == nil; n = c.vu32() {
-		if errs++; n != 1 || errs > 1 {
-			c.fail(ErrMalformed, "error of item %d, and only one was asked for", n)
-			break
-		}
-		refused = ReturnValue(c.vu64())
-	}
-	if c.err == nil && values+errs != 1 {
-		c.fail(ErrMalformed, "%d values and %d errors for one item", values, errs)
-	}
-	if c.err != nil {
-		return 0, 0, fmt.Errorf("reply to GetMultiVariables: %w", c.err)
-	}
-	return id, refused, nil
-}
-
 // Object is an object in the reply to Explore. Only what has a field here is
 // kept of it.
 type Object struct {

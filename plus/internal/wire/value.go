@@ -100,8 +100,8 @@ func (c *cursor) scalar() scalar {
 
 // value reads a value or an array and returns it when it is a single one.
 //
-// Arrays whose elements have no fixed width, blobs apart, are refused: the
-// sources read them differently or not at all.
+// Arrays whose elements have no fixed width, blobs apart, and those of LWord are
+// refused: the sources read them differently or not at all.
 func (c *cursor) value() (s scalar, single bool) {
 	if c.left() < 2 {
 		c.fail(ErrMalformed, "input ends in front of a value")
@@ -112,7 +112,7 @@ func (c *cursor) value() (s scalar, single bool) {
 	case 0x10, 0x90: // a number of elements
 		c.off += 2
 		count := uint64(c.vu32())
-		if n, ok := width(typ); ok && n > 0 && typ != typeDWord && typ != typeLWord {
+		if n, ok := width(typ); ok && n > 0 && typ != typeLWord {
 			c.bytes(count * uint64(n)) // at most 2^32 * 8
 			return scalar{}, false
 		}

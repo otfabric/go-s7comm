@@ -526,7 +526,7 @@ func (s *Session) Err() error {
 	return s.err
 }
 
-// Close ends whatever Browse is doing, after the request that is under way.
+// Close ends whatever Browse or Read is doing, after the request that is under way.
 //
 // Close asks the CPU to delete the session, closes the connection and waits
 // until nothing of the session runs any more. It takes at most
