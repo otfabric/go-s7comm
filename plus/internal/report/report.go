@@ -34,7 +34,7 @@ const (
 )
 
 const warning = `NOT FOR A CONTROLLER IN PRODUCTION. Only for one that you are allowed to test, and that controls nothing.
-Module plus is experimental, and its project never tested it with a real CPU. This command only reads.
+The project of module plus has not tested it with a physical CPU yet: your report helps. This command only reads.
 It does create a session in the CPU and delete it, and asks for the names and types as fast as the CPU answers.
 `
 

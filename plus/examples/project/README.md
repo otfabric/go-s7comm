@@ -8,7 +8,7 @@ go run . -address 192.0.2.10 -ca project-ca.pem \
 	Motor.Speed 'Motor.Axis[2].Speed'
 ```
 
-It only reads: module [plus](../../README.md) has nothing that writes a value. Writes need a decision of their own first ([ADR 0002](../../../docs/adr/0002-s7commplus-profile.md)). It is experimental, as `plus` is, and **was not tested with a real controller**.
+It only reads: module [plus](../../README.md) has nothing that writes a value. Writes need a decision of their own first ([ADR 0002](../../../docs/adr/0002-s7commplus-profile.md)). It was tested with a simulator and recorded types, and **not yet with a physical controller**.
 
 The program is a module of its own that is never released, because it needs both the root module (package `project`) and `plus`, and neither of these needs the other. To use it, copy `bind` from [bind.go](bind.go) and change it.
 

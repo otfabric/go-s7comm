@@ -2,8 +2,9 @@
 
 // Package plus opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus.
 //
-// It is experimental and not ready for production. Its API and its behaviour may change
-// in any version, and it was never tested with a real CPU.
+// It is tested against reference implementations and recorded protocol traffic, and not
+// with a physical CPU yet. The section Compatibility of its README has what was verified
+// for each CPU and each function. Before v1.0.0, a new minor version may change the API.
 //
 // It opens a session: it connects, starts TLS, checks the certificate of the
 // CPU, creates the session, keeps it and closes it. In a session it browses:

@@ -22,7 +22,7 @@ We will acknowledge your report within 48 hours and aim to provide a fix or miti
 | Latest release | Yes |
 | Older releases | Best effort |
 
-This holds for each of the two modules. Module `plus` is experimental: a fix comes with its next version, which may change its API.
+This holds for each of the two modules. A fix for module `plus` comes with its next version. Before v1.0.0 a new minor version of it may change the API.
 
 Reports of what a real controller did with module `plus` are [no vulnerability reports](plus/README.md#reports-from-a-controller), and are public: do not send passwords, keys, recordings of a login or contents of a project there.
 

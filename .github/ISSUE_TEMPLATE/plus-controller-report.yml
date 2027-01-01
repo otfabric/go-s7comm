@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you. Module plus is experimental and was never tested with a real CPU by this project, so any result helps, also "the session does not open". One form for each CPU and firmware.
+        Thank you. This project has not tested module plus with a physical CPU yet, so any result helps, also "the session does not open". One form for each CPU and firmware.
 
         **This page is public.** Do not send passwords, a recording of a login, certificates with their keys, TLS key logs, contents or names of a project, addresses, serial numbers, or names of people, companies or plants. Look through every text before you paste it. **An error can have such names in it:** of the certificate authority, which often has the name of the project, names and addresses that are in the certificate, the name of a host, and addresses of the network. The command below leaves them out. With v0.1.0 look at its line `CPU:` yourself: that is text of the CPU, unchanged.
 

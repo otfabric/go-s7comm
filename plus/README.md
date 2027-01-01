@@ -1,6 +1,8 @@
 # go-s7comm/plus
 
-**Experimental, and not ready for production.** Its API and behaviour may change in any version. It was never tested with a real CPU, only with recorded replies, a simulator and tests of its own.
+S7commPlus is a read-only Go client for modern Siemens PLCs, tested against reference implementations and recorded protocol traffic. We welcome community contributions to extend our hardware and firmware compatibility coverage.
+
+[Compatibility](#compatibility) says what was verified, and how, for each CPU and each function. No physical CPU has been tested by this project yet.
 
 This module opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus, in Go. It is a module of its own beside [go-s7comm](../README.md), which speaks classic S7comm:
 
@@ -8,12 +10,13 @@ This module opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus, in Go.
 go get github.com/otfabric/go-s7comm/plus
 ```
 
-- **It only reads.** It opens a session over TLS, checks the certificate of the CPU, browses the names, types and settings of data blocks and tags, reads values of data blocks by their names, and reports the access level that the CPU advertises. No request that it can send writes a value, or starts, stops or loads anything ([how that is held](#what-is-held-by-tests)).
+- **It only reads, in this version.** S7commPlus itself can do more: reading came first here. Login with your own password and writes of process values are [planned](../docs/ROADMAP.md#m2-s7commplus), each after a decision of its own. It opens a session over TLS, checks the certificate of the CPU, browses the names, types and settings of data blocks and tags, reads values of data blocks by their names, and reports the access level that the CPU advertises. No request that it can send writes a value, or starts, stops or loads anything ([how that is held](#what-is-held-by-tests)).
 - **It does not** [log in](#access), subscribe, read tags, or fall back to anything else when a session over TLS cannot be opened.
-- **What it rests on is weak.** Siemens has published no specification of S7commPlus. We know of no public recording of a whole TLS session of a CPU, and the public implementations go back largely to one origin. [Every feature with its evidence, and what is missing](../docs/FEATURE-STATUS.md#module-plus-s7commplus), has recorded replies, the simulator and real controllers in columns of their own; [What this rests on](#what-this-rests-on) goes through the parts.
-- **Do you have a CPU to try it with?** That is what this version is for: [Reports from a controller](#reports-from-a-controller).
+- **What it rests on.** Siemens has published no specification of S7commPlus. We know of no public recording of a whole TLS session of a CPU, and the public implementations go back largely to one origin. [Every feature with its evidence, and what is missing](../docs/FEATURE-STATUS.md#module-plus-s7commplus), has recorded replies, the simulator and real controllers in columns of their own; [What this rests on](#what-this-rests-on) goes through the parts.
+- **Do you have a CPU to try it with?** Tell us what happened: [Reports from a controller](#reports-from-a-controller).
+- **Versions.** Before v1.0.0, a new minor version may change the API, and its notes say so.
 
-[Release notes](RELEASE.md) · [Errors](#which-cpus) · [Access levels and login](ACCESS.md) · [Security](../SECURITY.md#s7commplus-the-connection-and-access-to-the-cpu) · what is next: [ADR 0002](../docs/adr/0002-s7commplus-profile.md)
+[Compatibility](#compatibility) · [Release notes](RELEASE.md) · [Errors](#which-cpus) · [Access levels and login](ACCESS.md) · [Security](../SECURITY.md#s7commplus-the-connection-and-access-to-the-cpu) · what is next: [ADR 0002](../docs/adr/0002-s7commplus-profile.md)
 
 ## Use
 
@@ -282,6 +285,65 @@ TLS is the only kind of session here. When it cannot be opened, the program gets
 
 Every error of `Dial` and `Open` but `ErrConfig` comes in an `OpenError`, which has the stage.
 
+## Compatibility
+
+Each entry has the strongest evidence that there is for it:
+
+| Level | What it means here |
+|---|---|
+| **Hardware verified** | This project ran it against a physical CPU |
+| **Recorded traffic verified** | This module reads replies that others recorded from such a CPU and published |
+| **Simulator verified** | It works with a reference implementation that acts as a CPU |
+| **Not yet verified** | It is implemented, with tests of its own only |
+| **Unsupported** | The module does not do it, and gives an error |
+
+No entry is hardware verified yet. **If you have a CPU to try it with, [your report](#reports-from-a-controller) is the most useful contribution there is**; what users report is [listed](#what-becomes-of-a-report) with the CPU and its firmware.
+
+### CPUs and firmware
+
+| CPU | Firmware | Level | What the evidence is |
+|---|---|---|---|
+| CPU 1512C-1 PN | V2.9 | Recorded traffic verified: browsing | Seven replies. Session over TLS: not yet verified |
+| CPU 1512SP-1 PN or 1512C-1 PN ([which one is not clear](#evidence-for-reading)) | V2.9 | Recorded traffic verified: several items in one reply, good and refused | Four replies, said to be over TLS |
+| CPU 1511-1 PN | V2.9.9 | Recorded traffic verified: items that are refused | Two replies |
+| CPU 1211C | V4.5.2 | Recorded traffic verified: access level | One reply, from a session with a session key. Session over TLS: not yet verified |
+| Other S7-1500 from V2.9, other S7-1200 from V4.5 | | Not yet verified | These can have sessions over TLS, [according to Siemens](#which-cpus) |
+| S7-1500 before V2.9, S7-1200 before V4.5 | | Unsupported | They have no session over TLS. Single replies of a CPU 1214C V4.2 and a CPU 1512SP F-1 PN V1.8.4 are used as evidence for the form of values and of the access level |
+| S7-300, S7-400 | | Unsupported | [go-s7comm](../README.md) speaks classic S7comm with them |
+
+| Reference implementation as the server | Version | Level |
+|---|---|---|
+| Test server of s7commplus-python | 0.11.0 | Simulator verified: session, browsing, reads by name. It gives a Char in another type, and refuses nothing |
+| [s7comm-java-server](#the-java-server) of monindo | 0.2.2 | Simulator verified: session, browsing, reads by name, access level. It refuses whole arrays, and gives the lengths of arrays of texts in another form |
+
+The two share sources. That both agree with this module is interoperability, and no independent proof of the protocol: [What this rests on](#what-this-rests-on).
+
+### Functions
+
+| Function | Level |
+|---|---|
+| Session over TLS 1.3, check of the certificate | Simulator verified |
+| Browsing data blocks, scalars, texts, arrays, structures, user-defined types | Recorded traffic verified |
+| Browsing tags of areas | Simulator verified |
+| Browsing instances of function blocks | Not yet verified |
+| Asking for all types together, when the CPU refuses a single one | Recorded traffic verified: the replies. That a CPU refuses a single one: simulator verified |
+| Reading Bool, whole numbers, bit strings, Real, LReal; elements of arrays and members of structures | Simulator verified |
+| Reading String, WString, and a whole array of DWord | Recorded traffic verified |
+| Reading Char | Simulator verified, with one of the two |
+| Reading whole arrays of other small elements | Not yet verified |
+| Reading dates, times and the types of the system | Not yet verified: the values are, [the way they travel is not](#evidence-for-reading) |
+| Items that the CPU refuses, beside good ones | Recorded traffic verified |
+| The access level that the CPU advertises | Recorded traffic verified, in sessions with a session key |
+| The error when the CPU refuses at the level "no access" | Simulator verified |
+| Login with a password | Unsupported in this version, and [planned](../docs/ROADMAP.md#m2-s7commplus). [What is known](ACCESS.md) |
+| Reading tags of areas; structures and `DTL` as a whole | Unsupported |
+| Writing process values | Unsupported in this version, and [planned](../docs/ROADMAP.md#m2-s7commplus) |
+| Subscriptions | Unsupported in this version |
+| Download and upload of programs, firmware, forcing, protection settings, start and stop | Unsupported, and not planned |
+| Sessions without TLS or with a session key | Unsupported |
+
+[Every feature with its API, tests and gaps](../docs/FEATURE-STATUS.md#module-plus-s7commplus) has more detail, as have the tables of the evidence for [browsing](#evidence-for-browsing) and [reading](#evidence-for-reading).
+
 ## What this rests on
 
 These are different things, and none stands for another:
@@ -457,7 +519,7 @@ They find changes of these kinds, and are no proof that no other way exists. The
 
 ## Reports from a controller
 
-**We ask for them.** This module was released before any test with a real CPU, so that it can get some. If you have a CPU that you may use for it, please say what happened, whatever it was. "The session does not open" is worth as much as "it works", and a wrong value without an error is worth the most.
+**We ask for them.** They are how this module gets to know more CPUs and firmware versions. If you have a CPU that you may use for it, please say what happened, whatever it was. "The session does not open" is worth as much as "it works", and a wrong value without an error is worth the most.
 
 **Which CPU.** Only one that you are allowed to test, that is not in production and controls nothing: on a desk or in a laboratory, best with a project made for this. The module writes no value and does not start, stop or load anything. But it does create a session in the CPU and delete it, and it asks as fast as the CPU answers. What that does to a CPU under load is not known.
 

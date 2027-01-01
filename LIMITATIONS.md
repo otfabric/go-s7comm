@@ -15,7 +15,7 @@ What go-s7comm does not do, or does only partly. API behaviour is in [API.md](AP
 
 ## S7commPlus
 
-It is in a module of its own, [plus](plus/README.md), which is experimental, not ready for production, and has only a part of it:
+It is in a module of its own, [plus](plus/README.md), which has a part of it. [Its compatibility matrix](plus/README.md#compatibility) says what was verified for each CPU and function:
 
 - **Sessions, browsing and reads only.** Module `plus` opens a session, keeps it and closes it, lists names and types in it, and reads values of data blocks by name. It does not write values.
 - **No login.** `plus` reports the access level that a CPU advertises, and `plus.ErrAuthenticationRequired` beside a refusal when nothing good came and the level needs a login. It has no password option, and tries nothing else. Password authentication is deferred until there is enough evidence ([what is known](plus/ACCESS.md)).
