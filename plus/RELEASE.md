@@ -4,7 +4,7 @@ The tags of this module are `plus/vX.Y.Z`. It has its own version, independent o
 
 ## v0.1.0
 
-**Status:** draft
+**Date:** 2027-01-01
 
 **Experimental, and not ready for production.** The first version of S7commPlus for S7-1200 and S7-1500 CPUs: a session over TLS, browsing in it, reading values by name, and the access level that the CPU advertises. Its API and behaviour may change in any version.
 
