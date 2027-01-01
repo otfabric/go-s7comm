@@ -4,7 +4,7 @@ The tags of this module are `plus/vX.Y.Z`. It has its own version, independent o
 
 ## v0.1.2
 
-**Date:** not released
+**Date:** 2027-01-02
 **Previous release:** v0.1.1
 
 A CPU that refuses to give a single type is browsed and read now. The API is the same. The module is still experimental, not ready for production and never tested with a real CPU.
