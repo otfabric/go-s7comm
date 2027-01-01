@@ -273,7 +273,10 @@ type Fault struct {
 	// Symbols are names of values, as for [Get], and of data blocks. The fault is for the
 	// items of a request that have a bit of one of them.
 	Symbols []string
-	Areas   []server.Area // whole ones: every data block for AreaDB
+	// Areas are whole ones: every data block for AreaDB. One that the twin does not have is
+	// one too: a client that asks for it gets the fault, in place of the answer that there is
+	// no such object.
+	Areas []server.Area
 	// Operations are read, write and the others; none is any. Setup Communication, with which
 	// a client begins, is one of the others.
 	Operations []server.Operation
@@ -682,6 +685,7 @@ type Twin struct {
 	// another task has a next step
 	// another fault begins or ends next, in real time
 	// goroutine, or what a test has for it
+	// what a test has for time.Now, or nil
 
 	// mu guards all that follows, the tasks, the steps and the faults. The server's locks
 	// are taken with mu held, and never mu with one of them. No function of the program runs
@@ -690,7 +694,7 @@ type Twin struct {
 
 	// that clients see
 	// the time zero in real time
-	// the clock is at zero until Start
+	// the clock is at zero until Start, and while New runs
 	// in simulated time
 	// where Advance goes
 	// Advance runs
@@ -876,7 +880,15 @@ func (t *Twin) SetFault(f Fault) error
 
 SetFault begins a fault, or one whose time comes. It replaces the one with its name, and counts from the start. Of several faults for one request, the one that was set first happens, and the others do not count it; a fault of the controller that comes with the request goes before.
 
-It happens to requests that come after SetFault returned. When it begins, each time that it happens to a request and when it ends there is an [Event](#type-event), so a test can see that it was there. One whose time From is over begins now, unless Until is over too; a restart or another project comes only when the clock reaches From. An error matches ErrFault or ErrLimit, and changes nothing.
+It happens to requests that come after SetFault returned. When it begins, each time that it happens to a request and when it ends there is an [Event](#type-event), so a test can see that it was there. What a time in the past means:
+
+  - one whose time From is over begins now;
+  - when Until is over too, it does not come, and there is no event;
+  - a restart or another project whose From is over does not come either: it is for that moment.
+
+The last two come when the clock reaches From again, after a simulated restart. In real time the clock goes on between a call of [Twin.Now](#func-twin-now) and this one. A fault of a scenario, or one that is set before [Twin.Start](#func-twin-start), is never in the past: a machine that stalls makes it late, and both its events come.
+
+An error matches ErrFault or ErrLimit, and changes nothing.
 
 The twin uses [server.Server.SetFaults](https://pkg.go.dev/github.com/otfabric/go-s7comm/server#Server.SetFaults) and [server.Server.SetReachable](https://pkg.go.dev/github.com/otfabric/go-s7comm/server#Server.SetReachable) of its server for this: do not call them.
 

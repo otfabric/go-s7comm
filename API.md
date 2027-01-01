@@ -1355,7 +1355,7 @@ LayoutMarker : Array[0..4] of DWord;
 import "github.com/otfabric/go-s7comm/twin"
 ```
 
-Package `twin` makes a simulated controller from a project, for tests of a program that talks to one. It is a simulator and no PLC runtime: it runs no PLC program, has no timing of a CPU, and does not do what PLCSIM does. The decisions are in [ADR 0005](docs/adr/0005-digital-twin.md); of its four steps three are there. The command and the image are not. The guide is [Test without a PLC](docs/guides/test-without-a-plc.md).
+Package `twin` makes a simulated controller from a project, for tests of a program that talks to one. It is a simulator and no PLC runtime: it runs no PLC program, has no timing of a CPU, and does not do what PLCSIM does. The decisions are in [ADR 0005](docs/adr/0005-digital-twin.md); its four steps are there but for the image. The command is `s7commctl serve`, in [s7commctl](https://github.com/otfabric/s7commctl) since v0.17.0. The guide is [Test without a PLC](docs/guides/test-without-a-plc.md).
 
 ```go
 p, err := project.Read(project.Input{Name: "pump.db", Data: source})
@@ -1583,8 +1583,9 @@ The third write of `Pump.Speed` on each connection is done, and its answer never
 | `FaultStopState` | `stop` | The CPU state shown is STOP until the fault ends, and [nothing else](#stop-and-run) |
 | `FaultProject` | | [Another project](#another-project), once |
 
-- **Which requests:** `Symbols` are names of values and of data blocks, `Areas` whole areas, `Operations` read, write and other. A request fits when an item has a bit of one of them. Without all of them it is every request.
+- **Which requests:** `Symbols` are names of values and of data blocks, `Areas` whole areas, `Operations` read, write and other. An area that the twin does not have is one too: a client that asks for it gets the fault in place of `0x0A`. A request fits when an item has a bit of one of them. Without all of them it is every request.
 - **When:** from `From` until `Until`, on the clock of the twin; zero is from now on, and without an end. `After` requests that fit go by first, and then it happens to `Times` of them. Both are counted for each connection, so that one client changes nothing for another. A client that connects again begins at zero.
+- **A time in the past,** with `SetFault`: a fault whose `From` is over begins now. When `Until` is over too, or when it is a restart or another project, it does not come before the clock is at `From` again, after a simulated restart. There is no event for that, and `FaultCount` stays 0. In real time the clock goes on while your program calls: set a short fault in a scenario or before [`Start`](#a-start-of-its-own), and it is never in the past. When the machine stalls it comes late, with both events, and can be over before a client sends a request.
 - **The first six happen to requests,** and the others to the controller, at the time `From`. With `Symbols`, `Areas`, `Operations`, `After` or `Times` a request brings those instead, once. A restart and `unreachable` end the connection of that request without doing what it asked for.
 - **Of several faults for one request** the one that was set first happens, and the others do not count that request.
 - **A test can check that it came:** `FaultCount` and `EndFault` return how often, and the events are `FaultBegan`, `FaultHappened` and `FaultEnded`.

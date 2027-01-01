@@ -273,6 +273,7 @@ type Twin struct {
 	wake      chan struct{}      // another task has a next step
 	turn      chan struct{}      // another fault begins or ends next, in real time
 	self      func() uint64      // goroutine, or what a test has for it
+	clock     func() time.Time   // what a test has for time.Now, or nil
 
 	// mu guards all that follows, the tasks, the steps and the faults. The server's locks
 	// are taken with mu held, and never mu with one of them. No function of the program runs
@@ -281,7 +282,7 @@ type Twin struct {
 	mu       sync.Mutex
 	has      *program      // that clients see
 	began    time.Time     // the time zero in real time
-	standing bool          // the clock is at zero until Start
+	standing bool          // the clock is at zero until Start, and while New runs
 	now      time.Duration // in simulated time
 	until    time.Duration // where Advance goes
 	moving   bool          // Advance runs
@@ -307,6 +308,10 @@ type Twin struct {
 // [project.Project.Layout], for a manifest that does not fit the project, or of package
 // server.
 func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
+	return newTwin(p, m, o, nil)
+}
+
+func newTwin(p *project.Project, m *project.Manifest, o Options, clock func() time.Time) (*Twin, error) {
 	if o.Budget < 0 {
 		return nil, fmt.Errorf("%w: a Budget of %v", ErrOptions, o.Budget)
 	}
@@ -328,7 +333,7 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 	if err := made.fill(s, has); err != nil {
 		return nil, err
 	}
-	t := &Twin{srv: s, made: made, has: has, limits: made.limits, simulated: o.Simulated, waited: o.WaitForStart, standing: o.WaitForStart, budget: o.Budget, began: time.Now(),
+	t := &Twin{srv: s, made: made, has: has, limits: made.limits, simulated: o.Simulated, waited: o.WaitForStart, standing: true, budget: o.Budget, clock: clock,
 		wake: make(chan struct{}, 1), turn: make(chan struct{}, 1), self: goroutine, closers: map[uint64]bool{}}
 	t.observer = observer{fn: o.Events, most: t.limits.Events}
 	t.ctx, t.cancel = context.WithCancel(context.Background())
@@ -349,6 +354,10 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 		t.closed = true
 		t.cancel()
 		return nil, errors.Join(err, s.Close())
+	}
+	if !t.waited {
+		t.standing, t.began = false, t.wall()
+		t.againLocked()
 	}
 	if !t.simulated {
 		t.active += 2
@@ -404,13 +413,9 @@ func (t *Twin) Start() error {
 	case !t.standing:
 		return fmt.Errorf("%w: its clock is at %v", ErrStarted, t.nowLocked())
 	}
-	t.standing, t.began = false, time.Now()
+	t.standing, t.began = false, t.wall()
 	t.happenedLocked(Event{Kind: ClockStarted, Text: "the clock runs from zero on"})
-	for _, f := range t.faults {
-		if f.From == 0 { // the others come by the clock, however late this machine is
-			t.openLocked(f)
-		}
-	}
+	t.againLocked()
 	t.wakeLocked()
 	return nil
 }
@@ -428,7 +433,15 @@ func (t *Twin) nowLocked() time.Duration {
 	if t.simulated || t.standing {
 		return t.now // zero while it stands
 	}
-	return time.Since(t.began)
+	return t.wall().Sub(t.began)
+}
+
+// wall is the clock on the wall.
+func (t *Twin) wall() time.Time {
+	if t.clock != nil {
+		return t.clock()
+	}
+	return time.Now()
 }
 
 // Close ends the twin. No step begins any more, the context of each step that runs ends,

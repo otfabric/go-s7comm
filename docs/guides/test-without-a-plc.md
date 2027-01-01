@@ -58,7 +58,7 @@ This Go program is the simulated controller, on port 1102 of your own machine:
 	log.Fatal(plc.Server().ListenAndServe(context.Background(), "127.0.0.1:1102"))
 ```
 
-[example_guide_test.go](../../twin/example_guide_test.go) has all of it, with the lines that read the two files: put what is in `Example_forAnyClient` into the `main` of a module of your own, with the imports that it uses, and `go get github.com/otfabric/go-s7comm`. Start it where the two files are. A command that needs no Go comes later ([roadmap](../ROADMAP.md#m3-the-twin)).
+[example_guide_test.go](../../twin/example_guide_test.go) has all of it, with the lines that read the two files: put what is in `Example_forAnyClient` into the `main` of a module of your own, with the imports that it uses, and `go get github.com/otfabric/go-s7comm`. Start it where the two files are. Without Go, the command [`s7commctl serve`](https://github.com/otfabric/s7commctl/blob/main/docs/commands.md#s7commctl-serve) does this with the same two files and a manifest, since s7commctl v0.17.0.
 
 A client in Python, with [python-snap7](https://github.com/gijzelaerr/python-snap7):
 

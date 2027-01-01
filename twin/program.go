@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"time"
 
 	"github.com/otfabric/go-s7comm/model"
 	"github.com/otfabric/go-s7comm/project"
@@ -184,16 +183,12 @@ func (t *Twin) restartLocked() {
 	}
 	t.showLocked()
 	t.until -= t.now
-	t.now, t.began = 0, time.Now()
+	t.now, t.began = 0, t.wall()
 	for _, k := range t.tasks {
 		k.next = 0
 		k.on, k.failed = k.on || k.failed, false
 	}
-	for _, f := range t.faults {
-		if !f.begun {
-			t.placeLocked(f)
-		}
-	}
+	t.againLocked()
 	t.wakeLocked()
 }
 

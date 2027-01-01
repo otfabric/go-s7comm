@@ -21,6 +21,7 @@ import (
 	"github.com/otfabric/go-s7comm/project"
 	"github.com/otfabric/go-s7comm/server"
 	"github.com/otfabric/go-s7comm/twin"
+	"github.com/otfabric/go-s7comm/wire"
 )
 
 func start(t testing.TB, tw *twin.Twin) {
@@ -602,5 +603,62 @@ func TestGuideStart(t *testing.T) {
 	lines, _, _ = strings.Cut(lines, "// To here.")
 	if lines = strings.TrimRight(lines, "\t\n"); lines == "" || !strings.Contains(string(guide), "```go\n"+lines+"\n```") {
 		t.Errorf("the guide does not have\n%s", lines)
+	}
+}
+
+// What SetFault does with a time that is over, and that none of it is lost for ever: the clock
+// is at that time again after a restart.
+func TestFaultsInThePast(t *testing.T) {
+	tw, got := moved(t, db("D", "a : Int;"), twin.Options{}, "D")
+	defer shut(t, tw)
+	advance(t, tw, 10*time.Second)
+	other, manifest := read(t, db("D", "a : Int := 2;")), numbered(project.FamilyS71500, "D")
+	set(t, tw, twin.Fault{Name: "begins", Kind: twin.FaultSilence, From: 2 * time.Second, Until: time.Minute})
+	set(t, tw, twin.Fault{Name: "over", Kind: twin.FaultSilence, From: 2 * time.Second, Until: 3 * time.Second})
+	set(t, tw, twin.Fault{Name: "project", Kind: twin.FaultProject, From: 4 * time.Second, Project: other, Manifest: manifest})
+	set(t, tw, twin.Fault{Name: "restart", Kind: twin.FaultRestart, From: 5 * time.Second})
+	advance(t, tw, 10*time.Second)
+	same(t, "in the past", happened(t, tw, got), []string{"10s FaultBegan begins"})
+	restart(t, tw)
+	advance(t, tw, 5*time.Second-1)
+	same(t, "again", happened(t, tw, got), []string{"20s SimulatedRestart", "20s FaultEnded begins", "2s FaultBegan begins", "2s FaultBegan over", "3s FaultEnded over", "4s FaultBegan project", "4s ProjectChanged"})
+	advance(t, tw, 1)
+	if n := tw.FaultCount("restart"); n != 1 {
+		t.Errorf("%d restarts", n)
+	}
+}
+
+// An area that the twin does not have is refused as an object that is not there. A fault for it
+// happens all the same, to a client that asks for it; also when another project took it away.
+func TestFaultOfAnAreaThatIsNotThere(t *testing.T) {
+	m := numbered(project.FamilyS71500)
+	tw := must(t, tags(t, [3]string{"a", "Int", "%MW0"}), m, twin.Options{Simulated: true})
+	c := dial(t, tw)
+	ask := func(area model.Area) byte {
+		res, err := c.ReadArea(t.Context(), model.Address{Area: area, Size: 2})
+		if err == nil {
+			err = res.Err()
+		}
+		return code(err)
+	}
+	if a, b := ask(model.AreaMerkers), ask(model.AreaInputs); a != 0 || b != wire.RetCodeNotAvailable {
+		t.Errorf("without a fault: %#x and %#x", a, b)
+	}
+	set(t, tw, twin.Fault{Name: "M", Kind: twin.FaultRefuse, Code: wire.RetCodeAccessFault, Areas: []server.Area{server.AreaMerkers}})
+	set(t, tw, twin.Fault{Name: "I", Kind: twin.FaultRefuse, Code: wire.RetCodeAccessFault, Areas: []server.Area{server.AreaInputs}})
+	if err := tw.ChangeProject(tags(t, [3]string{"b", "Int", "%QW0"}), m); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		name string
+		area model.Area
+	}{{"M", model.AreaMerkers}, {"I", model.AreaInputs}} {
+		if got := ask(x.area); got != wire.RetCodeAccessFault || tw.FaultCount(x.name) != 1 {
+			t.Errorf("%s: %#x, %d times", x.name, got, tw.FaultCount(x.name))
+		}
+		tw.EndFault(x.name)
+		if got := ask(x.area); got != wire.RetCodeNotAvailable {
+			t.Errorf("%s without the fault: %#x", x.name, got)
+		}
 	}
 }

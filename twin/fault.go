@@ -85,7 +85,10 @@ type Fault struct {
 	// Symbols are names of values, as for [Get], and of data blocks. The fault is for the
 	// items of a request that have a bit of one of them.
 	Symbols []string
-	Areas   []server.Area // whole ones: every data block for AreaDB
+	// Areas are whole ones: every data block for AreaDB. One that the twin does not have is
+	// one too: a client that asks for it gets the fault, in place of the answer that there is
+	// no such object.
+	Areas []server.Area
 	// Operations are read, write and the others; none is any. Setup Communication, with which
 	// a client begins, is one of the others.
 	Operations []server.Operation
@@ -145,9 +148,18 @@ func (p place) has(i server.FaultItem) bool {
 //
 // It happens to requests that come after SetFault returned. When it begins, each time that
 // it happens to a request and when it ends there is an [Event], so a test can see that it was
-// there. One whose time From is over begins now, unless Until is over too; a restart or another
-// project comes only when the clock reaches From. An error matches [ErrFault] or [ErrLimit], and
-// changes nothing.
+// there. What a time in the past means:
+//
+//   - one whose time From is over begins now;
+//   - when Until is over too, it does not come, and there is no event;
+//   - a restart or another project whose From is over does not come either: it is for that moment.
+//
+// The last two come when the clock reaches From again, after a simulated restart. In real time
+// the clock goes on between a call of [Twin.Now] and this one. A fault of a scenario, or one
+// that is set before [Twin.Start], is never in the past: a machine that stalls makes it late,
+// and both its events come.
+//
+// An error matches [ErrFault] or [ErrLimit], and changes nothing.
 //
 // The twin uses [server.Server.SetFaults] and [server.Server.SetReachable] of its server for
 // this: do not call them.
@@ -418,6 +430,20 @@ func (t *Twin) placeLocked(f *fault) {
 		f.phase = phaseAfter
 	default:
 		t.openLocked(f)
+	}
+}
+
+// againLocked puts the faults where they are at the time zero. It does not look at the clock: a
+// machine that stalls here makes them late, and none of them is lost.
+func (t *Twin) againLocked() {
+	for _, f := range t.faults {
+		switch {
+		case f.begun: // it goes on
+		case t.standing || f.From > 0:
+			f.phase = phaseBefore
+		default:
+			t.openLocked(f)
+		}
 	}
 }
 
