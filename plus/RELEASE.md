@@ -20,7 +20,7 @@ It needs Go 1.26, and nothing of go-s7comm: its version is its own, and the clas
 
 ### What it does not do
 
-- **It writes nothing.** No request that it can send changes the program or a value.
+- **It writes nothing.** No request that it can send changes the program or a value. To complete a session it sends one request of the kind that can also write, `SetMultiVariables`: once, to the session itself. Tests hold it to that.
 - **It does not log in.** There is no field or option for a password. A CPU with the access level "No access" gives `ErrAuthenticationRequired`.
 - **It falls back to nothing.** When a CPU does not start TLS, or wants a session key, `Dial` fails with an error that says so. It tries no other kind of session, and no classic S7comm.
 - **It accepts no certificate by default.** `Config` needs the certificate authority of the project or a pinned digest. `InsecureAcceptAnyCertificate` switches the check off, with a warning in the log.
