@@ -2,7 +2,7 @@
 
 ## v0.33.0
 
-**Date:** not released
+**Date:** 2027-01-01
 **Previous release:** v0.32.0
 
 Minor release: a write whose answer cannot be used now says that its outcome is unknown, in every call that writes. Before, only `WriteItems` said so.
