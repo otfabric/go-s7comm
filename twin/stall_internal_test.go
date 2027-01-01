@@ -140,3 +140,90 @@ func TestOneRestartInOnePass(t *testing.T) {
 		}
 	})
 }
+
+// The time zero is when all that begins there is in place. So that has the time zero, also on a
+// machine where time passes with each look at the clock, and what it takes to put it in place is
+// no time of the scenario. Nothing here depends on the speed of the machine.
+func TestTheClockStartsWhenAllIsInPlace(t *testing.T) {
+	p, m := movesProject(t)
+	// In the file the CPU state is last. Within one moment it is first (ADR 0005, point 9).
+	s, err := ParseScenario([]byte(`{"version": 1, "faults": [
+		{"name": "short", "kind": "silence", "until": "30m"},
+		{"name": "gone", "kind": "unreachable", "until": "30m"},
+		{"name": "stop", "kind": "stop", "until": "30m"}]}`), ScenarioLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	atZero := []string{"FaultBegan stop", "CPUStateChanged", "FaultBegan short", "FaultBegan gone"}
+	for how, want := range map[string][]string{"New": atZero, "Start": append([]string{"ClockStarted"}, atZero...), "a restart": atZero} {
+		for _, slow := range []string{"each look at the clock", "what begins"} {
+			if how == "New" && slow == "what begins" {
+				continue // there is no twin yet that the clock could look at
+			}
+			t.Run(how+", "+slow, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					stall := &stalling{on: how == "New"}
+					var tw *Twin
+					clock := func() time.Time { // with Twin.mu held once there is a twin
+						now := stall.now()
+						if tw != nil && slow == "what begins" {
+							for _, f := range tw.faults {
+								if f.begun {
+									now = now.Add(time.Hour)
+								}
+							}
+						}
+						return now
+					}
+					var got []Event
+					made, err := newTwin(p, m, Options{Scenario: s, CPUState: true, WaitForStart: how == "Start", Events: func(e Event) { got = append(got, e) }}, clock)
+					if err != nil {
+						t.Fatal(err)
+					}
+					stall.set(false)
+					synctest.Wait()
+					if how == "a restart" {
+						time.Sleep(time.Hour) // they are over
+						synctest.Wait()
+					}
+					made.mu.Lock()
+					tw = made
+					if how != "New" {
+						got = nil
+						stall.set(slow == "each look at the clock")
+					}
+					made.mu.Unlock()
+					switch how {
+					case "Start":
+						err = made.Start()
+					case "a restart":
+						err = made.SimulateRestart()
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					stall.set(false)
+					if now := made.Now(); now != 0 {
+						t.Errorf("the clock is at %v", now)
+					}
+					synctest.Wait()
+					var names []string
+					for _, e := range got {
+						if e.Kind == BehaviourAssumed || e.Kind == SimulatedRestart { // of before
+							continue
+						}
+						if names = append(names, strings.TrimSpace(e.Kind.String()+" "+e.Fault)); e.Time != 0 {
+							t.Errorf("%s at %v", names[len(names)-1], e.Time)
+						}
+					}
+					if !slices.Equal(names, want) {
+						t.Errorf("%q, want %q", names, want)
+					}
+					if err := made.Close(context.Background()); err != nil {
+						t.Error(err)
+					}
+				})
+			})
+		}
+	}
+}

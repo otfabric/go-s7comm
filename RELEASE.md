@@ -5,7 +5,7 @@
 **Status:** draft
 **Previous release:** v0.31.0
 
-Minor release: a simulated controller in real time can wait for its start. The API has additions only, and a twin that does not use them behaves as in v0.31.0 but for a fix. One fix is for twins in real time in general: see Fixed. The client, `server`, `project`, `gen` and `typed` are the same code.
+Minor release: a simulated controller in real time can wait for its start. The API has additions only, and a twin that does not use them behaves as in v0.31.0 but for the fixes below. The client, `server`, `project`, `gen` and `typed` are the same code.
 
 ### For users of generated writes, v0.29.0 and later
 
@@ -15,11 +15,14 @@ The library behaves as before. The documents of v0.29.0 to v0.31.0 promised more
 
 ### Added
 
-- **A start of its own for a scenario in real time** (`twin.Options.WaitForStart`, `Twin.Start`). Without the option the time zero is `New`, as before, and what happens until the first client is connected is lost to it. With it clients connect, read and write while the clock stands at zero, and no signal, step or fault comes, also no fault from `0s`. When `Start` returns nil, that moment is the time zero. It starts once: another call is `twin.ErrStarted`. The event `twin.ClockStarted` tells of it. [API.md](API.md#a-start-of-its-own) has a table of what each call does before and after.
+- **A start of its own for a scenario in real time** (`twin.Options.WaitForStart`, `Twin.Start`). Without the option the time zero is `New`, as before, and what happens until the first client is connected is lost to it. With it clients connect, read and write while the clock stands at zero, and no signal, step or fault comes, also no fault from `0s`. When `Start` returns nil, that moment is the time zero: the faults from `0s` are in place, and the clock has run only since then. It starts once: another call is `twin.ErrStarted`, and on a closed twin it is `twin.ErrClosed`. The event `twin.ClockStarted` tells of it, with the time zero. [API.md](API.md#a-start-of-its-own) has a table of what each call does before and after.
 
 ### Fixed
 
 - **A fault with a short time after zero could be lost in real time**, v0.31.0. When the machine stalled for longer than that while `twin.New` or a simulated restart placed the faults, a fault `restart` or `another project` whose `From` had passed did not come, and one whose `Until` had passed had no event. Others that were late began in the order in which they were set, and not in that of their times. All of them come late now, in the order of their times and with their events. What `SetFault` does with a time in the past is as before, and is documented now.
+- **What begins at the time zero took time of the scenario in real time**, v0.31.0. `twin.New` and a simulated restart took the time zero first, and then put the faults from `0s` in place. When that was slow, for example because `unreachable` ends connections, the events had a time above zero, and signals and short faults had lost that time. Now the clock stands until all of it is in place.
+- **Faults from `0s` began in the order of the file, and the CPU state not first**, v0.31.0, also in simulated time. ADR 0005 says what comes first within one moment: Stop or Run, and then other faults. At every other time it was so already, and now also in `twin.New` and after a simulated restart. A test that compares the events of time zero can see another order.
+- **The event `TaskFailed` could be dropped** when `Limits.Events` others waited, v0.31.0. A program that ends on it would have gone on with values that stand still. This is a gap in what the package promises, and nobody is known to have met it. The last `TaskFailed` of each task is kept now, over the limit. An earlier one of the same task that still waits then goes, and counts in `EventsDropped`.
 
 ### Changed
 
@@ -29,6 +32,7 @@ The library behaves as before. The documents of v0.29.0 to v0.31.0 promised more
 ### Tests
 
 - A machine that stands still for an hour at each look at the clock, in `New`, `Start` and a restart: every fault comes.
+- A clock that moves with each look, and a fault that takes an hour to begin: what begins at zero has the time zero, and the clock is at zero after it. Failures of tasks with an observer that is blocked.
 - From `Start` on, 700 moments and all events are those of a twin without the option, however long it waited.
 - `Start` from several goroutines, from `Do`, a step and `Options.Events`, and beside `Close`; a twin that is closed and never started.
 

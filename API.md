@@ -1512,14 +1512,15 @@ err = t.Start() // now is 0s
 | `SetFault`, `EndFault`, `Every`, `Task.Stop` | a fault or a task is added or taken away, and nothing of it happens; an error comes at once | | as in every twin |
 | `SetCPUState`, `ChangeProject` | at once, with the event | stay as they are | as in every twin |
 | `SimulateRestart` | at once: retentive values that a client wrote stay, and the others have their start values. The clock stands after it too | | the clock begins again at once, without another `Start` |
-| Events, `Flush` | events have the time zero | `ClockStarted`, before every other event of the running clock | as in every twin |
+| Events, `Flush` | events have the time zero | `ClockStarted`, before every other event of the running clock. It and the faults that begin at `0s` have the time zero | as in every twin |
 | `Start` | | | `ErrStarted`, and nothing changes |
 | `Close` | no step has run, and nothing is left | | as in every twin |
 
 - **It starts once.** Of several calls, also at the same time, one returns nil and the others `ErrStarted`. A program that gets nil knows that the time zero is now.
-- `Start` returns `ErrOptions` without the option, since that clock has run since `New`, and `ErrClosed` after `Close`, also while `Close` still waits. It waits for nothing, so it has no context.
+- **The clock runs when all is in place.** The faults from `0s` begin while it stands, the CPU state first and then in the order of the file, so what that takes is no time of the scenario. `New` and a simulated restart do the same. A request that comes while `Start` runs is one of before or one of after. A machine that stalls just before `Start` returns, or after it, takes that time from the scenario: nothing in this package can prevent it. So a fault that a test needs should wait for a request (`times`, and no `until`), and not be there for a short time only.
+- `Start` returns `ErrOptions` without the option, since that clock has run since `New`. After `Close`, also while `Close` still waits, it returns `ErrClosed` in every twin. It waits for nothing, so it has no context.
 - The function of `Do`, `Options.Events` and a hook of `Options.Server` may call it. When the function of `Do` does, what it sets is applied when it returns, and then the first steps come. The clock runs also when that function fails.
-- `New` returns `ErrOptions` for `WaitForStart` with `Simulated`: there the clock stands until the first `Advance`.
+- `New` returns `ErrOptions` for `WaitForStart` with `Simulated`: there the clock stands until the first `Advance`. A fault from `0s` is there from `New` on then, and counts requests.
 
 ### Scenarios
 
@@ -1626,7 +1627,7 @@ Between the comparison and the write of generated code there is a moment, and a 
 
 `Options.Events` gets what happens in the twin, one event at a time, in order, on a goroutine of its own.
 
-- **Nothing waits for it**, not `Advance` and no step. When it is slow, `Limits.Events` events wait; more are dropped. The number of an event counts all of them, so a gap shows what was dropped, and `EventsDropped` how many.
+- **Nothing waits for it**, not `Advance` and no step. When it is slow, `Limits.Events` events wait; more are dropped. **The last `TaskFailed` of each task is never dropped:** it waits over the limit, and when an earlier one of that task waits too, it takes the place of the last of those, which counts as dropped. So no more than `Limits.Events` and one for each task wait. The number of an event counts all of them, so a gap shows what was dropped, and `EventsDropped` how many.
 - It may call every method of the twin. `Flush` returns `ErrBusy` there, since it would wait for itself, and in a step, because this function can wait for the step in `Advance` or `Do`. `Close` does not wait for the function that calls it.
 - A panic or `runtime.Goexit` in it ends that call only; the next event comes.
 - A test that compares events calls `Flush` after `Advance`.

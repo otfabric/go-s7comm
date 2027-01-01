@@ -183,13 +183,15 @@ func (t *Twin) restartLocked() {
 	}
 	t.showLocked()
 	t.until -= t.now
-	t.now, t.began = 0, t.wall()
 	for _, k := range t.tasks {
 		k.next = 0
 		k.on, k.failed = k.on || k.failed, false
 	}
-	t.againLocked()
-	t.wakeLocked()
+	if t.standing { // before Start
+		t.againLocked()
+		return
+	}
+	t.zeroLocked()
 }
 
 // ChangeProject gives the simulated controller another project at one moment, while clients are

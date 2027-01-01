@@ -55,7 +55,7 @@ Classic releases do not wait for S7commPlus.
 
 ## Progress
 
-State of 2026-12-31. M1 is closed with v0.28.0, which also has M2.1 to M2.3.
+State of 2027-01-01. M1 is closed with v0.28.0, which also has M2.1 to M2.3.
 
 | Milestone | Merged | Open |
 |---|---|---|

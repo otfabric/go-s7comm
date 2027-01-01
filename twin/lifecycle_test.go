@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/otfabric/go-s7comm/model"
 	"github.com/otfabric/go-s7comm/project"
 	"github.com/otfabric/go-s7comm/server"
 	"github.com/otfabric/go-s7comm/twin"
@@ -71,13 +72,64 @@ func TestSlowEvents(t *testing.T) {
 	if err := tw.Flush(t.Context()); err != nil {
 		t.Error(err)
 	}
-	if !slices.Equal(got, []uint64{1, 2, 3, 4}) {
+	// The last failure of a task is there, and of its others the one that waited last is not.
+	if !slices.Equal(got, []uint64{1, 2, 3, 6}) {
 		t.Errorf("events %d", got)
 	}
 	shut(t, tw)
 	if tw.AbandonedCallbacks() != 0 {
 		t.Error("something is left")
 	}
+}
+
+// A program that has to end when a task failed hears of it, however many events came before it
+// and however slow it is. What waits stays bounded: one failure for each task over the limit.
+func TestTaskFailedIsNeverDropped(t *testing.T) {
+	entered, release := make(chan struct{}, 100), make(chan struct{})
+	var got []string
+	tw, _ := moved(t, db("D", "a : Int;"), twin.Options{CPUState: true, Limits: twin.Limits{Events: 2}, Events: func(e twin.Event) {
+		entered <- struct{}{}
+		<-release
+		got = append(got, strings.TrimSpace(fmt.Sprintf("%d %s %s", e.Number, e.Kind, e.Task)))
+	}}, "D")
+	<-entered                                                                                       // it has that of CPUState
+	for _, s := range []model.CPUState{model.CPUStateStop, model.CPUStateRun, model.CPUStateStop} { // 2 to 4, and the last one is too much
+		if err := tw.SetCPUState(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks := map[string]*twin.Task{}
+	for _, name := range []string{"one", "two"} { // 5 and 6
+		tasks[name] = every(t, tw, name, time.Hour, func(*twin.Step) error { return errors.New("no") })
+	}
+	if err := tw.Advance(t.Context(), 0); err == nil {
+		t.Error("no failure")
+	}
+	if n := tw.EventsDropped(); n != 1 {
+		t.Errorf("%d dropped", n)
+	}
+	for range 100 { // 7 to 106, each in the place of the one before it
+		if err := tasks["one"].Start(); err != nil {
+			t.Fatal(err)
+		}
+		_ = tw.Advance(t.Context(), time.Hour)
+	}
+	if n := tw.EventsDropped(); n != 101 {
+		t.Errorf("%d dropped", n)
+	}
+	if err := tw.SetCPUState(model.CPUStateRun); err != nil { // 107 has no place
+		t.Fatal(err)
+	}
+	flushed := make(chan error, 1)
+	go func() { flushed <- tw.Flush(context.Background()) }()
+	close(release)
+	if err := <-flushed; err != nil {
+		t.Error(err)
+	}
+	if want := []string{"1 BehaviourAssumed", "2 CPUStateChanged", "3 CPUStateChanged", "6 TaskFailed two", "106 TaskFailed one"}; !slices.Equal(got, want) || tw.EventsDropped() != 107-5 {
+		t.Errorf("%q, %d dropped, want %q", got, tw.EventsDropped(), want)
+	}
+	shut(t, tw)
 }
 
 func TestEventsThatEndBadly(t *testing.T) {

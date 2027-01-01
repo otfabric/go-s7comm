@@ -222,7 +222,8 @@ const (
 	BehaviourAssumed EventKind = 1
 	// TaskFailed is a step that failed, and its task has stopped: it returned an error,
 	// panicked, ended its goroutine, took too long, or used a value that is not there or
-	// does not fit. Nothing of the step was applied.
+	// does not fit. Nothing of the step was applied. The last one of each task always reaches
+	// Options.Events, also when Limits.Events others wait for it.
 	TaskFailed EventKind = 2
 	// StepsMissed is a task that is late in real time for the first time, so that periods
 	// passed without a step. TaskStats.Missed counts them. The signals of a scenario are the
@@ -372,7 +373,7 @@ type Limits struct {
 	// Steps bounds the steps that are due in one call of [Twin.Advance]; 10,000,000. Each
 	// signal of a scenario counts as one in each cycle.
 	Steps  int
-	Events int // that wait for Options.Events; 1024
+	Events int // that wait for Options.Events; 1024. One TaskFailed of each task can wait over it
 
 	Faults     int // that are set, whether they are there now or not; 1000
 	FaultNames int // in Symbols of all faults together; 1000
@@ -447,15 +448,15 @@ type Options struct {
 	// WaitForStart lets the clock stand at zero until [Twin.Start]. Clients can connect, read
 	// and write before that, and no step of a task, no signal and no fault comes. It is for
 	// real time: with Simulated, [New] returns [ErrOptions], since the clock stands there until
-	// the first Advance.
+	// the first Advance. Faults from zero are there from New on then, and count requests.
 	WaitForStart bool
 	// Budget is how long a step can take in real time; 0 is [DefaultBudget]. In simulated
 	// time the context of Advance bounds it.
 	Budget time.Duration
 	// Events gets what happens in the twin, one event at a time and in order, on a
 	// goroutine of its own. The twin never waits for it: when it is slow, Limits.Events
-	// events wait, and more are dropped and counted ([Twin.EventsDropped]). It may call
-	// every method of the twin. A panic in it ends that call only.
+	// events wait, and more are dropped and counted ([Twin.EventsDropped]), but never the last
+	// [TaskFailed] of a task. It may call every method of the twin. A panic in it ends that call only.
 	Events func(Event)
 	Limits Limits
 }
@@ -800,7 +801,7 @@ EndFault ends a fault, and returns to how many requests it happened, or how ofte
 func (t *Twin) EventsDropped() uint64
 ```
 
-EventsDropped returns how many events did not reach Options.Events, because Limits.Events others waited for it.
+EventsDropped returns how many events did not reach Options.Events, because Limits.Events others waited for it. The last TaskFailed of each task is never among them.
 
 #### func (Twin) Every
 
@@ -915,15 +916,17 @@ What a program added to [Twin.Server](#func-twin-server) itself is gone. An even
 func (t *Twin) Start() error
 ```
 
-Start lets the clock of a twin with Options.WaitForStart run. When it returns nil, that moment is the time zero, and the event ClockStarted is the first one of it:
+Start lets the clock of a twin with Options.WaitForStart run. When it returns nil, that moment is the time zero. The event ClockStarted is the first one of it. Its time is zero, and so is that of every fault that begins there:
 
-  - a fault without From, or with From zero, is there for each request that comes after Start returned. From, Until and After count from here: requests before it count for no fault;
+  - a fault without From, or with From zero, is there for each request that comes after Start returned. From, Until and After count from here: requests before it count for no fault. They are in place before the clock runs, in the order of ADR 0005: the CPU state first;
   - the signals and the tasks have their first step now. Start does not wait for it. A call of [Twin.Do](#func-twin-do) after Start runs after the steps that are due at zero;
   - no value changes. What a client or Do wrote before is still there, until a signal or a step sets it.
 
 Before Start [Twin.Now](#func-twin-now) is zero. Do, [Twin.SetCPUState](#func-twin-setcpustate), [Twin.ChangeProject](#func-twin-changeproject) and [Twin.SimulateRestart](#func-twin-simulaterestart) do at once what they always do, and the clock stands after them too. [Twin.Every](#func-twin-every) and [Twin.SetFault](#func-twin-setfault) add what begins with Start.
 
-A twin starts once. Of several calls, also at the same time, one returns nil. The others return ErrStarted and change nothing: their moment is not the time zero. A simulated restart after Start begins again at zero and does not wait for another Start. Without Options.WaitForStart the error matches ErrOptions, since the clock has run since [New](#func-new), and after [Twin.Close](#func-twin-close) it is ErrClosed. Start waits for nothing, so it has no context. The functions of Do and Options.Events may call it, and so may a hook of Options.Server.
+A request that comes while Start runs is one of before or one of after, and no half of both. A machine that stalls between the time zero and the return of Start, or after it, takes that time from the scenario: nothing here can prevent it.
+
+A twin starts once. Of several calls, also at the same time, one returns nil. The others return ErrStarted and change nothing: their moment is not the time zero. A simulated restart after Start begins again at zero and does not wait for another Start. Without Options.WaitForStart the error matches ErrOptions, since the clock has run since [New](#func-new). After [Twin.Close](#func-twin-close) it is ErrClosed in every twin. Start waits for nothing, so it has no context. The functions of Do and Options.Events may call it, and so may a hook of Options.Server.
 
 ### type Unused
 

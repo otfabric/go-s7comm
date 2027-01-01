@@ -5,6 +5,7 @@ package twin
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -32,7 +33,8 @@ const (
 	BehaviourAssumed EventKind = 1
 	// TaskFailed is a step that failed, and its task has stopped: it returned an error,
 	// panicked, ended its goroutine, took too long, or used a value that is not there or
-	// does not fit. Nothing of the step was applied.
+	// does not fit. Nothing of the step was applied. The last one of each task always reaches
+	// Options.Events, also when Limits.Events others wait for it.
 	TaskFailed EventKind = 2
 	// StepsMissed is a task that is late in real time for the first time, so that periods
 	// passed without a step. TaskStats.Missed counts them. The signals of a scenario are the
@@ -85,22 +87,35 @@ type observer struct {
 }
 
 // happenedLocked gives an event its number and its time, and leaves it for deliver. It
-// never waits.
+// never waits. The last failure of each task is never dropped: nothing else tells a program
+// that its values stand still.
 func (t *Twin) happenedLocked(e Event) {
 	o := &t.observer
 	o.number++
 	e.Number, e.Time = o.number, t.nowLocked()
-	switch {
-	case o.fn == nil:
-	case len(o.waiting) == o.most:
-		o.dropped++
-	default:
-		o.waiting = append(o.waiting, e)
-		if !o.calling {
-			o.calling = true
-			t.active++
-			go t.deliver()
+	if o.fn == nil {
+		return
+	}
+	if len(o.waiting) >= o.most {
+		if e.Kind != TaskFailed {
+			o.dropped++
+			return
 		}
+		// At most one event for each task goes over the limit: when there is another one of it,
+		// that goes.
+		for i := len(o.waiting) - 1; i >= 0; i-- {
+			if w := o.waiting[i]; w.Kind == TaskFailed && w.Task == e.Task {
+				o.waiting = slices.Delete(o.waiting, i, i+1)
+				o.dropped++
+				break
+			}
+		}
+	}
+	o.waiting = append(o.waiting, e)
+	if !o.calling {
+		o.calling = true
+		t.active++
+		go t.deliver()
 	}
 }
 
@@ -151,7 +166,7 @@ func (t *Twin) tell(e Event) {
 }
 
 // EventsDropped returns how many events did not reach Options.Events, because
-// Limits.Events others waited for it.
+// Limits.Events others waited for it. The last [TaskFailed] of each task is never among them.
 func (t *Twin) EventsDropped() uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
