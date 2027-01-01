@@ -90,11 +90,13 @@ type Fault struct {
 	// a client begins, is one of the others.
 	Operations []server.Operation
 	// From and Until are times of [Twin.Now]; zero for Until is no end. They come again
-	// after a simulated restart, since the clock is at zero then.
+	// after a simulated restart, since the clock is at zero then. Before [Twin.Start] no time has
+	// come, also not zero.
 	From, Until time.Duration
 	// After is how many requests that fit a client sends before the fault, and Times to how
 	// many it happens then; 0 is all. They are counted for each connection, so that one client
-	// changes nothing for another. A client that connects again begins at zero.
+	// changes nothing for another. A client that connects again begins at zero. Requests
+	// before From are not counted, and so none before [Twin.Start].
 	After, Times int
 	// Project and Manifest are those of FaultProject.
 	Project  *project.Project
@@ -410,7 +412,7 @@ func (f *fault) moment() bool {
 // placeLocked puts a fault where the clock is, and begins it when it is there now.
 func (t *Twin) placeLocked(f *fault) {
 	switch now := t.nowLocked(); {
-	case now < f.From:
+	case t.standing || now < f.From:
 		f.phase = phaseBefore
 	case f.moment() || f.Until > 0 && now >= f.Until:
 		f.phase = phaseAfter
@@ -504,7 +506,7 @@ func (t *Twin) crossLocked(e edge) {
 
 // passLocked lets happen what is due by now in real time. In simulated time Advance does that.
 func (t *Twin) passLocked() {
-	if t.simulated {
+	if t.simulated || t.standing {
 		return
 	}
 	for e := t.edgeLocked(); e.f != nil && e.at <= t.nowLocked(); e = t.edgeLocked() {

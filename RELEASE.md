@@ -1,5 +1,23 @@
 # go-s7comm Releases
 
+## v0.32.0
+
+**Status:** draft
+**Previous release:** v0.31.0
+
+Minor release: a simulated controller in real time can wait for its start. The API has additions only, and a twin that does not use them behaves as in v0.31.0. The client, `server`, `project`, `gen` and `typed` are the same code.
+
+### Added
+
+- **A start of its own for a scenario in real time** (`twin.Options.WaitForStart`, `Twin.Start`). Without the option the time zero is `New`, as before, and what happens until the first client is connected is lost to it. With it clients connect, read and write while the clock stands at zero, and no signal, step or fault comes, also no fault from `0s`. When `Start` returns nil, that moment is the time zero. It starts once: another call is `twin.ErrStarted`. The event `twin.ClockStarted` tells of it. [API.md](API.md#a-start-of-its-own) has a table of what each call does before and after.
+
+### Tests
+
+- From `Start` on, 700 moments and all events are those of a twin without the option, however long it waited.
+- `Start` from several goroutines, from `Do`, a step and `Options.Events`, and beside `Close`; a twin that is closed and never started.
+
+---
+
 ## v0.31.0
 
 **Date:** 2027-01-01

@@ -335,7 +335,7 @@ func TestFamilies(t *testing.T) {
 	if got := must(t, p, nil, twin.Options{}).Report().Omitted; len(got) != 1 {
 		t.Errorf("omitted %+v", got)
 	}
-	if s := twin.EventKind(11).String(); s != "EventKind(11)" {
+	if s := twin.EventKind(99).String(); s != "EventKind(99)" {
 		t.Error(s)
 	}
 }

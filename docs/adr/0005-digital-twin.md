@@ -67,6 +67,14 @@ go-ads has this for TwinCAT ([its ADR 0021](https://github.com/otfabric/go-ads/b
 
    Within each, the order is that of the scenario file, and then that in which the program added them. An event has the time and a number that counts up, so two events of one moment have an order too. A restart ends the moment: the clock is at zero, and what was due after it in the old time does not come.
 
+   Clarified 2027-01-01, on the direction of the maintainer: real time can have a start of its own. Until now its time zero was `twin.New`, so a scenario lost what came before the first client was connected. The maintainer supports "an explicit scenario lifecycle with an optional paused initialization and a `Start` method", on four conditions: existing applications remain backward-compatible; scenario time begins when `Start` succeeds; initialization, cancellation and repeated starts have defined behaviour; deterministic lifecycle tests accompany the change.
+   - `Options.WaitForStart` makes a twin whose clock stands at zero until `Twin.Start`. Without the option nothing changes.
+   - **Before `Start` nothing comes that depends on the time:** no step of a task, no signal and no fault, also none "from 0s". Requests before it do not count for "the nth request". What a call does at once it does at once: reads and writes of clients, `Do`, another project, a restart, the CPU state.
+   - **When `Start` succeeds, that moment is the time zero,** and an event tells of it. From there on the twin is the one that it would be from `New` on without the option. Values that were written before stay.
+   - **It starts once.** A second `Start` is an error and moves nothing: nil would say that the time zero is now. So is one without the option. After `Close` it is the error of a closed twin. `Start` waits for nothing, so there is nothing to cancel but the twin itself, with `Close`, which is the same as in (15) for a twin that never started.
+   - A restart (12) before `Start` leaves the clock standing. After it the time begins at zero at once, as before.
+   - Not together with simulated time: there the clock stands until the test moves it.
+
    **Requests of clients have no place in simulated time.** They come when they come. A run is the same every time when the test waits for its answers before it moves the clock, and not otherwise. "The nth request" is counted for each connection, so that one client does not change what happens to another.
 
 ### Faults

@@ -62,8 +62,8 @@ type TaskStats struct {
 }
 
 // Every adds a task: fn runs now, and then once in each period. In simulated time, now is
-// when [Twin.Advance] is called next. A task has a name, for events and errors, that no
-// other has.
+// when [Twin.Advance] is called next, and before [Twin.Start] it is that call. A task has a
+// name, for events and errors, that no other has.
 //
 // fn reads and sets values with [Get] and [Set]. What it sets is applied when it returns
 // nil, all of it at one moment. When it returns an error, panics, ends its goroutine or
@@ -184,9 +184,9 @@ func (t *Twin) dueLocked(until time.Duration) *Task {
 }
 
 // dueLocked reports whether the task has a step until then. After a simulated restart one can
-// be on whose function has not returned yet: it waits for that.
+// be on whose function has not returned yet: it waits for that. Before Start only Do has steps.
 func (k *Task) dueLocked(until time.Duration) bool {
-	return k.on && k.next <= until && (k.once || k.step == nil)
+	return k.on && k.next <= until && (k.once || k.step == nil && !k.t.standing)
 }
 
 // stepLocked makes the next step of a task.
@@ -279,7 +279,7 @@ func (t *Twin) Advance(ctx context.Context, d time.Duration) error {
 // In simulated time the clock stands still meanwhile. What is due at that time and has not
 // run comes after it, in the next call of [Twin.Advance]. While that runs, or another call of
 // Do, Do returns [ErrBusy] and does not wait. In real time it has its place among the steps by
-// the time of the call, and Options.Budget bounds it.
+// the time of the call, and Options.Budget bounds it. Before [Twin.Start] that time is zero.
 //
 // When ctx ends first, nothing of the step is applied, the error matches [ErrBudget] and that
 // of ctx, and fn does not run any more or is left alone like a step that takes too long. With
@@ -503,8 +503,8 @@ func (t *Twin) watch() {
 func (t *Twin) untilEdge() time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed {
-		return maxTime // or until it is closed
+	if t.closed || t.standing {
+		return maxTime // or until it is closed, or turn
 	}
 	t.passLocked()
 	if e := t.edgeLocked(); e.f != nil {

@@ -151,7 +151,7 @@ func (g *program) fresh() server.Content {
 //     counters of Options.Retentive. All others have the start values that they had after [New].
 //     Report.Assumed has the data blocks of which the export does not say what is retentive;
 //   - the clock is at zero. What was due after this moment in the old time does not come, and
-//     signals, tasks and the times of faults begin again;
+//     signals, tasks and the times of faults begin again. Before [Twin.Start] it stands there;
 //   - the CPU state is RUN, unless a [FaultStopState] is there. A step that runs is ended, and
 //     nothing of it applied. A task that failed runs again, but none that [Task.Stop] stopped.
 //     These three are a choice of this package.

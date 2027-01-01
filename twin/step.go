@@ -37,7 +37,7 @@ type Step struct {
 // does not return.
 func (s *Step) Context() context.Context { return s.ctx }
 
-// Time is when the step was due, since [New] or the last simulated restart. A step that is
+// Time is when the step was due, as a time of [Twin.Now]. A step that is
 // late has the time of the last period that passed.
 func (s *Step) Time() time.Duration { return s.time }
 
