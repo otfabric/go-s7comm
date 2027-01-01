@@ -1,12 +1,12 @@
 name: Release
 
-run-name: Release (${{ inputs.bump }}) from ${{ github.ref_name }}
+run-name: Release ${{ inputs.module }} (${{ inputs.bump }}) from ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version bump type
+        description: Version bump type. Module plus takes minor only, see the job
         required: true
         type: choice
         options:
@@ -14,6 +14,18 @@ on:
           - minor
           - major
         default: patch
+      module:
+        description: >-
+          The module to release: go-s7comm (tags vX.Y.Z), or the nested module
+          plus, S7commPlus (tags plus/vX.Y.Z, notes in plus/RELEASE.md). Each
+          has its own version, and a run tags one of them only. Without a choice
+          it is go-s7comm.
+        required: true
+        type: choice
+        options:
+          - go-s7comm
+          - plus
+        default: go-s7comm
 
 permissions:
   contents: write
@@ -22,7 +34,42 @@ jobs:
   release:
     uses: otfabric/.github/.github/workflows/go-package-release.yml@v3.10.0
     with:
-      bump: ${{ inputs.bump }}
-      release-name-prefix: go-s7comm
+      # Module plus takes "minor" only, until plus/v0.1.0 is there. Without a tag, "patch",
+      # which is the default, would publish plus/v0.0.1, and "major" plus/v1.0.0; a tag
+      # cannot be taken back. Any other bump becomes a word that the shared workflow
+      # refuses when it determines the version, before it tags anything.
+      # After v0.1.0 "patch" is right for a fix: allow it here then. "major" says that the
+      # module is ready for production, which needs tests with real controllers first (ADR 0002).
+      bump: ${{ inputs.module == 'plus' && inputs.bump != 'minor' && 'not for plus' || inputs.bump }}
+      module-dir: ${{ inputs.module == 'plus' && 'plus' || '.' }}
+      release-name-prefix: ${{ inputs.module == 'plus' && 'go-s7comm/plus' || 'go-s7comm' }}
       update-major-tag: false
     secrets: inherit
+
+  # GitHub calls the newest release "latest", whatever its module. That name is for
+  # go-s7comm, so it goes back to its highest version. Also after a run that failed:
+  # the release may be there already. Until this job is through, "latest" is plus; when it
+  # fails, run it again ("Re-run failed jobs"), which changes nothing else.
+  latest:
+    name: Latest stays with go-s7comm
+    needs: release
+    if: ${{ !cancelled() && inputs.module == 'plus' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft or .prerelease | not) | .tag_name' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          test -n "$tag"
+          gh release edit "$tag" --latest --repo "$GITHUB_REPOSITORY"
+          for _ in 1 2 3 4 5; do
+            now=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [ "$now" = "$tag" ]; then echo "latest is $tag"; exit 0; fi
+            sleep 3
+          done
+          echo "::error::latest is $now and not $tag"
+          exit 1

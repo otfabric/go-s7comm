@@ -29,4 +29,21 @@ Add a fuzz target for any new decoder of untrusted input.
 2. Add tests, including error paths.
 3. Update [API.md](API.md), [ERRORS.md](ERRORS.md) and [LIMITATIONS.md](LIMITATIONS.md) when behaviour changes, and add a section to [RELEASE.md](RELEASE.md) for user-visible changes.
 
+Did you try module [plus](plus/README.md) (S7commPlus) with a real controller? [Please report what happened](plus/README.md#reports-from-a-controller): what to send, and what not.
+
+## Releases
+
+Only the maintainer starts one, on a commit of `main` whose checks have passed, with the draft line removed from the notes and the date set.
+
+| Module | Notes | Command |
+|---|---|---|
+| go-s7comm | [RELEASE.md](RELEASE.md) | `gh workflow run release.yml --ref main -f module=go-s7comm -f bump=minor`, or another bump |
+| [plus](plus/README.md) | [plus/RELEASE.md](plus/RELEASE.md) | `gh workflow run release.yml --ref main -f module=plus -f bump=minor` |
+
+- **Give the module every time.** Without `-f module=plus` the run releases go-s7comm, and a tag cannot be taken back. The title of the run has the module and the bump: look at it, and cancel the run when it is the wrong one.
+- `plus` takes `minor` only. Any other bump stops before a tag, until `release.yml` allows it: [the comment there](.github/workflows/release.yml) says when.
+- GitHub calls the newest release "latest". So after a release of `plus` that name is on `plus` for a moment, until the job `Latest stays with go-s7comm` gives it back. If that job fails, run it again with "Re-run failed jobs": it changes nothing else.
+
+## Security
+
 Report security issues as described in [SECURITY.md](SECURITY.md), not in public issues.

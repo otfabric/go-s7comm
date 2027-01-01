@@ -15,7 +15,7 @@ What go-s7comm does not do, or does only partly. API behaviour is in [API.md](AP
 
 ## S7commPlus
 
-It is in a module of its own, [plus](plus/README.md), which is experimental and has only a part of it:
+It is in a module of its own, [plus](plus/README.md), which is experimental, not ready for production, and has only a part of it:
 
 - **Sessions, browsing and reads only.** Module `plus` opens a session, keeps it and closes it, lists names and types in it, and reads values of data blocks by name. It does not write values.
 - **No login.** `plus` reports the access level that a CPU advertises, and `plus.ErrAuthenticationRequired` beside a refusal when nothing good came and the level needs a login. It has no password option, and tries nothing else. Password authentication is deferred until there is enough evidence ([what is known](plus/ACCESS.md)).
@@ -27,7 +27,8 @@ It is in a module of its own, [plus](plus/README.md), which is experimental and 
 - **The names of a project are an example too,** and there is no generated code. It compares the chosen names with what the CPU lists. That they fit does not show that the CPU runs the project: a user type that was exchanged for one with the same members is not noticed, nor are start values ([what is compared](plus/examples/project/README.md)).
 - **Browsing has gaps**, and its result names them: arrays of function block instances come without their dimensions. The names of user-defined types, and offsets, are not in the result at all ([evidence for each element](plus/README.md#evidence-for-browsing)).
 - **TLS only.** When a CPU does not start TLS, or uses a session key, the opening fails with an error that says what was observed, not what the CPU supports. The session-key kind will not be added ([ADR 0002](docs/adr/0002-s7commplus-profile.md)).
-- **Not validated with a real controller.** No recording of a whole TLS session of one is available either, and no specification of Siemens.
+- **Its cost to a CPU was never measured.** `Browse` sends a request for each data block and each type, one after the other.
+- **Not validated with a real controller.** [Reports are welcome](plus/README.md#reports-from-a-controller). No recording of a whole TLS session of one is available either, and no specification of Siemens.
 - **Single recorded replies only,** by the word of the projects that published them. For browsing seven of one CPU, cut, and whether they came over TLS is not known. For reads nine of four CPUs, four of them said to be over TLS; most data types are in none of them. For the access level two of two CPUs, both in sessions with a session key.
 - **Interoperability with a simulator only,** the test server of s7commplus-python. The module rests on public implementations that go back largely to one origin, so their agreement is weak evidence ([what each part rests on](plus/README.md#what-this-rests-on)).
 - **Not settled:** the form of the request that deletes a session, on which the sources disagree; whether a CPU ends a session that is quiet for long, since no source has a keep-alive message; empty COTP data units, which end the session ([details](plus/README.md#not-settled)).

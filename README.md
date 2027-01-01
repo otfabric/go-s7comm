@@ -20,6 +20,7 @@ The library provides:
 - SZL-based identification and diagnostics helpers
 - Block listing, block metadata retrieval, and block upload
 - Low-level wire parsing/encoding packages for protocol internals
+- S7commPlus over TLS for S7-1200 and S7-1500, in a [module of its own](#s7commplus): experimental, read only, and never tested with a real CPU
 - An in-memory S7 server for tests (`server`): Setup Communication, Read Var and Write Var on DBs, inputs, outputs and markers, Read Var of timers and counters (writes refused with `0x03`) and of the S7-400's DBREAD items, with the codes Siemens defines for them
 
 **Docs:** [API.md](API.md) (public API) · [ERRORS.md](ERRORS.md) (error and result semantics) · [OBSERVABILITY.md](OBSERVABILITY.md) (logging) · [ARCHITECTURE.md](ARCHITECTURE.md) (layers, concurrency) · [TESTING.md](TESTING.md) (test tiers) · [INTEROPERABILITY.md](INTEROPERABILITY.md) (peers, results) · [Feature status](docs/FEATURE-STATUS.md) · [Data types](docs/DATA-TYPES.md) · [Test without a PLC](docs/guides/test-without-a-plc.md) · [LIMITATIONS.md](LIMITATIONS.md) · [Roadmap](docs/ROADMAP.md) · [RELEASE.md](RELEASE.md) (changelog)
@@ -36,6 +37,7 @@ The library provides:
 - [Compare read](#compare-read)
 - [Go code from a project](#go-code-from-a-project)
 - [Test server](#test-server)
+- [S7commPlus](#s7commplus)
 - [Development](#development)
 - [Interop tests](#interop-tests)
 - [License](#license)
@@ -329,6 +331,16 @@ err = t.Server().ListenAndServe(ctx, "127.0.0.1:1102")
 ```
 
 It is experimental, and a simulator and no PLC runtime: it runs no PLC program and does not do what PLCSIM does. A test that passes with it is no evidence about a real controller. The guide is [Test without a PLC](docs/guides/test-without-a-plc.md), and [API.md](API.md#twin) has all of it.
+
+## S7commPlus
+
+[Module plus](plus/README.md) opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus with TLS. It browses data blocks and tags, and reads values of data blocks by name:
+
+```sh
+go get github.com/otfabric/go-s7comm/plus
+```
+
+**It is experimental, and not ready for production:** it was never tested with a real CPU, only with recorded replies and a simulator. It has a version of its own ([notes](plus/RELEASE.md)), and nothing of the classic packages uses it. It writes nothing, does not log in, and falls back to nothing. [Every feature with its evidence](docs/FEATURE-STATUS.md#module-plus-s7commplus). If you have a CPU to test it with, [please report what happened](plus/README.md#reports-from-a-controller).
 
 ## Development
 

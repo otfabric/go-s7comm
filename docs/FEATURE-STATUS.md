@@ -88,7 +88,7 @@ Wire decoders in `wire/` have fuzz targets; see [TESTING.md](../TESTING.md#fuzzi
 
 ## Module plus (S7commPlus)
 
-[Module plus](../plus/README.md) is experimental and has its own version; none is released. The last three columns are different kinds of evidence. **Simulator**: interoperability with the test server of s7commplus-python v0.11.0 ([INTEROPERABILITY.md](../INTEROPERABILITY.md#s7commplus-module-plus)). It and the other public implementations go back largely to one origin. **Recorded replies**: single replies of CPUs, by the word of the projects that published them; there is no recording of a whole session over TLS. **Real controller**: validation with one; there is none.
+[Module plus](../plus/README.md) is **experimental, and not ready for production**. It has its own version ([notes](../plus/RELEASE.md)). Validation with real controllers has to come before anybody calls it ready for production. ✅ and ◐ say how much of a feature is there, and not that it works with a CPU. The last three columns are different kinds of evidence. **Simulator**: interoperability with the test server of s7commplus-python v0.11.0 ([INTEROPERABILITY.md](../INTEROPERABILITY.md#s7commplus-module-plus)). It and the other public implementations go back largely to one origin. **Recorded replies**: single replies of CPUs, by the word of the projects that published them; there is no recording of a whole session over TLS. **Real controller**: validation with one by this project; there is none. What users report is [listed apart](../plus/README.md#what-becomes-of-a-report), and does not change this column.
 
 | Feature | API | Status | Own tests | Simulator | Recorded replies | Real controller |
 |---|---|---|---|---|---|---|
@@ -106,6 +106,13 @@ Wire decoders in `wire/` have fuzz targets; see [TESTING.md](../TESTING.md#fuzzi
 | The access level that the CPU advertises. An unknown number, 0 included, is a case of its own, and so is a CPU that reports none | `plus.Session.Access`, `plus.Access`, `plus.ErrNoAccessLevel` | ◐ not verified: what the CPU says, at that moment; the meaning of the numbers rests on public implementations ([evidence](../plus/ACCESS.md)) | yes, with a fuzz target | yes: the number only; the server refuses nothing at any level | two, of a CPU 1214C and a CPU 1211C, both in sessions with a session key; none over TLS | no |
 | An error beside each refusal when nothing good came and the advertised level needs a login | `plus.ErrAuthenticationRequired` | ◐ only at level 4, "no access"; not concluded from the code of a refusal | yes | no: the server enforces no level | no | no |
 | Whether all that was asked for is known: none listed, a part refused or not understood, or all that the CPU listed | `plus.Program.ListedBlocks`, `plus.Program.ListedTags`, `plus.Listing`, `plus.ErrEmptyProgram` | ◐ about what the CPU listed only: whether it hides blocks or tags is not known | yes | a part refused only | no | no |
+| A report about a CPU for this project, without names, addresses and values | — the command [plus-report](../plus/README.md#reports-from-a-controller) | ✅ reads the access level, names and types, and no value | yes, with the errors that have names in them | yes | no | no |
 | Login with a password | — | — deferred pending sufficient evidence ([what is known](../plus/ACCESS.md)) | n/a | n/a | n/a | n/a |
-| Writes, subscriptions | — | — | n/a | n/a | n/a | n/a |
+| Reading tags: inputs, outputs, bit memory, timers, counters | — | — `plus.ErrUnsupported`; browsing lists them | n/a | n/a | n/a | n/a |
+| Reading a structure, a `DTL` or most arrays as a whole | — | — `plus.ErrUnsupported`; their members and elements by name | n/a | n/a | n/a | n/a |
+| Writing values | — | — not in this module; an ADR of its own would have to come first. [Tests hold that it only reads](../plus/README.md#what-is-held-by-tests) | n/a | n/a | n/a | n/a |
+| Subscriptions, alarms, diagnostic data | — | — | n/a | n/a | n/a | n/a |
+| Interfaces and code of blocks; upload, download, start, stop | — | — not planned; browsing gives the names of code blocks | n/a | n/a | n/a | n/a |
+| Reconnecting by itself | — | — a session that ended stays ended | n/a | n/a | n/a | n/a |
+| Server side | — | — | n/a | n/a | n/a | n/a |
 | Session-key and plain sessions | — | — not planned | n/a | n/a | n/a | n/a |

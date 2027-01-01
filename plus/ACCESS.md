@@ -51,4 +51,4 @@ So where the lockout is switched on, a client that logs in wrongly, or tries a s
 3. What repeated failures lead to for the passwords of access levels, over the connection of a programming device or a panel.
 4. A server that enforces the levels, or one of another origin.
 
-**Do not send a recording of a login by yourself.** It holds what is needed to guess the password. It needs an arrangement of its own with the maintainer first: open an issue that says what you could record, without attaching it ([how](README.md#reports-and-recordings-from-a-cpu)).
+**Do not send a recording of a login by yourself.** It holds what is needed to guess the password. It needs an arrangement of its own with the maintainer first: open an issue that says what you could record, without attaching it ([how](README.md#recordings)).

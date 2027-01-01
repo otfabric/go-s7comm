@@ -6,7 +6,24 @@ The tags of this module are `plus/vX.Y.Z`. It has its own version, independent o
 
 **Status:** draft
 
-The first version: a session over TLS, browsing in it, reading values by name, and the access level that the CPU advertises. It does not write values, and does not log in. The module is experimental: its API and behaviour may change in any version.
+**Experimental, and not ready for production.** The first version of S7commPlus for S7-1200 and S7-1500 CPUs: a session over TLS, browsing in it, reading values by name, and the access level that the CPU advertises. Its API and behaviour may change in any version.
+
+**It was never tested with a real CPU.** It is released so that it can be. Nobody should take it for ready for production before that has been done, and a CPU in production is not the place to try it.
+
+**If you have a CPU that you may use for a test, please report what happened,** whatever it was: [what to run, what to send and what not](https://github.com/otfabric/go-s7comm/blob/plus/v0.1.0/plus/README.md#reports-from-a-controller), and [the form](https://github.com/otfabric/go-s7comm/issues/new?template=plus-controller-report.yml). Only a CPU that is not in production and controls nothing.
+
+```sh
+go get github.com/otfabric/go-s7comm/plus@v0.1.0
+```
+
+It needs Go 1.26, and nothing of go-s7comm: its version is its own, and the classic client does not change with it.
+
+### What it does not do
+
+- **It writes nothing.** No request that it can send changes the program or a value. To complete a session it sends one request of the kind that can also write, `SetMultiVariables`: once, to the session itself. Tests hold it to that.
+- **It does not log in.** There is no field or option for a password. A CPU with the access level "No access" gives `ErrAuthenticationRequired`.
+- **It falls back to nothing.** When a CPU does not start TLS, or wants a session key, `Dial` fails with an error that says so. It tries no other kind of session, and no classic S7comm.
+- **It accepts no certificate by default.** `Config` needs the certificate authority of the project or a pinned digest. `InsecureAcceptAnyCertificate` switches the check off, with a warning in the log.
 
 ### Added
 
@@ -17,19 +34,40 @@ The first version: a session over TLS, browsing in it, reading values by name, a
 - `Session.Access`: the access level that the CPU advertises for the session, as `AccessFull`, `AccessRead`, `AccessHMI`, `AccessNone`, or `AccessUnknown` with the number for any other one, 0 included. `ErrNoAccessLevel` when the CPU does not say. It is apart from `Info`, which is about the connection.
 - `ErrAuthenticationRequired`, from `Browse` and `Read`, when the CPU refused, gave no good type or value beside it, and advertises `AccessNone`. It is beside the `RefusedError` of each refused item, takes the place of no other error, and results come with it.
 - `Program.ListedBlocks` and `Program.ListedTags`: whether the CPU listed none, a part of what was asked for is refused or not understood, with each part, or all that it listed is there. `ErrEmptyProgram` from `Browse` when it lists no block and shows no tag.
+- A command that prints what a report from a controller needs, without names, addresses and values: `go run github.com/otfabric/go-s7comm/plus/cmd/plus-report@v0.1.0`. It needs `-address`, and `-ca` or `-pin`, and only reads.
 - An example of polling, `poll` in `example_poll_test.go`: rounds of `Read` at an interval, one at a time, with those that were left out counted. It is code to copy, and no function of the module. The README has what a round costs.
 - An example that reads by the names of a TIA Portal project, in `examples/project`: it compares the names, data types, limits and lengths with what `Browse` found, and says so when not enough is known to compare. It is a module of its own that is not released, and code to copy.
 - The names of the data types are those that package `project` of go-s7comm uses. The type that STEP 7 also calls Date_And_LTime is `LDT`.
 - The certificate of the CPU is checked, with a certificate authority or with pinned digests. `Config.InsecureAcceptAnyCertificate` switches that off, and `Info.CertificateChecked` says so.
 - Errors for what was observed when a session could not be opened: `ErrTLSNotOffered`, `ErrSessionKey`, `CertificateError`, `RefusedError` and others, with the stage in `OpenError`.
 
+### Evidence
+
+These are different things, and none stands for another. [All features with their evidence, and what is not supported](https://github.com/otfabric/go-s7comm/blob/plus/v0.1.0/docs/FEATURE-STATUS.md#module-plus-s7commplus):
+
+| Kind | State |
+|---|---|
+| Real controller | **none** |
+| Recorded replies of CPUs | 18 single ones, by the word of the projects that published them; no whole session over TLS |
+| Simulator | the test server of s7commplus-python v0.11.0, on linux/amd64 and linux/arm64 |
+| Own tests | against a CPU that the tests imitate, with the race detector, and on 32 bits; 14 fuzz targets |
+
+The implementations that this rests on, the simulator among them, go back largely to one origin. That they agree is no independent evidence.
+
+To repeat it: `make plus` (linters, vulnerabilities, tests with the race detector, coverage), `make plus-interop` (Docker; the image is built from a base pinned by digest and packages pinned by hash), and `make fuzz MODULES=plus FUZZTIME=5m`. [TESTING.md](https://github.com/otfabric/go-s7comm/blob/plus/v0.1.0/TESTING.md#module-plus) has the workflows that run them.
+
 ### Known limits
 
 - Not validated with a real controller, and there is no recording of a whole TLS session of one to test with.
 - Recorded replies of CPUs, by the word of the projects that published them: seven for browsing, of one CPU, TLS not known; nine for reading, of four CPUs, four of them said to be over TLS. The values of most data types are in none of them. For the access level two, of two CPUs, in sessions with a session key.
-- Interoperability was tested with a simulator only, the test server of s7commplus-python. [README.md](README.md#what-this-rests-on) says what each part rests on.
+- Interoperability was tested with a simulator only, the test server of s7commplus-python. [The README](https://github.com/otfabric/go-s7comm/blob/plus/v0.1.0/plus/README.md#what-this-rests-on) says what each part rests on.
 - A CPU that lists no block and shows tags gives a `Program` with `ListingEmpty` for the blocks and without an error: it may have none, or hide them.
-- There is no login: password authentication is deferred until there is enough evidence ([ACCESS.md](ACCESS.md)). The access level is what the CPU says and is not verified.
+- There is no login: password authentication is deferred until there is enough evidence ([ACCESS.md](https://github.com/otfabric/go-s7comm/blob/plus/v0.1.0/plus/ACCESS.md)). The access level is what the CPU says and is not verified.
 - Tags of the areas are not read, nor structures, `DTL`, texts in arrays, and arrays of more than one dimension or of eight-octet and variable-length elements as a whole; their members and elements are. The values of one `Read` are not of one moment.
 - The check for a changed program is no atomic guarantee. When the program is changed after `Browse` and changed back before the CPU has answered the last request of the check on the way to a variable, also while the check is under way, `Read` gives a wrong value with no error. The same holds when a CPU describes another program than the one that it runs.
+- What it costs a CPU was never measured. `Browse` sends a request for each data block and each type, and every `Read` asks for the names and types again.
+- The API is new, and has no user yet outside the tests and examples of this repository. Expect it to change.
+- There is no subscription. Polling is an example to copy, and does not see a value that changes and changes back between two rounds.
 - Arrays of function block instances are listed without their dimensions, and the names of user-defined types are not known. Offsets are not in the result: the sources disagree on them.
+
+---
