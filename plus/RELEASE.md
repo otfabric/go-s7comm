@@ -30,6 +30,14 @@ A CPU that refuses to give a single type is browsed and read now. The API is the
 - What is known of whole arrays, with the sources: one recorded, others reported, and one server that refuses them. `Read` asks for them as before.
 - The Java server of monindo as a second simulator, and what it does not show: it names HarpoS7 and s7commplus-python as sources, and no CPU was tried with it.
 
+### Tests
+
+- **With the two servers of s7comm-interop, over TLS,** by hand on 2027-01-02, with its nine fixtures for S7comm-plus. Both are simulators and share sources, and neither is evidence of what a CPU does.
+  - **Java server of monindo** (0.2.2): session, scalars, types by number and the access level pass. Three fixtures do not: a whole array, which the server refuses; arrays of texts, whose lengths it gives in another form than the recorded CPUs; and tags of areas, which this module lists and does not read.
+  - **s7commplus-python** (0.11.0): session, recorded structures, other blocks and types by number pass. Two do not: a Char, which this server gives as a Byte, and the fixture for refused access, since this server refuses nothing.
+  - [The README](README.md) has each of these. None was worked around for a server.
+- 32 bits: the tests run on 386 in every pull request.
+
 ---
 
 ## v0.1.1
