@@ -59,7 +59,7 @@ Package `project` reads files and knows nothing else:
 
 Packages `gen` and `typed`:
 
-- **Writes are experimental, and no controller has taken part.** They were tried with our own server, Snap7's and python-snap7's. How a CPU answers, whether it tells the length of a block, and whether a download keeps or replaces the marker is not known. They are not ready for production before somebody has tried them with real controllers under control. No such test is planned yet.
+- **Writes are experimental, and no controller has taken part.** They were tried with our own server, Snap7's and python-snap7's. How a CPU answers, whether it tells the length of a block, and whether a download keeps or replaces the marker is not known. They are not ready for production before somebody has tried them with real controllers under control. A [plan for that](docs/CONTROLLER-VALIDATION.md) is proposed, not approved, and nothing of it was executed.
 - **Only what is listed can be written, one value at a time.** No data block, structure, array, string, character, date, time of day, hardware identifier or PLC tag. The list of what is needed is in [API.md](API.md#writes-from-generated-code).
 - **A controller has to tell the length of the data block.** One that does not gets no write, also when its answer is that it has no such service. S7-300 CPUs are recorded telling it; whether an S7-1200 or S7-1500 does is not known, so writes may be impossible there.
 - **Writes need an export in XML.** Only that says whether a data block is part of a safety program. One from a source file (`.db`) is refused, and so is every block whose language is not `DB`. This rests on what Siemens documents about the prefix `F_`, and on one public export that has `F_DB`.

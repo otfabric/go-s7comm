@@ -2,7 +2,7 @@
 
 What go-s7comm implements and how far each part has been verified. Status: v0.31.0 ([RELEASE.md](../RELEASE.md)).
 
-None of this is a conformance claim: nothing is certified, no Siemens test has been run, and this repository holds no test against a physical PLC ([LIMITATIONS.md](../LIMITATIONS.md)).
+None of this is a conformance claim: nothing is certified, no Siemens test has been run, and this repository holds no test against a physical PLC ([LIMITATIONS.md](../LIMITATIONS.md)). A [plan for such tests](CONTROLLER-VALIDATION.md) is proposed; it is not approved, and nothing of it was executed.
 
 ## Versions
 

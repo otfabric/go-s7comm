@@ -426,6 +426,8 @@ They find changes of these kinds, and are no proof that no other way exists. The
 
 **What not to send:** passwords, or a recording of a login; certificates with their keys, TLS key logs; contents or names of a project, which the name of its certificate authority can be; names of hosts, addresses, serial numbers; names of people, companies or plants. The issues are public. If a secret did get out, replace it: deleting the text does not take it back.
 
+How this project would test with controllers itself is in a [plan](../docs/CONTROLLER-VALIDATION.md), which is proposed and not approved. Its rules for a laboratory are good ones for a report too.
+
 ### What becomes of a report
 
 It gets a line here, with a link to the issue, marked **reported by a user, not checked by us**. It does not change the column "Real controller" in the [matrix](../docs/FEATURE-STATUS.md#module-plus-s7commplus), nor any other statement here about what works. Only what this project has checked itself does, and then it says how that was done.
