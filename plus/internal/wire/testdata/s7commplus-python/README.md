@@ -17,6 +17,6 @@ SHA-256 of `recordings.json`: `baae6ef4d3f6fafff020a482889aee6024d617fc7064a8caf
 ## What they show, and what not
 
 - **That project made and published them.** Where they come from is known by its word only.
-- **They are cut.** The replies with types answer a request for all types of the CPU, some 500, and that project kept the ones named here. It says that the octets around them are unchanged. Module `plus` asks for one type at a time, and there is no recorded reply to that request.
+- **They are cut.** The replies with types answer a request for all types of the CPU, some 500, and that project kept the ones named here. It says that the octets around them are unchanged. Module `plus` asks for one type by its id first, and there is no recorded reply to that request. It asks for all types when the CPU refuses that ([why](../../../../README.md#one-type-or-all-of-them)).
 - **They are payloads.** Frames, headers and requests are not there, and the files do not say whether the session was over TLS.
 - **They are checked against another source.** The blocks are declared in TIA Portal sources of [gijzelaerr/s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth) (commit `faab0c3919df4ec4e2a8803b3adb759e1661d604`), from the same maintainer. `IntArr` to `BoolMatrix` of `types_structures` and the arrays of `types_system` have the names, types, bounds and lengths that are declared there. `FlagArr`, `FlagWordArr`, `FlagMatrix` and `Strided` are not in those sources: the comments of the test describe them.

@@ -98,6 +98,7 @@ type Session struct {
 	closed  bool  // Close was called
 	err     error // set before done is closed
 	pending *exchange
+	ways    [kindsOf]way
 }
 
 // exchange is a request that waits for its reply.

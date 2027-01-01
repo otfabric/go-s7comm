@@ -2,6 +2,32 @@
 
 The tags of this module are `plus/vX.Y.Z`. It has its own version, independent of go-s7comm's.
 
+## v0.1.2
+
+**Date:** not released
+**Previous release:** v0.1.1
+
+A CPU that refuses to give a single type is browsed and read now. The API is the same. The module is still experimental, not ready for production and never tested with a real CPU.
+
+### Fixed
+
+- **`Browse` and `Read` work with a CPU that gives its types only together.** They ask for a type by its id, as before. When the CPU refuses that, they ask for all types in one reply, once in a call, and the session remembers it. The recorded replies of a CPU answer that second request, and none answers the first, so a CPU that refuses the first one is possible; the one that is known to do so is a simulator, the Java server of monindo. `Read` does the same with a data block, whose name it compares. [The README](README.md#one-type-or-all-of-them) has the evidence and the limits.
+- **An array of texts that the CPU gives with a length of 2, or 4 for WString, and a size of 0** was shown with the length 0. It has an `Err` now, like every other length with a size of 0. Only the Java server is known to send that.
+
+### What may look different
+
+- **A CPU that answers for single types gets the same requests,** but the types of the data blocks come before those of the areas. Only when the first type is refused are there two more: for the access level, and for all types.
+- **The access level can be asked for earlier:** at the first refused type or block, and not only when nothing else came. At `AccessNone` nothing is asked in another way, and the errors are the same.
+- **When `ctx` or the session ends during that earlier request, `Browse` gives no `Program`,** and `Read` no results, as when they end at any other request before the last one.
+- **A reply with all types may have 16 MiB.** From such a CPU every `Read` takes all types of the program, so poll it with a long interval or not at all.
+
+### Documentation
+
+- What is known of whole arrays, with the sources: one recorded, others reported, and one server that refuses them. `Read` asks for them as before.
+- The Java server of monindo as a second simulator, and what it does not show: it names HarpoS7 and s7commplus-python as sources, and no CPU was tried with it.
+
+---
+
 ## v0.1.1
 
 **Date:** 2027-01-01

@@ -182,7 +182,7 @@ Checked on 2026-12-30 at each project's repository or registry. An engine counts
 | nodeS7 | MIT | 0.3.18, last commit 2022 | yes | no | Not now |
 | libnodave | LGPL-2.0-or-later | last commit 2012 | yes | no | Not built; its traffic with an S7-300 is in the captures |
 | s7-go, s7-c, s7-rust and others of one author | MIT | v0.2.0 and younger, December 2026 | yes | yes | The lineage of python-snap7: a further implementation, and not a further origin |
-| monindo s7comm-java-client and -server | AGPL-3.0 | v0.2.1, 2026-12-28 | yes | yes | Own code, days old. A licence question ([ADR 0002](adr/0002-s7commplus-profile.md), question 5). Its own matrix already lists go-s7comm's test server as a peer |
+| monindo s7comm-java-client and -server | AGPL-3.0 | v0.2.1, 2026-12-28 | yes | yes | Code of its own, days old; for S7commPlus it names HarpoS7 and s7commplus-python as sources. A licence question ([ADR 0002](adr/0002-s7commplus-profile.md), question 5). Its own matrix already lists go-s7comm's test server as a peer |
 | conpot | GPL-2.0 | v1.0.0 | no | honeypot | Not a reference: it imitates, on purpose |
 | node-snap7, rust-snap7, OpenPLC's S7 server | | | | | Wrappers of Snap7 |
 

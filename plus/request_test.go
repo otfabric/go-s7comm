@@ -213,12 +213,12 @@ func TestSequenceWraps(t *testing.T) {
 	s.turn <- struct{}{}
 	s.sequence = 0xFFFD
 	<-s.turn
-	if _, err := s.Browse(t.Context()); err != nil { // eight requests
+	if _, err := s.Browse(t.Context()); err != nil { // nine requests
 		t.Error(err)
 	}
 	_ = s.Close()
 	<-done
-	if want := []uint16{0xFFFD, 0xFFFE, 0xFFFF, 0, 1, 2, 3, 4, 5}; !slices.Equal(got, want) {
+	if want := []uint16{0xFFFD, 0xFFFE, 0xFFFF, 0, 1, 2, 3, 4, 5, 6}; !slices.Equal(got, want) {
 		t.Errorf("%x, want %x", got, want)
 	}
 }

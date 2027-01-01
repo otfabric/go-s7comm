@@ -360,8 +360,8 @@ func TestBrowseRequests(t *testing.T) {
 	for i := range uint32(2) {
 		want = append(want, line(4+int(i), wire.FuncGetMultiVariables, wire.ReadTypeID(0, testSession, 0x8A0E0001+i, 2+i)))
 	}
-	// The areas, and then the type of both blocks and the one in it.
-	for i, id := range []uint32{0x90050000, 0x90060000, 0x90030000, 0x90020000, 0x90010000, 0x92000001, 0x92000002} {
+	// The type of both blocks and the one in it, and then the areas.
+	for i, id := range []uint32{0x92000001, 0x92000002, 0x90050000, 0x90060000, 0x90030000, 0x90020000, 0x90010000} {
 		want = append(want, line(6+i, wire.FuncExplore, wire.Explore(0, testSession, id, uint32(4+i))))
 	}
 	want = append(want, line(13, wire.FuncDeleteObject, wire.DeleteSession(0, testSession, 1)))
@@ -785,6 +785,40 @@ func TestBrowseLayouts(t *testing.T) {
 			t.Fatal(err, p.Blocks[0].Err)
 		}
 		check(first, p.Blocks[0].Type.Members)
+	}
+}
+
+// The lengths in arrays of texts as the recordings have them, and as the Java server of
+// monindo sends them. The second form is refused, in both ways to ask for a type, and no
+// length is guessed. The members beside it are good.
+func TestBrowseTextArrays(t *testing.T) {
+	array := func(typ byte, lengths string) string {
+		return fmt.Sprintf("09000000 11223344 %02x aac0 08 %s 0a000000 14000000 00000000 02000000", typ, lengths)
+	}
+	reply := typeWith(typeOfBlock, array(19, "0800 0a00"), array(62, "0400 0c00"), array(19, "0a00 0000"), array(19, "0200 0000"), array(62, "0400 0000"), intMember())
+	for _, as := range []uint32{typeOfBlock, wire.TypesID} {
+		explore := map[uint32]string{wire.ProgramID: programOf(dataBlock(1)), as: reply}
+		if as == wire.TypesID {
+			object := strings.TrimSuffix(strings.TrimPrefix(reply, "00 00000219 05 "), "00000000")
+			explore[as] = allTypes(object)
+		}
+		program, err := opened(t, pinned(), project{explore, map[uint32]string{0x8A0E0001: typeID(typeOfBlock)}}.serve).Browse(t.Context())
+		if err != nil || program.Blocks[0].Type == nil {
+			t.Fatalf("%+v, %v", program, err)
+		}
+		for i, want := range []uint16{8, 4, 0, 0, 0, 0} {
+			m, name := program.Blocks[0].Type.Members[i], fmt.Sprintf("D1.%c", 'A'+i)
+			known := want != 0 || i == 5
+			if m.Length != want || (m.Err == nil) != known || !known && !strings.Contains(m.Err.Error(), "do not give a declared length") {
+				t.Errorf("%s: length %d, %v; want %d", name, m.Length, m.Err, want)
+			}
+			if i < 5 {
+				name += "[1]"
+			}
+			if v, err := program.Variable(name); (err == nil) != known || (v == nil) != (err != nil) || err != nil && !errors.Is(err, ErrProtocol) {
+				t.Errorf("%s: %v, %v", name, v, err)
+			}
+		}
 	}
 }
 

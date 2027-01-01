@@ -354,12 +354,19 @@ func TestReadStale(t *testing.T) {
 		{"number in a structure", func(p *plant) { member(p, inner, 0).id = 77 }, `member "x" is another one`, ""},
 		{"no structure", func(p *plant) { delete(p.types, inner) }, "refused Explore", ""},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for i := range 2 * len(tests) {
+		tt, together := tests[i/2], i%2 == 1
+		name := tt.name
+		if together { // what is not there is then not in the reply for all
+			name += ", all together"
+			tt.x, tt.y = strings.Replace(tt.x, "refused Explore", "among all", 1), strings.Replace(tt.y, "refused Explore", "among all", 1)
+		}
+		t.Run(name, func(t *testing.T) {
 			p := oneBlock(decl{name: "s", id: 9, typ: 17, inner: inner, dims: []Dimension{{0, 2}}}, decl{name: "y", id: 10, typ: 5}, decl{name: "other", id: 11, typ: 5})
 			p.types[inner] = []decl{{name: "x", id: 1, typ: 5}, {name: "more", id: 2, typ: 5}}
 			p.types[other] = slices.Clone(p.types[inner])
 			p.values["1.9.1.1.1"], p.values["1.10"] = "00070001", "00070002"
+			p.together = together
 			s, program := p.browsed(t)
 			v := variables(t, program, "D1.s[1].x", "D1.y")
 			p.change(func() { tt.change(p) })
@@ -461,6 +468,9 @@ func TestReadWithoutAComparison(t *testing.T) {
 					p.answered = func(r, payload string) string {
 						if r == request {
 							return reply(payload)
+						}
+						if r == "00000003" { // the other way to ask for a block
+							return refused
 						}
 						return payload
 					}
@@ -830,6 +840,8 @@ func TestReadCost(t *testing.T) {
 	nested.types[0x92020002] = []decl{{name: "x", id: 1, typ: 5}}
 	nested.values["1.9.1.1"] = "00070001"
 	own, ownNames := many(false)
+	all, allNames := many(false)
+	all.together, all.level = true, levelReply(1)
 	same, sameNames := many(true)
 
 	tests := map[string]struct {
@@ -843,6 +855,7 @@ func TestReadCost(t *testing.T) {
 		"1 variable, two structures deep":              {nested, []string{"D1.a.b.x"}, 1, 5},
 		"1 variable of each of 20 blocks, one type":    {same, sameNames, 1, 41},
 		"1 variable of each of 20 blocks, own types":   {own, ownNames, 1, 60},
+		"1 variable of each of 20 blocks, together":    {all, allNames, 1, 22},
 		"100 variables of 20 blocks, five of each one": {own, slices.Repeat(ownNames, 5), 5, 60},
 	}
 	// A round in which nothing comes, because every variable is refused, asks for the
@@ -867,6 +880,14 @@ func TestReadCost(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, program := tt.p.browsed(t)
 			v := variables(t, program, tt.names...)
+			if tt.p.together { // the first one finds out how to ask for a block
+				if _, err := s.Read(t.Context(), v...); err != nil {
+					t.Fatal(err)
+				}
+				if got := len(tt.p.requests()); got != tt.values+tt.check+2 {
+					t.Errorf("%d requests in the first one", got)
+				}
+			}
 			for range 2 { // the second one costs the same: nothing is kept
 				results, err := s.Read(t.Context(), v...)
 				if err != nil || slices.ContainsFunc(results, func(r Result) bool { return r.Err != nil }) {
@@ -877,5 +898,22 @@ func TestReadCost(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A CPU may refuse a whole array and give its elements. Read says so and asks for
+// nothing in its place.
+func TestReadWholeArrayRefused(t *testing.T) {
+	p := oneBlock(decl{name: "a", id: 9, typ: 5, dims: []Dimension{{0, 3}}})
+	p.values["1.9"] = "!" + vlq(0x8020AB001992FF01, false)
+	p.values["1.9.1"] = "00070005"
+	s, program := p.browsed(t)
+	results, err := s.Read(t.Context(), variables(t, program, "D1.a", "D1.a[1]")...)
+	refused := (*RefusedError)(nil)
+	if err != nil || !errors.As(results[0].Err, &refused) || refused.Return != 0x8020AB001992FF01 || results[0].Value != nil || results[1].Value != int16(5) {
+		t.Errorf("%s, %v", outcomes(results), err)
+	}
+	if log := p.requests(); !slices.Equal(log, append([]string{"1.9 1.9.1"}, described...)) {
+		t.Errorf("%q", log)
 	}
 }

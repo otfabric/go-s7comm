@@ -1,5 +1,21 @@
 # go-s7comm Releases
 
+## v0.32.1
+
+**Date:** not released
+**Previous release:** v0.32.0
+
+Corrections in the documentation. No code of this module changed.
+
+### Fixed
+
+- **The comment of `Twin.Start` said that the time zero is the moment at which it returns.** It is the moment inside `Start` at which the clock begins to run, after the faults from `0s` are in place, as [API.md](API.md#a-start-of-its-own) and [ADR 0005](docs/adr/0005-digital-twin.md) say. What `Start` does is the same.
+- [ADR 0002](docs/adr/0002-s7commplus-profile.md) called the S7commPlus code of monindo's Java server and client their own work. It names HarpoS7 and s7commplus-python as sources, so it is a second simulator and no independent evidence.
+
+Module `plus` has [notes of its own](plus/RELEASE.md).
+
+---
+
 ## v0.32.0
 
 **Date:** 2027-01-01

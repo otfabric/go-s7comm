@@ -103,13 +103,20 @@ func (b *browser) access(ctx context.Context) (Access, error) {
 // needsLogin is called when the CPU refused, and gave nothing that is good. It asks for
 // the access level, and reports whether that says that a login is needed. The answer is
 // no when the level is another one, is not understood or cannot be had. The error has
-// what ended the call, when nothing can go on, and the refusal beside it.
+// what ended the call, when nothing can go on, and the refusal beside it. One call of
+// Browse or Read asks once.
 func (b *browser) needsLogin(ctx context.Context, refusal error) (bool, error) {
+	if b.login != nil {
+		return *b.login, nil
+	}
+	needed := false
+	b.login = &needed
 	a, err := b.access(ctx)
 	if err != nil && !b.goesOn(err) {
 		return false, fmt.Errorf("%w; before that: %w", b.s.endOr(ctx, err), refusal)
 	}
-	return err == nil && a.Level == AccessNone, nil
+	needed = err == nil && a.Level == AccessNone
+	return needed, nil
 }
 
 // loginNeeded is a refusal at AccessNone. Both are found in it.

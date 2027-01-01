@@ -916,7 +916,7 @@ What a program added to [Twin.Server](#func-twin-server) itself is gone. An even
 func (t *Twin) Start() error
 ```
 
-Start lets the clock of a twin with Options.WaitForStart run. When it returns nil, that moment is the time zero. The event ClockStarted is the first one of it. Its time is zero, and so is that of every fault that begins there:
+Start lets the clock of a twin with Options.WaitForStart run. When it returns nil, the time zero was in this call: the moment inside Start at which the clock begins to run, after the faults from 0s are in place. It is not exactly the one at which Start returns. The event ClockStarted is the first one of it. Its time is zero, and so is that of every fault that begins there:
 
   - a fault without From, or with From zero, is there for each request that comes after Start returned. From, Until and After count from here: requests before it count for no fault. They are in place before the clock runs, in the order of ADR 0005: the CPU state first;
   - the signals and the tasks have their first step now. Start does not wait for it. A call of [Twin.Do](#func-twin-do) after Start runs after the steps that are due at zero;

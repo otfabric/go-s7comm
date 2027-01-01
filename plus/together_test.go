@@ -1,0 +1,580 @@
+// SPDX-License-Identifier: MIT
+
+package plus
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/otfabric/go-s7comm/plus/internal/wire"
+)
+
+// all is the request for all types, as plant has it in its log.
+const all = "00000219"
+
+var requestsForAreas = []string{"90050000", "90060000", "90030000", "90020000", "90010000"}
+
+// twoBlocks has a structure that two blocks share, a tag, and values of each.
+func twoBlocks() *plant {
+	const inner = 0x92020001
+	p := oneBlock(decl{name: "s", id: 9, typ: 17, inner: inner}, decl{name: "y", id: 10, typ: 5})
+	p.names[2], p.kinds[2] = "D2", 0x92000002
+	p.types[0x92000002] = []decl{{name: "s", id: 9, typ: 17, inner: inner}}
+	p.types[inner] = []decl{{name: "x", id: 1, typ: 5}}
+	for _, a := range areas {
+		p.types[a.kind] = []decl{{name: "tag" + a.name[:1], id: 9, typ: 5}}
+	}
+	p.values["1.9.1"], p.values["1.10"], p.values["2.9.1"] = "00070001", "00070002", "00070003"
+	p.level = levelReply(1)
+	return p
+}
+
+// A CPU that refuses a type by its id and gives all of them together has the same
+// program as one that gives each by its id.
+func TestTogether(t *testing.T) {
+	p := twoBlocks()
+	_, want := p.browsed(t)
+	p.together = true
+	s, err := Dial(t.Context(), startCPU(t, 1024, func(c *cpu) { c.open(); p.serve(c) }), slow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	first := []string{"00000003", "1.1", "2.1", "92000002", "level", all}
+	later := []string{"00000003", "1.1", "2.1", all}
+	for i, requests := range [][]string{first, later, later} { // nothing is kept but the way to ask
+		got, err := s.Browse(t.Context())
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%d: %+v, %v", i, got, err)
+		}
+		if log := p.requests(); !slices.Equal(log, requests) {
+			t.Errorf("%d: requests %q, want %q", i, log, requests)
+		}
+	}
+	v := variables(t, want, "D1.s.x", "D1.y", "D2.s.x")
+	values := "1.9.1 1.10 2.9.1"
+	for i, requests := range [][]string{
+		{values, "8a0e0001", "level", "00000003", "1.1", all, "2.1"},
+		{values, "00000003", "1.1", all, "2.1"},
+		{values, "00000003", "1.1", all, "2.1"},
+	} {
+		results, err := s.Read(t.Context(), v...)
+		if got := outcomes(results); err != nil || got != "int16 1; int16 2; int16 3" {
+			t.Fatalf("%d: %s, %v", i, got, err)
+		}
+		if log := p.requests(); !slices.Equal(log, requests) {
+			t.Errorf("%d: requests %q, want %q", i, log, requests)
+		}
+	}
+}
+
+// The recordings are replies for all types. As that, they give what they give as
+// replies for one.
+func TestTogetherRecordings(t *testing.T) {
+	rec := recordings(t)
+	for name, id := range map[string]uint32{
+		"types_scalars_and_arrays": 0x92000029, "types_system": 0x92000053, "types_iec_timer": 0x0200401F,
+		"types_structure_of_bool": 0x9205006C, "types_standard_block": 0x92000001, "types_structures": 0x92040069,
+	} {
+		t.Run(name, func(t *testing.T) {
+			browse := func(as uint32) *Program {
+				explore := map[uint32]string{wire.ProgramID: programOf(dataBlock(1)), as: rec[name]}
+				p, err := opened(t, pinned(), project{explore, map[uint32]string{0x8A0E0001: typeID(id)}}.serve).Browse(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			single, got := browse(id), browse(wire.TypesID)
+			if got.Blocks[0].Err != nil || declarations(got.Blocks[0].Type) != declarations(single.Blocks[0].Type) || len(got.Blocks[0].Type.Members) == 0 {
+				t.Errorf("\n got %s, %v\nwant %s", declarations(got.Blocks[0].Type), got.Blocks[0].Err, declarations(single.Blocks[0].Type))
+			}
+			for _, a := range got.Areas { // which the recordings do not have
+				if a.Type != nil || !errors.Is(a.Err, ErrProtocol) || !strings.Contains(a.Err.Error(), "among all types") {
+					t.Errorf("%s: %+v, %v", a.Name, a.Type, a.Err)
+				}
+			}
+		})
+	}
+}
+
+// What comes for all types is used as far as it is understood, and it is asked for
+// once in a call, whatever comes.
+func TestTogetherAnswers(t *testing.T) {
+	good := typeObject(typeOfBlock, decl{name: "x", id: 9, typ: 5})
+	other := typeObject(0x92000077, decl{name: "x", id: 9, typ: 5})
+	for name, tt := range map[string]struct {
+		reply string
+		want  string // in the error of the block, or "" for its type
+		is    error
+	}{
+		"good":                       {allTypes(good), "", nil},
+		"beside another one":         {allTypes(other + good), "", nil},
+		"refused too":                {refused, "refused Explore", nil},
+		"empty":                      {"", "for all types", ErrProtocol},
+		"cut off":                    {allTypes(good)[:60], "for all types", ErrProtocol},
+		"no object":                  {"00 00000219 05 00000000", "without object 537", ErrProtocol},
+		"the types without it":       {"00 00000219 05 " + good + "00000000", "without object 537", ErrProtocol},
+		"another container":          {strings.Replace(allTypes(good), "a1 00000219", "a1 00000218", 1), "without object 537", ErrProtocol},
+		"a type beside it":           {strings.TrimSuffix(allTypes(good), "00000000") + other + "00000000", "beside all types", ErrProtocol},
+		"no types":                   {allTypes(""), "no object 0x92000001 among all types", ErrProtocol},
+		"only another one":           {allTypes(other), "no object 0x92000001 among all types", ErrProtocol},
+		"twice":                      {allTypes(good + good), "twice among all types", ErrProtocol},
+		"three times":                {allTypes(good + good + good), "twice among all types", ErrProtocol},
+		"inside another type":        {allTypes("a1 92000077 837f 20 00 " + good + "a2 "), "no object 0x92000001 among all types", ErrProtocol},
+		"of another class":           {allTypes(strings.Replace(good, "837f", "837e", 1)), "class 510", ErrProtocol},
+		"without members":            {allTypes("a1 92000001 837f 20 00 a2 "), "no list of members", ErrProtocol},
+		"an unknown element in it":   {allTypes(good + "ff"), "for all types", ErrProtocol},
+		"the list of blocks instead": {programOf(dataBlock(1)), "without object 537", ErrProtocol},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := oneBlock()
+			p.level, p.types = levelReply(3), nil
+			p.answered = func(request, payload string) string {
+				if request == all {
+					return tt.reply
+				}
+				return payload
+			}
+			s := opened(t, slow(), p.serve)
+			for range 2 {
+				program, err := s.Browse(t.Context())
+				if err != nil || s.Err() != nil {
+					t.Fatal(err, s.Err())
+				}
+				b := program.Blocks[0]
+				if (tt.want == "") != (b.Err == nil) || (b.Type == nil) != (b.Err != nil) || b.Err != nil && !strings.Contains(b.Err.Error(), tt.want) || tt.is != nil && !errors.Is(b.Err, tt.is) {
+					t.Errorf("%+v, %v; want %q", b.Type, b.Err, tt.want)
+				}
+				// The refusal that came first is not lost, and is no matter of the access.
+				if b.Err != nil && !isRefusal(b.Err) || errors.Is(b.Err, ErrAuthenticationRequired) {
+					t.Error(b.Err)
+				}
+				for _, a := range program.Areas {
+					if a.Type != nil || a.Err == nil {
+						t.Errorf("%s: %+v, without a reply that has it", a.Name, a)
+					}
+				}
+				asked := 0
+				log := p.requests()
+				for _, r := range log {
+					if r == all {
+						asked++
+					}
+				}
+				if asked != 1 || len(log) > 2+2+6 {
+					t.Errorf("requests: %q", log)
+				}
+				if tt.want == "" {
+					break // from now on the CPU is asked in this way at once
+				}
+			}
+		})
+	}
+}
+
+// A CPU that gave its types together may give something else the next time. That is not
+// asked for twice, and a refusal leads back to the first way.
+func TestTogetherLater(t *testing.T) {
+	p := twoBlocks()
+	p.together = true
+	s, program := p.browsed(t)
+	reply := "00 00000219 05 a2"
+	p.change(func() {
+		p.answered = func(request, payload string) string {
+			if request == all {
+				return reply
+			}
+			return payload
+		}
+	})
+	list := []string{"00000003", "1.1", "2.1"}
+	got, err := s.Browse(t.Context())
+	if err != nil || !errors.Is(got.Blocks[0].Err, ErrProtocol) || !errors.Is(got.Areas[0].Err, ErrProtocol) || isRefusal(got.Blocks[0].Err) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if log := p.requests(); !slices.Equal(log, append(list, all)) {
+		t.Errorf("unreadable: %q", log)
+	}
+
+	// Refused in both ways: then the session knows nothing, and begins with one again.
+	p.change(func() { reply = refused })
+	for i, want := range [][]string{append(slices.Clone(list), all, "92000002"), append(slices.Clone(list), "92000002", "level", all)} {
+		if got, err = s.Browse(t.Context()); err != nil || !isRefusal(got.Blocks[0].Err) || !isRefusal(got.Areas[0].Err) {
+			t.Errorf("%+v, %v", got, err)
+		}
+		if log := p.requests(); len(log) < len(want) || !slices.Equal(log[:len(want)], want) {
+			t.Errorf("refused in both ways, %d: %q", i, log)
+		}
+	}
+	p.change(func() { reply, p.together, p.answered = "", true, nil })
+	if got, err = s.Browse(t.Context()); err != nil || !reflect.DeepEqual(got, program) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	p.requests()
+	p.change(func() {
+		p.answered = func(request, payload string) string {
+			if request == all {
+				return refused
+			}
+			return payload
+		}
+	})
+
+	p.change(func() { p.together = false })
+	if got, err = s.Browse(t.Context()); err != nil || !reflect.DeepEqual(got, program) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if log := p.requests(); !slices.Equal(log, append(append(list, all, "92000002", "92020001", "92000001"), requestsForAreas...)) {
+		t.Errorf("refused: %q", log)
+	}
+	// It has given one by its id now, so that is what the next one asks for.
+	if got, err = s.Browse(t.Context()); err != nil || !reflect.DeepEqual(got, program) || slices.Contains(p.requests(), all) {
+		t.Errorf("%+v, %v", got, err)
+	}
+}
+
+// A CPU that answered for one type by its id is never asked for all, whatever that
+// answer was: a refusal is about the type then.
+func TestNotTogether(t *testing.T) {
+	for name, tt := range map[string]func(p *plant){
+		"a good one first": func(p *plant) { delete(p.types, 0x92000001) },
+		"one that cannot be read": func(p *plant) {
+			p.types = nil
+			p.answered = func(request, payload string) string {
+				if request == "92000002" {
+					return "00 00000219 05 a2"
+				}
+				return payload
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := twoBlocks()
+			tt(p)
+			s := opened(t, slow(), p.serve)
+			for range 2 {
+				program, err := s.Browse(t.Context())
+				if err != nil || !isRefusal(program.Blocks[0].Err) {
+					t.Fatalf("%+v, %v", program, err)
+				}
+			}
+			if log := p.requests(); slices.Contains(log, all) {
+				t.Errorf("%q", log)
+			}
+		})
+	}
+}
+
+// The access level is asked for before all types are. At AccessNone they are not.
+func TestTogetherNotWithoutAccess(t *testing.T) {
+	p := twoBlocks()
+	p.together, p.level = true, levelReply(4)
+	s := opened(t, slow(), p.serve)
+	for range 2 {
+		program, err := s.Browse(t.Context())
+		checkLogin(t, err, true, nil)
+		for _, b := range program.Blocks {
+			checkLogin(t, b.Err, true, nil)
+		}
+		for _, a := range program.Areas {
+			checkLogin(t, a.Err, true, nil)
+		}
+		log := p.requests()
+		if slices.Contains(log, all) || len(slices.DeleteFunc(log, func(r string) bool { return r != "level" })) != 1 {
+			t.Errorf("%q", log)
+		}
+	}
+	// The same for the blocks: a program that was read at another level.
+	p.change(func() { p.level = levelReply(3) })
+	s, program := p.browsed(t)
+	v := variables(t, program, "D1.y")
+	p.change(func() { p.level = levelReply(4) })
+	results, err := s.Read(t.Context(), v...)
+	if !errors.Is(results[0].Err, ErrStale) || results[0].Value != nil {
+		t.Errorf("%s, %v", outcomes(results), err)
+	}
+	checkLogin(t, results[0].Err, true, nil)
+	if log := p.requests(); !slices.Equal(log, []string{"1.10", "8a0e0001", "level"}) {
+		t.Errorf("%q", log)
+	}
+}
+
+// The end of the connection or of ctx, and a reply over the limit, end the call at any
+// of the requests. Nothing is asked after that.
+func TestTogetherInterrupted(t *testing.T) {
+	for _, at := range []string{"92000002", "level", all} {
+		for name, want := range map[string]error{"context": context.Canceled, "connection": ErrDisconnected, "limit": ErrLimit} {
+			if name == "limit" && at != all {
+				continue
+			}
+			t.Run(name+" at "+at, func(t *testing.T) {
+				p := twoBlocks()
+				p.together = true
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				returned, over := make(chan struct{}), make(chan struct{})
+				s := opened(t, slow(), func(c *cpu) {
+					defer close(over)
+					for {
+						r, err := c.read()
+						if err != nil {
+							return
+						}
+						answer := p.answer(r)
+						if log := p.log; log[len(log)-1] != at {
+							c.reply(r, answer)
+							continue
+						}
+						switch name {
+						case "context":
+							cancel()
+							<-returned
+							c.reply(r, answer) // too late
+							if r, err = c.read(); err == nil && r.function != wire.FuncDeleteObject {
+								t.Errorf("%s after the end", r.function)
+							}
+						case "limit":
+							for range maxTypesMessage/0xFFFF + 1 {
+								c.send(append(unhex("7202ffff"), make([]byte, 0xFFFF)...))
+							}
+							c.drain()
+						}
+						return
+					}
+				})
+				program, err := s.Browse(ctx)
+				close(returned)
+				if program != nil || !errors.Is(err, want) || isRefusal(err) != (at != "92000002") || errors.Is(err, ErrAuthenticationRequired) {
+					t.Errorf("%+v, %v", program, err)
+				}
+				if (s.Err() == nil) != (name == "context") {
+					t.Error(s.Err())
+				}
+				_ = s.Close()
+				<-over
+				if log := p.requests(); log[len(log)-1] != at {
+					t.Errorf("%q", log)
+				}
+			})
+		}
+	}
+}
+
+// The same when the session knows already that the CPU gives the types together.
+func TestTogetherInterruptedLater(t *testing.T) {
+	p := twoBlocks()
+	p.together = true
+	s := opened(t, slow(), func(c *cpu) {
+		for asked := 0; ; {
+			r, err := c.read()
+			if err != nil {
+				return
+			}
+			answer := p.answer(r)
+			if log := p.log; log[len(log)-1] == all {
+				if asked++; asked == 2 {
+					return
+				}
+			}
+			c.reply(r, answer)
+		}
+	})
+	if _, err := s.Browse(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.requests()
+	if program, err := s.Browse(t.Context()); program != nil || !errors.Is(err, ErrDisconnected) || isRefusal(err) {
+		t.Errorf("%+v, %v", program, err)
+	}
+	if log := p.requests(); !slices.Equal(log, []string{"00000003", "1.1", "2.1", all}) {
+		t.Errorf("%q", log)
+	}
+}
+
+// What one reply for all types may take is more than for any other reply, and has an
+// end that does not take the session with it.
+func TestTogetherLarge(t *testing.T) {
+	named := func(members int) string {
+		decls := make([]decl, members)
+		for i := range decls {
+			decls[i] = decl{name: fmt.Sprintf("m%05d%s", i, strings.Repeat("x", 60)), id: uint32(100 + i), typ: 5}
+		}
+		return typeObject(0x92000077, decls...)
+	}
+	program := map[uint32]string{wire.ProgramID: programOf(dataBlock(1))}
+	first := map[uint32]string{0x8A0E0001: typeID(typeOfBlock)}
+	good := typeObject(typeOfBlock, decl{name: "x", id: 9, typ: 5})
+	program[wire.TypesID] = allTypes(strings.Repeat(named(20000), 4) + good) // 80,000 members
+	if n := len(unhex(program[wire.TypesID])); n < maxBrowseMessage {
+		t.Fatalf("only %d octets", n)
+	}
+	s := opened(t, slow(), project{program, first}.serve)
+	p, err := s.Browse(t.Context())
+	if err != nil || p.Blocks[0].Type == nil {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	// One type of that size ends the session, as before.
+	program[typeOfBlock], program[wire.TypesID] = program[wire.TypesID], ""
+	s = opened(t, slow(), project{program, first}.serve)
+	if p, err = s.Browse(t.Context()); p != nil || !errors.Is(err, ErrLimit) || s.Err() == nil {
+		t.Errorf("%+v, %v; the session: %v", p, err, s.Err())
+	}
+}
+
+// The limits of the whole count what comes for all types.
+func TestTogetherTotals(t *testing.T) {
+	p := oneBlock(decl{name: "x", id: 9, typ: 5})
+	p.together = true
+	b := newBrowser(opened(t, slow(), p.serve))
+	b.octets = maxBrowseOctets - 50
+	b.want(typeOfBlock)
+	if err := b.fetchPending(t.Context()); !errors.Is(err, errTooMuch) || !isRefusal(err) {
+		t.Error(err)
+	}
+	if log := p.requests(); !slices.Equal(log, []string{"92000001", "level", all}) {
+		t.Errorf("%q", log)
+	}
+}
+
+// A type that changes while the values are read, in the reply for all types too.
+func TestTogetherStale(t *testing.T) {
+	p := twoBlocks()
+	p.together = true
+	s, program := p.browsed(t)
+	v := variables(t, program, "D1.s.x", "D1.y", "D2.s.x")
+	p.change(func() {
+		p.answered = func(request, payload string) string {
+			if strings.HasPrefix(request, "1.9.1") { // after the values, before the comparison
+				p.types[0x92020001] = []decl{{name: "x", id: 1, typ: 4}}
+			}
+			return payload
+		}
+	})
+	for range 2 {
+		results, err := s.Read(t.Context(), v...)
+		if err != nil || !errors.Is(results[0].Err, ErrStale) || results[1].Value != int16(2) || !errors.Is(results[2].Err, ErrStale) {
+			t.Errorf("%s, %v", outcomes(results), err)
+		}
+	}
+}
+
+// The blocks with their names come from the program when the CPU refuses one by its id.
+// A list without the block is no value, and says nothing about the next block.
+func TestBlocksTogether(t *testing.T) {
+	for name, tt := range map[string]struct {
+		list string
+		want string
+	}{
+		"refused":      {refused, "refused Explore"},
+		"unreadable":   {"00 00000000 05 a2", "for all blocks"},
+		"without it":   {programOf(dataBlock(2)), "no object 0x8A0E0001 among all blocks"},
+		"twice":        {programOf(dataBlock(1) + dataBlock(1)), "twice among all blocks"},
+		"another name": {programOf(strings.Replace(dataBlock(1), "4431", "4439", 1)), `name "D9", and not "D1"`},
+		"in a block":   {programOf("a1 8a0e0009 940e 00 00 " + dataBlock(1) + "a2"), "no object 0x8A0E0001 among all blocks"},
+		"a blob":       {programOf("a1 8a0e0001 940e 00 00 a3 8169 0014 00 01 41 a2"), "attribute 233 in an unknown form"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := ints(1)
+			p.level = levelReply(1)
+			s, program := p.browsed(t)
+			v := variables(t, program, "D1.m0")
+			p.change(func() {
+				p.answered = func(request, payload string) string {
+					switch request {
+					case "8a0e0001":
+						return refused
+					case "00000003":
+						return tt.list
+					}
+					return payload
+				}
+			})
+			results, err := s.Read(t.Context(), v...)
+			if r := results[0]; err != nil || r.Value != nil || !errors.Is(r.Err, ErrStale) || !strings.Contains(r.Err.Error(), tt.want) {
+				t.Errorf("%s, %v; want %q", outcomes(results), err, tt.want)
+			}
+			if s.way(ofBlocks) != unknownWay && name != "another name" {
+				t.Error("took the list for the way to ask for a block")
+			}
+		})
+	}
+}
+
+// Calls at once share what the session knows, and nothing else.
+func TestTogetherAtOnce(t *testing.T) {
+	p := twoBlocks()
+	p.together = true
+	_, program := p.browsed(t)
+	s := opened(t, slow(), p.serve)
+	v := variables(t, program, "D1.s.x", "D2.s.x")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if got, err := s.Browse(t.Context()); err != nil || !reflect.DeepEqual(got, program) {
+				t.Errorf("%+v, %v", got, err)
+			}
+		})
+		wg.Go(func() {
+			if results, err := s.Read(t.Context(), v...); err != nil || outcomes(results) != "int16 1; int16 3" {
+				t.Error(outcomes(results), err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// FuzzTypesTogether gives any payload as the reply for all types. What is taken from it
+// was directly in the container, once, and is a type.
+func FuzzTypesTogether(f *testing.F) {
+	good := typeObject(typeOfBlock, decl{name: "x", id: 9, typ: 5})
+	for _, in := range []string{
+		allTypes(""), allTypes(good), allTypes(good + good), allTypes("a1 92000077 837f 20 00 " + good + "a2 "),
+		allTypes(typeObject(1, decl{name: "a", id: 1, typ: 5, dims: []Dimension{{0, 2}}}) + good), programOf(dataBlock(1)),
+	} {
+		f.Add(unhex(in))
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		objects, err := wire.DecodeTypes(in)
+		if err != nil {
+			return
+		}
+		types, err := inside(objects, ofTypes)
+		if err != nil {
+			if types != nil {
+				t.Errorf("%x: %v and %v", in, types, err)
+			}
+			return
+		}
+		if len(objects) == 0 || objects[0].ID != wire.TypesID {
+			t.Errorf("%x: types of another object", in)
+		}
+		for id := range types {
+			n := 0
+			for _, o := range objects[1:] {
+				if o.ID == id && o.Depth == 1 {
+					n++
+				}
+			}
+			o, err := among(types, ofTypes, id)
+			if err == nil && (n != 1 || o.ID != id || o.Class != classType || len(o.Members) != len(o.Names)) || n == 0 {
+				t.Errorf("%x: %+v, %d times", in, o, n)
+			}
+			if err != nil && !errors.Is(err, ErrProtocol) && !errors.Is(err, ErrLimit) {
+				t.Errorf("%x: %v", in, err)
+			}
+			var key [4]byte
+			binary.BigEndian.PutUint32(key[:], id)
+			if !strings.Contains(string(in), string(key[:])) {
+				t.Errorf("%x: type %08x from nowhere", in, id)
+			}
+		}
+	})
+}

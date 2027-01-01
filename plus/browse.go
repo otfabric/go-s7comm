@@ -20,6 +20,9 @@ const (
 	// maxBrowseMessage is the limit for one reply. It ends the session, like
 	// every message that is too large.
 	maxBrowseMessage = 4 << 20
+	// maxTypesMessage is the one for all types in one reply, which grows with the
+	// program. It is that of s7commplus-python.
+	maxTypesMessage = 16 << 20
 )
 
 // Class is the kind of a block, as the number that the CPU sends.
@@ -155,12 +158,14 @@ type BitFlags uint8
 // BitFlagRetain marks a member whose value is kept without power.
 const BitFlagRetain BitFlags = 0x80
 
-// areas are the areas with the ids of their types. A CPU does not list them:
-// the public clients have these numbers built in.
-var areas = []struct {
+type area struct {
 	name     string
 	id, kind uint32
-}{
+}
+
+// areas are the areas with the ids of their types. A CPU does not list them:
+// the public clients have these numbers built in.
+var areas = []area{
 	{"inputs", 80, 0x90010000},
 	{"outputs", 81, 0x90020000},
 	{"bit memory", 82, 0x90030000},
@@ -187,13 +192,18 @@ var areas = []struct {
 //     that is not understood, there is a Program without an error. In both cases each
 //     Err with a refusal matches ErrAuthenticationRequired too. At any other level,
 //     known or not, the refusals stand alone.
-//   - The end of ctx or of the session while Browse asks for the level, with the
-//     first refusal beside it.
+//   - The end of ctx or of the session while Browse asks for the level as its last
+//     question, with the first refusal beside it.
 //
 // It sends a request for each data block and each type, one after the other,
 // so a large program takes some thousands of round trips. A program that is
 // loaded into the CPU meanwhile may give a result that is partly old and partly
 // new.
+//
+// When the CPU refuses the first type, Browse asks for the access level. Unless that is
+// AccessNone, it then asks once for all types in one reply. When the CPU gives them in
+// that way only, the session remembers it, and the next Browse or Read begins with it.
+// A type that is in neither answer has an Err.
 //
 // When ctx ends, Browse returns at once and the session goes on. The next
 // Browse waits for the reply that is still under way. There is one exception:
@@ -261,6 +271,10 @@ type browser struct {
 	given   given
 	octets  int
 	members int
+	limit   int // for one reply, when it is above maxBrowseMessage
+
+	asked [kindsOf]asked
+	login *bool // the answer of needsLogin
 }
 
 func newBrowser(s *Session) *browser {
@@ -292,15 +306,16 @@ func (b *browser) program(ctx context.Context) (*Program, error) {
 		}
 		seen[o.ID] = true
 	}
+	// The types of the blocks come first. The CPU named them just now, so a refusal says
+	// more about the request than one for an area, of which there may be nothing.
+	if err := b.fetchPending(ctx); err != nil {
+		return nil, err
+	}
 	for _, a := range areas {
 		b.want(a.kind)
 	}
-	for len(b.pending) > 0 {
-		id := b.pending[len(b.pending)-1]
-		b.pending = b.pending[:len(b.pending)-1]
-		if err := b.fetch(ctx, id); err != nil {
-			return nil, err
-		}
+	if err := b.fetchPending(ctx); err != nil {
+		return nil, err
 	}
 	for _, t := range b.types {
 		b.link(t)
@@ -430,25 +445,30 @@ func (b *browser) want(id uint32) {
 	}
 }
 
+func (b *browser) fetchPending(ctx context.Context) error {
+	for len(b.pending) > 0 {
+		id := b.pending[len(b.pending)-1]
+		b.pending = b.pending[:len(b.pending)-1]
+		if err := b.fetch(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // fetch asks for a type, and notes the types of its members.
 func (b *browser) fetch(ctx context.Context, id uint32) error {
 	if len(b.types) > maxBrowseTypes {
 		return fmt.Errorf("%w of %d types", errTooMuch, maxBrowseTypes)
 	}
 	t := b.types[id]
-	objects, err := b.explore(ctx, id)
+	o, problem, err := b.one(ctx, ofTypes, id)
 	if err != nil {
-		if !b.goesOn(err) {
-			return err
-		}
-		b.given.see(err)
-		t.err = err
-		return nil
+		return err
 	}
-	o, err := typeIn(objects, id)
-	if err != nil {
-		b.given.see(err)
-		t.err = err
+	if problem != nil {
+		b.given.see(problem)
+		t.err = problem
 		return nil
 	}
 	b.given.types = true
@@ -467,10 +487,6 @@ const classType = 511
 
 // typeIn returns the type id among objects.
 func typeIn(objects []wire.Object, id uint32) (wire.Object, error) {
-	isArea := false
-	for _, a := range areas {
-		isArea = isArea || a.kind == id
-	}
 	var found *wire.Object
 	for i := range objects {
 		if objects[i].ID != id {
@@ -481,25 +497,32 @@ func typeIn(objects []wire.Object, id uint32) (wire.Object, error) {
 		}
 		found = &objects[i]
 	}
+	if found == nil {
+		return wire.Object{}, fmt.Errorf("%w: no type 0x%08X in the reply for it", ErrProtocol, id)
+	}
+	return *found, checkType(*found)
+}
+
+// checkType says what is wrong with o as a type.
+func checkType(o wire.Object) error {
+	isArea := slices.ContainsFunc(areas, func(a area) bool { return a.kind == o.ID })
 	var problem string
 	switch {
-	case found == nil:
-		return wire.Object{}, fmt.Errorf("%w: no type 0x%08X in the reply for it", ErrProtocol, id)
-	case found.Class != classType:
-		problem = fmt.Sprintf("is an object of class %d", found.Class)
-	case found.Err != nil:
-		return wire.Object{}, readError(found.Err)
-	case isArea && !found.HasMembers && !found.HasNames:
+	case o.Class != classType:
+		problem = fmt.Sprintf("is an object of class %d", o.Class)
+	case o.Err != nil:
+		return readError(o.Err)
+	case isArea && !o.HasMembers && !o.HasNames:
 		// S7CommPlusDriver says that an area without tags has no lists.
-	case !found.HasMembers || !found.HasNames:
+	case !o.HasMembers || !o.HasNames:
 		problem = "has no list of members or no list of names"
-	case len(found.Members) != len(found.Names):
-		problem = fmt.Sprintf("has %d members and %d names", len(found.Members), len(found.Names))
+	case len(o.Members) != len(o.Names):
+		problem = fmt.Sprintf("has %d members and %d names", len(o.Members), len(o.Names))
 	}
 	if problem != "" {
-		return wire.Object{}, fmt.Errorf("%w: type 0x%08X %s", ErrProtocol, id, problem)
+		return fmt.Errorf("%w: type 0x%08X %s", ErrProtocol, o.ID, problem)
 	}
-	return *found, nil
+	return nil
 }
 
 var (
@@ -616,13 +639,18 @@ var errTooMuch = fmt.Errorf("%w: more than the limit", ErrLimit)
 
 // explore asks for an object with everything in it.
 func (b *browser) explore(ctx context.Context, id uint32, attrs ...uint32) ([]wire.Object, error) {
+	decode := wire.DecodeExplore
+	if id == wire.TypesID {
+		decode, b.limit = wire.DecodeTypes, maxTypesMessage
+		defer func() { b.limit = 0 }()
+	}
 	payload, err := b.read(ctx, wire.FuncExplore, func(seq uint16, session, integrity uint32) []byte {
 		return wire.Explore(seq, session, id, integrity, attrs...)
 	})
 	if err != nil {
 		return nil, err
 	}
-	objects, err := wire.DecodeExplore(payload)
+	objects, err := decode(payload)
 	if err != nil {
 		return nil, readError(err)
 	}
@@ -659,7 +687,7 @@ func (b *browser) read(ctx context.Context, f wire.Function, build func(seq uint
 
 // send is read for a reply that is of use with a return value other than 0.
 func (b *browser) send(ctx context.Context, f wire.Function, build func(seq uint16, session, integrity uint32) []byte) ([]byte, wire.ReturnValue, error) {
-	s := b.s
+	s, limit := b.s, max(b.limit, maxBrowseMessage)
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
@@ -667,7 +695,7 @@ func (b *browser) send(ctx context.Context, f wire.Function, build func(seq uint
 		return nil, 0, ErrClosed
 	}
 	payload, value, err := s.request(ctx, f, wire.Version2, func(seq uint16) []byte {
-		s.in.SetLimit(maxBrowseMessage)
+		s.in.SetLimit(limit)
 		s.reads++ // the first number is 1, as S7CommPlusDriver counts
 		return build(seq, s.id, s.reads)
 	})

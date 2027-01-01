@@ -31,11 +31,13 @@ Repository, licence, age and latest release were read from GitHub for each. What
 | [gijzelaerr/s7commplus-python](https://github.com/gijzelaerr/s7commplus-python) | MIT, with notices for parts under LGPL-3.0 (zlib dictionaries from S7CommPlusDriver) and for HarpoS7 | v0.11.0, 2026-12-25 | Client and **a server for tests**, all three kinds of session. Its documents: read from five CPUs, S7-1200 V4.7 and S7-1500 V2.6 to V4.1 | own code; names S7CommPlusDriver and the Wireshark plugin as references |
 | [gijzelaerr/s7commplus-go](https://github.com/gijzelaerr/s7commplus-go) | MIT | v0.3.0, 2026-12-25; repository created 2026-12-14 | **Client in pure Go**, all three kinds. Its README: tested with the Python server and, for reads only, with real CPUs | the Python client's |
 | [gijzelaerr/s7commplus-lean](https://github.com/gijzelaerr/s7commplus-lean) | MIT | v0.3.0, 2026-12-23 | A corpus of decoder cases with a manifest, and frames recorded from CPUs as fixtures | the same family |
-| [monindo/s7comm-java-server](https://github.com/monindo/s7comm-java-server), [-client](https://github.com/monindo/s7comm-java-client) | AGPL-3.0 | v0.2.1, 2026-12-28; created 2026-12-25 | Server and client, classic and S7commPlus. Their documents: not tried on a CPU | own code |
+| [monindo/s7comm-java-server](https://github.com/monindo/s7comm-java-server), [-client](https://github.com/monindo/s7comm-java-client) | AGPL-3.0 | v0.2.1, 2026-12-28; created 2026-12-25 | Server and client, classic and S7commPlus. Their documents: not tried on a CPU | shared sources, corrected below |
 | [aleph-us/s7commplus](https://github.com/aleph-us/s7commplus), C++ | LGPL-3.0 | no release | Client and a simulation engine, TLS only | port of S7CommPlusDriver |
 | [bonk-dev/HarpoS7](https://github.com/bonk-dev/HarpoS7), C# | MIT | v1.2.0, 2026-10-12 | The session-key authentication only | own |
 | Apache PLC4X, python-snap7, Snap7, Sharp7, S7netplus, nodeS7, gos7, libnodave, conpot | | | **No S7commPlus** in any of them | |
 | S7-PLCSIM Advanced | proprietary, Windows, licensed | | Not usable in CI | |
+
+**Corrected 2027-01-01: the lineage of monindo.** This table had "own code" for it. The code is its own, as far as v0.2.2 was read, and the knowledge in it is not all of its own: its NOTICE names HarpoS7 and s7commplus-python for "some understanding of the S7comm-plus protocol, and some data". Its 25 public keys of CPUs are those of HarpoS7, which s7commplus-python has too. Whether S7CommPlusDriver or the Wireshark plugin was used, it does not say. It does behave in its own way where the others agree with each other: it refuses a type by its id, and enforces the access level. That shows that the answers were written anew, and not that they are those of a CPU. So it is a second simulator with shared sources, and no independent evidence ([results](../../plus/README.md#the-java-server)).
 
 Recorded traffic that anybody may use: a handful of captures of S7-1200 and S7-1511 from the time before TLS, which travel with the Wireshark plugin and were copied into other collections, with no statement of terms for the files themselves; and the frames in s7commplus-lean (MIT), where each file names its CPU and firmware. **No public recording of a TLS session with its keys was found.**
 
@@ -80,7 +82,7 @@ Recorded traffic that anybody may use: a handful of captures of S7-1200 and S7-1
 | 2 | Own implementation, with s7commplus-go as a peer | yes |
 | 3 | A nested module `plus`, with its own version | yes. The other way is a package in this module, which then cannot reach v1 before S7commPlus is stable |
 | 4 | Login with a password in the profile (slice 4), although its form is known only from other implementations | yes, after slice 3. Deferred on 2026-12-31, see decision 4 |
-| 5 | An AGPL-3.0 server (monindo) as a container in the harness, run but not linked | to decide; the harness already runs Snap7 under LGPL the same way. Without it, the server side has one lineage |
+| 5 | An AGPL-3.0 server (monindo) as a container in the harness, run but not linked | to decide; the harness already runs Snap7 under LGPL the same way. Without it, the server side has one lineage. With it, it has a second implementation, and no second origin (corrected 2027-01-01, above) |
 | 6 | Whether this work starts beside M1 and M2, or after M2 | beside them: slice 1 touches no classic code |
 
 ## Consequences
