@@ -103,8 +103,8 @@ They find mistakes in this code. They share their sources, so that both agree sa
 
 3. **Whether a data block may be written is read from an export of TIA Portal in XML, by the code that does it for ADR 0004** (its points 5 to 7). `ProgrammingLanguage` has to be `DB`. Every other value, none, or a source file, which does not have it, refuses. A restriction on the value or on anything it lies in refuses. Anything that the reader did not understand in the data block or in a type of it refuses: a block with a member of type `IEC_TIMER`, `TON_TIME`, `IEC_COUNTER` or `Variant`, for example, also when the value is another one. So does a data block without a number, and an instance data block, since the reader takes global ones only. The rules are in package `gen` today and move to one place that both use, so they cannot drift apart.
 4. **The result is a value that only that code can make.** A new package of the root module, `permit`, takes the files of the export and the list of names, and gives a `*permit.Permit`. It has no exported field and no way to be read from JSON or anything else. Its zero value permits nothing. It does not take a `project.Project`: that is a struct with exported fields, and a program could fill one in. **So there is no string, no flag and no struct with which a program says that a block is no safety block.** What is left is to hand over a false document, and [nothing here prevents that](#where-the-classification-comes-from).
-   **The program has to say in its own code which permissions it was made for.** `permit.Read` takes a fingerprint beside the files: a SHA-256 over the list of names and, for each data block in it, the two digests of its [marker](#the-marker). Another one, or none, is an error that permits nothing. So whoever replaces the export beside a program stops the program, and does not give it other permissions: somebody has to look, and build it again, as with the generated code of ADR 0004. `permit.Fingerprint` computes it from the same files. The documents say that it, and the list of names, belong in the source and not in a configuration. The library cannot see where they come from, and says that too.
-5. **The writer is a package `plus/write` in module `plus`, and it takes a `Permit`.** Package `plus` does not import it, and still has nothing that writes. Module `plus` gets one dependency, the root module of this repository. That changes [ADR 0002](0002-s7commplus-profile.md), point 5 ("no other dependency") and the note to slice 6 (neither needs the other), for the module and not for package `plus`. Nothing of a third party comes with it, and `plus` keeps its own versions. [What else was looked at](#where-the-classification-comes-from).
+   **The program has to say in its own code which permissions it was made for.** `permit.Read` takes a fingerprint beside the files: a SHA-256 over a line `s7plus-permit/1`, the names of the list, sorted and in the spelling of the export, and, for each data block in it, the two digests of its [marker](#the-marker). Another one, or none, is an error that permits nothing. So whoever replaces the export beside a program by one with other names, types, permissions or another classification of these blocks stops the program, and does not give it other permissions. A changed comment or another block stops nothing. Otherwise somebody has to look, and build it again, as with the generated code of ADR 0004. The command of step 6 shows it, and so does the error of `permit.Read`. There is no exported function for it: a program that computes it at its start and hands it over would be the shortest one to write, and would have no safeguard. The documents say that it, and the list of names, belong in the source and not in a configuration. The library cannot see where they come from, and says that too.
+5. **The writer is a package `plus/write` in module `plus`, and it takes a `Permit`.** Package `plus` does not import it, and still has nothing exported that writes. Module `plus` gets one dependency, the root module of this repository. That changes [ADR 0002](0002-s7commplus-profile.md), point 5 ("no other dependency") and the note to slice 6 (neither needs the other), for the module and not for package `plus`. Nothing of a third party comes with it, and `plus` keeps its own versions. [What else was looked at](#where-the-classification-comes-from).
 
 ### The marker
 
@@ -132,12 +132,16 @@ They find mistakes in this code. They share their sources, so that both agree sa
 
 ### Before every write
 
-11. **One `Writer` does one write after the other,** from step 2 to the end. A value without an outcome is refused before the program is asked, and again when it is this write's turn: two calls for one value cannot both be sent when the first one is lost. `authorize` runs before the turn and without a lock, so it may use the `Writer`. When it panics, the panic goes on to the caller, and nothing was sent. A write keeps the session that it began with. `Attach` and `Resolve` during a write change nothing for it: if it ends without an outcome, its value is unresolved.
+11. **One `Writer` does one write after the other,** from step 3 to the end. A value without an outcome is refused before the program is asked, and again when it is this write's turn: two calls for one value cannot both be sent when the first one is lost. `authorize` runs before the turn and without a lock, so it may use the `Writer`. When it panics, the panic goes on to the caller, and nothing was sent.
+
+    **An authorization is for now, and does not wait for ever.** It is void when, since it was given, another write of this value was sent, or `Resolve` was called for it, or a fixed time has passed, a few seconds. Then the write is `not-sent` with `ErrNotAuthorized`, and the program can ask anew. So an older value cannot overtake a newer one in the queue, and a write that was authorized before a loss is not sent after it.
+
+    A write uses the session that the `Writer` had when `Write` was called, and no other one. `Attach` and `Resolve` during a write change nothing for it: if it ends without an outcome, its value is unresolved.
 
     In this order. What fails ends it, and nothing was written:
 
     1. The value is encoded. NaN, infinity, and what is not of the Go type that `Read` gives for the name are refused.
-    2. The program authorizes this write, with name, type and value.
+    2. The program authorizes this write, with name, block, place, type and value.
     3. **The CPU describes the data block again:** its name and number, its direct members, and each type on the way to the value. Names, order, types, bounds, lengths and settings have to fit the export. On the way to the value, everything has to be known, accessible and not read only. Of a neighbour that the export cannot describe in the same words, such as a `DTL`, name and place are compared, and the marker has the rest. **The addresses of the marker and of the value come from this description,** and never from an earlier one: an old address can lead to another variable.
     4. The marker is read, last, to keep the time after it short.
     5. One request with one value is sent, with the checksum of the symbol.
@@ -154,8 +158,8 @@ They find mistakes in this code. They share their sources, so that both agree sa
     | Outcome | When | Error |
     |---|---|---|
     | `acknowledged` | return value 0, no item listed, the reply complete | none |
-    | `refused` | a complete reply that refuses, and that is known to: the return value `0x202C800000E50013`, with item 1 listed and no other, and an error of a table in the code; or a return value of a second table, "refused as a whole". Each entry of both names its evidence. Recorded are that return value and one error, `0x800989001176FFFE` | `*plus.RefusedError` with the codes |
-    | `unknown` | everything else once the first octet of the request may have left: no reply, `ctx` ended, the session ended, a reply that is cut, contradicts itself, names another item, or has a return value or an error that the tables do not have, 0 as the error of an item included | `write.ErrOutcomeUnknown`, beside what happened |
+    | `refused` | a complete reply that refuses, and that is known to: the return value `0x202C800000E50013`, with item 1 listed and no other, and an error of a table in the code; or a return value of a second table, "refused as a whole". An entry needs a recording, or a report in which the value was read back unchanged; that one implementation does it so is not enough. The first table begins with one error, `0x800989001176FFFE`, and the second one empty | `*plus.RefusedError` with the codes |
+    | `unknown` | everything else once the first octet of the request may have left: no reply, `ctx` ended, the session ended, a reply that is cut, contradicts itself, names another item, or has a return value or an error that the tables do not have, 0 as the error of an item included | `write.ErrOutcomeUnknown`, beside what happened. **It never matches `*plus.RefusedError`:** codes that nobody has described are in a type of their own, so that no program takes them for a refusal |
     | `not-sent` | everything before that | see below, and never `ErrOutcomeUnknown` |
 
     | Not sent, because | Error |
@@ -167,7 +171,9 @@ They find mistakes in this code. They share their sources, so that both agree sa
     | the CPU has no marker, or another one | `ErrMarker` |
     | something could not be read or was not understood | `ErrUnverified` |
     | an earlier write of this value has no outcome | `ErrUnresolved` |
+    | the authorization is void (point 11) | `ErrNotAuthorized` |
     | no session, or one that has ended | that of the session |
+    | `ctx` ended before the first octet, for example while it waited for its turn | that of `ctx` |
 
     "Unknown" has the meaning of `client.ErrOutcomeUnknown`. It is stricter in one place: the sources do not agree on what a return value without a list means, so one that nobody has described is unknown and not refused. The cases of *lean* call more of them refused; their octets are used as tests, and their verdicts are not. The call inside `plus` has to report whether the first octet may have left: `ctx.Err()` alone is the same before and after. When `ctx` ends, the session goes on, and the late reply is read and dropped: the program has been told "unknown", and may have acted.
 
@@ -186,7 +192,7 @@ They find mistakes in this code. They share their sources, so that both agree sa
 
     What a program has to do itself: make one `Writer` for each CPU and keep it as long as it runs; see to it that no second process writes the same values; store, before each write, that there is one, if it has to know after a restart, because it can end between the write and the reply; and find out what happened before it calls `Resolve`, which checks nothing. Reading the value back helps, and proves nothing: the PLC can have changed it, an equal value can be the old one, and **a write without an outcome can still be on its way,** also after a reconnect, and be carried out after the value was read. ADR 0004 has that gap as well.
 
-    "The same value" goes by one normal form of the name. `Motor.Speed` and `"Motor".Speed`, or `a[1, 2]` and `a[1,2]`, are one value in the list, in `Write` and in `Resolve`.
+    "The same value" goes by one normal form of the name. `Motor.Speed` and `"Motor".Speed`, or `a[1, 2]` and `a[1,2]`, are one value in the list, in `Write` and in `Resolve`. So are `motor.speed` and `Motor.Speed`, as in STEP 7: the normal form has the spelling of the export.
 18. A write is logged with its name and outcome and without its value.
 
 ### The API
@@ -197,13 +203,10 @@ A sketch. Names may change in review.
 // Root module, package permit: reads exports, and knows nothing of a connection.
 
 // Permit says which values of a project may be written. Only Read makes one that
-// permits anything.
+// permits anything. The fingerprint is a constant of the program.
 type Permit struct{ /* nothing exported */ }
 
 func Read(fingerprint string, names []string, export ...project.Input) (*Permit, error)
-
-// Fingerprint is what Read wants: of these names, with what the export says of them.
-func Fingerprint(names []string, export ...project.Input) (string, error)
 
 // Marker returns the values to enter for BindingMarker.
 func Marker(block string, export ...project.Input) ([5]uint32, error)
@@ -308,11 +311,11 @@ A write is no safety function and replaces no interlock. That it is eligible doe
 | | Has | Exported | Tests |
 |---|---|---|---|
 | 1 | Encoder of the request, decoder of the reply, checksum, in `plus/internal/wire` | nothing | The five recorded replies; the 177 cases for write replies in the corpus of *lean* (MIT; made up, and named so); the recorded members; fuzz targets for the reply and the path, with the rule that what is not complete is never `acknowledged` |
-| 2 | The rules of ADR 0004 in one place, `permit`, the marker, the fingerprint. Root module, and a release of it, which is the maintainer's word | `permit.Read`, `permit.Fingerprint`, `permit.Marker`: all read files only | Each refusal of ADR 0004, run through both users of the rules; no marker of one kind passes as the other; each change of a name, type, order, restriction or language gives another marker; a second program computes it; by reflection, that a `Permit` has nothing to fill in |
+| 2 | The rules of ADR 0004 in one place, `permit`, the marker, the fingerprint. Root module, and a release of it, which is the maintainer's word | `permit.Read`, `permit.Marker`: both read files only | Each refusal of ADR 0004, run through both users of the rules; no marker of one kind passes as the other; each change of a name, type, order, restriction or language gives another marker; a second program computes it; by reflection, that a `Permit` has nothing to fill in |
 | 3 | The comparison of a `Permit` with what the CPU describes, and reading the marker. Internal | nothing | Recorded replies against the public export of the same block; a download between two requests; a type that grows without end |
 | 4 | s7comm-interop: both servers take writes to listed values and have a data block with a marker; rule 7 of its AGENTS.md changes for writes, and not for passwords | – | Its own suites |
-| 5 | The `Writer`, internal, with both servers | nothing | Each row of points 11 and 15. Hostile peers: no reply, one cut at each octet, another item, an item twice, two replies, one after `ctx` ended, a session that ends before, during and after the request, another program between check and write. Each looks at what the peer got, and that it got it once. Two calls at once for one value, with the first one lost; `Attach` and `Resolve` during a write; a panic in `authorize`. Second writer, new writer and reconnect: each row of point 17. Each type against both servers, with every other value of the data block compared after each write. One wrong checksum: one server refuses, one writes, and a test says so |
-| 6 | `plus/write`, a command that shows and compares the marker and the fingerprint, documents, an example. The documents that say otherwise today: ADR 0002 (point 5, and how the checksum is computed), `plus/README.md` ("It only reads", and the checksum under "Not settled") | the `Writer` | The scope test; `docs-check` |
+| 5 | The `Writer`, internal, with both servers | nothing | Each row of points 11 and 15. Hostile peers: no reply, one cut at each octet, another item, an item twice, two replies, one after `ctx` ended, a session that ends before, during and after the request, another program between check and write. Each looks at what the peer got, and that it got it once. Two calls at once for one value, with the first one lost; `Attach` and `Resolve` during a write; a panic in `authorize`; each way in which an authorization gets void; an unknown outcome that is asked for a refusal. Second writer, new writer and reconnect: each row of point 17. Each type against both servers, with every other value of the data block compared after each write. One wrong checksum: one server refuses, one writes, and a test says so |
+| 6 | `plus/write`, a command that shows and compares the marker and the fingerprint, documents, an example. The documents that say otherwise today: ADR 0002 (point 5, and how the checksum is computed), `plus/README.md` ("It only reads", and the checksum under "Not settled"), `LIMITATIONS.md` and the row "Writing values" of `docs/FEATURE-STATUS.md` | the `Writer` | The scope test; `docs-check` |
 
 ### What may be said, and when
 
