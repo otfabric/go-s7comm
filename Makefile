@@ -3,7 +3,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet clean test-interop interop plus plus-coverage plus-example plus-interop docs-check generate generate-check openness-schemas openness-generate openness-check
+.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet vet-386 clean test-interop interop plus plus-coverage plus-example plus-interop docs-check generate generate-check openness-schemas openness-generate openness-check
 
 # Parent otfabric/go.work may pin older modules; isolate toolchain commands.
 export GOWORK := off
@@ -31,7 +31,7 @@ INTEROP_TAGS := interop
 # docsync release of docs-check (DOC-008).
 DOCSYNC_VERSION := v0.6.1
 
-check: fmt lint lint-ci vuln vet test coverage-pkg-check plus docs-check ## Run all checks
+check: fmt lint lint-ci vuln vet vet-386 test coverage-pkg-check plus docs-check ## Run all checks
 
 test: ## Run unit tests with race detector
 	@echo "Running tests"
@@ -94,6 +94,10 @@ cover: coverage ## Open coverage report in browser
 
 # Directories of the modules, for the targets below that run in each.
 MODULES := . plus $(PLUS_EXAMPLE)
+
+vet-386: ## Typecheck every module and its tests for a 32-bit architecture (no tests run)
+	@echo "Running go vet for linux/386"
+	@for m in $(MODULES); do (cd $$m && GOOS=linux GOARCH=386 go vet -tags=$(INTEROP_TAGS) ./...) || exit 1; done
 
 fuzz-targets: ## List every Fuzz target as "package target module-directory", one per line
 	@for m in $(MODULES); do (cd $$m && for pkg in $$(go list ./...); do \

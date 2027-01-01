@@ -53,6 +53,7 @@ The exported API is the same, so gorelease would allow a patch. It is a minor re
 - Generated writes against the server of this repository, with 14 answers that cannot be used and 3 refusals in place of its own: the outcome, that nothing more is sent for that value before `Resolve`, and that other values are written.
 - Answers to a write that are damaged at random: what each call says of each item is compared with what the format says.
 - Each call that writes, with 16 answers that cannot be used and 5 refusals, and the same for the second part of a write in several requests: what the error matches, its text, that one request is sent, and that the next write on the session works. The same answers to a read never match `ErrOutcomeUnknown`.
+- The tests run on a 32-bit architecture in every pull request, and `make check` typechecks them for it. Before, only the nightly run did.
 
 ### Dependants
 

@@ -140,7 +140,7 @@ func TestReaderPassesNoFurther(t *testing.T) {
 	if m, err := r.Next(); err != nil || !m.Cut || found != 1 || in.length != 0 {
 		t.Errorf("a message of MaxPassed octets: cut %v, %v; told %d times", m.Cut, err, found)
 	}
-	in.length = 1 << 40
+	in.length = math.MaxInt
 	in.read = 0
 	if _, err := r.Next(); !errors.Is(err, ErrLimit) || found != 2 || in.read > MaxPassed+headerSize*(MaxPassed/0xFFFF+2) {
 		t.Errorf("a message without an end: %v after %d octets; told %d times", err, in.read, found)
@@ -153,7 +153,7 @@ func TestReaderPassesNoFurther(t *testing.T) {
 		t.Errorf("after a message that was passed over: cut %v, %v, or it is still passed over", m.Cut, err)
 	}
 
-	in = &fragments{length: 1 << 40}
+	in = &fragments{length: math.MaxInt}
 	r = NewReader(in, 40)
 	r.SetLimit(40, func() { // while it is passed over
 		if !r.PassNoMore() {

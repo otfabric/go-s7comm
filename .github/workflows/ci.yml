@@ -79,6 +79,24 @@ jobs:
         run: test "$(go env GOARCH)" = arm64
       - run: go test -race -count=1 ./twin/...
 
+  # The tests where int has 32 bits, as in extended.yml: a constant or a length that does
+  # not fit is found here before the merge.
+  test-386:
+    name: Tests on a 32-bit architecture
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - run: make vet-386
+      - run: GOARCH=386 go test -count=1 ./...
+      - run: GOARCH=386 go test -count=1 ./...
+        working-directory: plus
+      - run: GOARCH=386 go test -count=1 ./...
+        working-directory: plus/examples/project
+
   # go-ci gates the total; this gates each package (COVER_PKG_MIN).
   coverage-floor:
     name: Per-package coverage
