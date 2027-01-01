@@ -2,7 +2,7 @@
 
 ## v0.31.0
 
-**Status:** draft
+**Date:** 2027-01-01
 **Previous release:** v0.30.0
 
 Minor release: a simulated controller made from a Siemens project, for tests of programs that talk to one. It has the first three of four steps of [ADR 0005](docs/adr/0005-digital-twin.md). The API has additions only. The client and `typed` are the same code as in v0.30.0, and a server that uses none of the new functions answers as before. Package `project` has a fix for platforms with 32 bits, takes more for protected, and `gen` is faster: see Fixed and Changed.
@@ -68,7 +68,7 @@ Module [plus](plus/README.md) (S7commPlus) has versions and notes of its own ([p
 - The table of CPU families is compared with all recordings of the repository.
 - A scenario has the same digest of all values and events in 100 runs, on arm64, amd64 and 386, and on a quarter of a processor.
 - Everything that can happen at one moment in simulated time, in 100 runs with one digest. The tests of `twin` run in CI on arm64 too.
-- Eight faults that come with a write, with the clients of Snap7 and python-snap7 ([INTEROPERABILITY.md](INTEROPERABILITY.md#a-simulated-controller)).
+- Eight faults that come with a write, with the clients of Snap7 and python-snap7 ([INTEROPERABILITY.md](INTEROPERABILITY.md#a-simulated-controller)). For the two that end the connection without a part of an answer, Snap7's client reports a timeout or a reset, by a race in that client; the test accepts both there and nowhere else.
 - What is allocated for projects that are small as text and large as data has a bound in tests.
 - The end of a connection at every place in a Write Var job of 20 items: memory has all of it or nothing.
 
