@@ -40,7 +40,7 @@ func TestReport(t *testing.T) {
 		if code := report.Run(t.Context(), append(args, "-address", s.Address), &out, &notes); code != report.ExitOK {
 			t.Errorf("%s: it ends with %d\n%s%s", args[0], code, &notes, &out)
 		}
-		for _, want := range []string{"CPU: \"" + device + "\"\nTLS 1.3, certificate checked: true\n", ", error: none\nlisted: ", "\nclosed, error: none\n"} {
+		for _, want := range []string{"CPU: 6ES7 512-1DK01-0AB0, firmware V2.9\nTLS 1.3, certificate checked: true\n", ", error: none\nlisted: ", "\nclosed, error: none\n"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s: no %q in\n%s", args[0], want, &out)
 			}

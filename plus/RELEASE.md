@@ -2,6 +2,31 @@
 
 The tags of this module are `plus/vX.Y.Z`. It has its own version, independent of go-s7comm's.
 
+## v0.1.1
+
+**Status:** draft
+**Previous release:** v0.1.0
+
+Corrections of the command `plus-report`. The module itself is as in v0.1.0, and is still experimental, not ready for production and never tested with a real CPU.
+
+### If you have a report of v0.1.0, or make one
+
+The output of `plus-report` is meant to be posted in a public issue, and v0.1.0 promised more than it kept. Before you post one, look at this:
+
+- **The line `CPU:`** has the text with which the CPU names itself, as it came. In the public recordings that is an order number and a firmware version, but nothing keeps a CPU from putting a name or a serial number in it. Leave only the order number and the firmware.
+- **A message about a wrong option** repeats the option or its value. With a mistake in the call that can be the name or address of your CPU. Do not post it.
+- **`context deadline exceeded` or `context canceled`** in a line says that the command was ended early. v0.1.0 could end with 0 all the same. Say in the report that it is not complete.
+
+If you have posted such a text already, edit the issue. That does not remove it from its history.
+
+### Fixed
+
+- `plus-report` prints the order number and the firmware version when the text of the CPU has exactly the known form. Otherwise it says that the text was left out.
+- An option that is not known, or a value that it cannot take, gives one fixed sentence that repeats nothing.
+- After `-timeout` or Ctrl-C the report says so and the command ends with 1, also when the CPU had given its lists by then.
+
+---
+
 ## v0.1.0
 
 **Date:** 2027-01-01

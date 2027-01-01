@@ -210,7 +210,7 @@ All five values have to be equal. The second command prints them in hexadecimal 
 - A data block that is a safety block, one of another language, and one that says nothing, also as a source file: refused.
 - An answer that is lost: `unknown`, one Write Var job, and no other from that `Writer` until `Resolve`. Another `Writer` writes: a test shows it, so that a change of it does not go unseen.
 
-**No claim that this is ready for production is made before it was tried with real controllers under control:** at least an S7-300 or S7-400 and an S7-1200 or S7-1500, on a bench, with an answer to these: does the CPU tell the length, does a download keep or replace the marker, which code refuses a protected block. No such test is planned yet, and nobody does it on a plant that runs. *Update, 2027-01-01: a [plan](../CONTROLLER-VALIDATION.md) is proposed, and not approved.*
+**No claim that this is ready for production is made before it was tried with real controllers under control:** at least an S7-300 or S7-400 and an S7-1200 or S7-1500, on a bench, with an answer to these: does the CPU tell the length, does a download keep or replace the marker, which code refuses a protected block. No such test has been executed, and nobody does it on a plant that runs. *Update, 2027-01-01: a [plan](../CONTROLLER-VALIDATION.md) for it is proposed, and not approved.*
 
 ## Alternatives
 

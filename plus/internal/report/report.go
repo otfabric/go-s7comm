@@ -11,11 +11,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -74,16 +76,21 @@ func Run(ctx context.Context, args []string, out, notes io.Writer) int {
 
 func run(ctx context.Context, args []string, out, notes io.Writer, dial dialer) int {
 	flags := flag.NewFlagSet("plus-report", flag.ContinueOnError)
-	flags.SetOutput(notes)
-	flags.Usage = func() { _, _ = io.WriteString(notes, usage); flags.PrintDefaults() }
+	// What package flag says of a mistake repeats it, and a mistake can be the name of a
+	// host: an option without its minus, or an address where a time belongs.
+	flags.SetOutput(io.Discard)
 	address := flags.String("address", "", "the `host` of the CPU, or host:port")
 	ca := flags.String("ca", "", "a PEM `file` with the certificate authority of the TIA Portal project")
 	pin := flags.String("pin", "", "in place of -ca: the `SHA-256` of the certificate of the CPU, 64 hexadecimal digits")
 	limit := flags.Duration("timeout", 5*time.Minute, "the most `time` for all of it")
 	if err := flags.Parse(args); err != nil {
-		if err == flag.ErrHelp {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = io.WriteString(notes, usage)
+			flags.SetOutput(notes)
+			flags.PrintDefaults()
 			return ExitOK
 		}
+		_, _ = io.WriteString(notes, "plus-report: an option is not known, has no value, or has one that it cannot take; -h has the options\n")
 		return ExitUsage
 	}
 	cfg, problem := config(*ca, *pin)
@@ -108,11 +115,18 @@ func run(ctx context.Context, args []string, out, notes io.Writer, dial dialer) 
 		return ExitFailed
 	}
 	complete := describe(ctx, out, s)
-	if err := s.Err(); err != nil {
+	ended, closed := s.Err(), s.Close()
+	// Browse can give what it has beside the error of a context, with the session still open,
+	// and the context can also end while Close waits for the CPU.
+	if err := ctx.Err(); err != nil {
 		complete = false
-		_, _ = fmt.Fprintf(out, "the session ended early: %s\n", text(err))
+		_, _ = fmt.Fprintf(out, "not complete, the command was ended early: %s\n", text(err))
 	}
-	_, _ = fmt.Fprintf(out, "closed, error: %s\n", text(s.Close()))
+	if ended != nil {
+		complete = false
+		_, _ = fmt.Fprintf(out, "the session ended early: %s\n", text(ended))
+	}
+	_, _ = fmt.Fprintf(out, "closed, error: %s\n", text(closed))
 	if !complete {
 		return ExitFailed
 	}
@@ -152,12 +166,25 @@ func version() string {
 	return "of an unknown version"
 }
 
-// describe writes how the CPU names itself, its access level, how many blocks of each class
+// deviceForm is how the CPUs of the public recordings name themselves. Of such a text the
+// order number and the firmware are known to be just that.
+var deviceForm = regexp.MustCompile(`^[0-9]{1,3};(6[A-Z]{2}[0-9] [0-9]{3}-[0-9][A-Z]{2}[0-9]{2}-[0-9][A-Z]{2}[0-9]) *;(V[0-9]{1,2}(?:\.[0-9]{1,3}){1,2})$`)
+
+// device says what CPU it is. The text comes from the CPU, which can put anything in it, such
+// as the name of a plant or a serial number: in any other form it is left out.
+func device(s string) string {
+	if m := deviceForm.FindStringSubmatch(s); m != nil {
+		return m[1] + ", firmware " + m[2]
+	}
+	return "it does not name itself in the known form, and the text is left out because there may be a name in it"
+}
+
+// describe writes what CPU it is, its access level, how many blocks of each class
 // and tags it listed, and each reason why something is missing. It browses once, with a
 // request for each data block and each type. It reports whether the CPU gave the lists.
 func describe(ctx context.Context, out io.Writer, s session) bool {
 	info := s.Info()
-	_, _ = fmt.Fprintf(out, "CPU: %q\n%s, certificate checked: %t\n", info.Device, tls.VersionName(info.TLSVersion), info.CertificateChecked)
+	_, _ = fmt.Fprintf(out, "CPU: %s\n%s, certificate checked: %t\n", device(info.Device), tls.VersionName(info.TLSVersion), info.CertificateChecked)
 	access, err := s.Access(ctx)
 	_, _ = fmt.Fprintf(out, "access level: %s, number %d, error: %s\n", access, access.Number, text(err))
 
