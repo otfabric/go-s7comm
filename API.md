@@ -1498,12 +1498,12 @@ In real time the time zero is `New`. What a scenario does before the first clien
 ```go
 t, err := twin.New(p, m, twin.Options{Scenario: s, WaitForStart: true})
 // serve, and wait until the clients are connected
-err = t.Start() // now is 0s
+err = t.Start() // the clock began at 0s in this call, and runs
 ```
 
 | | Before `Start` | When `Start` returns nil | After it |
 |---|---|---|---|
-| Clock, `Now` | stands at zero | is zero at that moment | runs |
+| Clock, `Now` | stands at zero | runs, since a moment inside `Start` | runs |
 | Clients | connect, read and write; they get the start values, with `values` of the scenario | no value changes, and no connection ends, but by a fault from `0s` | as in every twin |
 | Signals, steps of `Every` | none | the first is due. `Start` does not wait for it; a call of `Do` after `Start` runs after it | in their cycle |
 | `Do` | runs, and its time is zero | can be running: the first steps wait for it | as in every twin |
@@ -1516,8 +1516,8 @@ err = t.Start() // now is 0s
 | `Start` | | | `ErrStarted`, and nothing changes |
 | `Close` | no step has run, and nothing is left | | as in every twin |
 
-- **It starts once.** Of several calls, also at the same time, one returns nil and the others `ErrStarted`. A program that gets nil knows that the time zero is now.
-- **The clock runs when all is in place.** The faults from `0s` begin while it stands, the CPU state first and then in the order of the file, so what that takes is no time of the scenario. `New` and a simulated restart do the same. Whether a fault happens to a request is decided when the request arrives: one that arrived before `Start` has no fault, and can still get values of after it. A machine that stalls just before `Start` returns, or after it, takes that time from the scenario: nothing in this package can prevent it. So a fault that a test needs should wait for a request (`times`, and no `until`), and not be there for a short time only.
+- **It starts once.** Of several calls, also at the same time, one returns nil and the others `ErrStarted`. A program that gets nil knows that the time zero was in this call.
+- **The time zero is inside `Start`:** the moment at which the clock begins to run, when all is in place, and not exactly the one at which `Start` returns. The scheduler of Go can delay the return, and also the first signals and steps, which run on another goroutine. The faults from `0s` begin while it stands, the CPU state first and then in the order of the file, so what that takes is no time of the scenario. `New` and a simulated restart do the same. Whether a fault happens to a request is decided when the request arrives: one that arrived before `Start` has no fault, and can still get values of after it. A machine that stalls just before `Start` returns, or after it, takes that time from the scenario: nothing in this package can prevent it. So a fault that a test needs should wait for a request (`times`, and no `until`), and not be there for a short time only.
 - `Start` returns `ErrOptions` without the option, since that clock has run since `New`. After `Close`, also while `Close` still waits, it returns `ErrClosed` in every twin. It waits for nothing, so it has no context.
 - The function of `Do`, `Options.Events` and a hook of `Options.Server` may call it. When the function of `Do` does, what it sets is applied when it returns, and then the first steps come. The clock runs also when that function fails.
 - `New` returns `ErrOptions` for `WaitForStart` with `Simulated`: there the clock stands until the first `Advance`. A fault from `0s` is there from `New` on then, and counts requests.

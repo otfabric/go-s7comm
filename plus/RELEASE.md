@@ -4,7 +4,7 @@ The tags of this module are `plus/vX.Y.Z`. It has its own version, independent o
 
 ## v0.1.1
 
-**Status:** draft
+**Date:** 2027-01-01
 **Previous release:** v0.1.0
 
 Corrections of the command `plus-report`. The module itself is as in v0.1.0, and is still experimental, not ready for production and never tested with a real CPU.

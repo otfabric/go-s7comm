@@ -2,10 +2,12 @@
 
 ## v0.32.0
 
-**Status:** draft
+**Date:** 2027-01-01
 **Previous release:** v0.31.0
 
 Minor release: a simulated controller in real time can wait for its start. The API has additions only, and a twin that does not use them behaves as in v0.31.0 but for the fixes below. The client, `server`, `project`, `gen` and `typed` are the same code.
+
+The simulated controller and generated writes stay experimental. Nothing in this release was validated with a physical Siemens controller: the evidence is from tests of this repository, other implementations and public recordings.
 
 ### For users of generated writes, v0.29.0 and later
 
@@ -15,7 +17,7 @@ The library behaves as before. The documents of v0.29.0 to v0.31.0 promised more
 
 ### Added
 
-- **A start of its own for a scenario in real time** (`twin.Options.WaitForStart`, `Twin.Start`). Without the option the time zero is `New`, as before, and what happens until the first client is connected is lost to it. With it clients connect, read and write while the clock stands at zero, and no signal, step or fault comes, also no fault from `0s`. When `Start` returns nil, that moment is the time zero: the faults from `0s` are in place, and the clock has run only since then. The signals and the tasks that are due at zero run right after `Start`, and not before it returns; a `Do` after `Start` waits for them. It starts once: another call is `twin.ErrStarted`, and on a closed twin it is `twin.ErrClosed`. The event `twin.ClockStarted` tells of it, with the time zero. [API.md](API.md#a-start-of-its-own) has a table of what each call does before and after.
+- **A start of its own for a scenario in real time** (`twin.Options.WaitForStart`, `Twin.Start`). Without the option the time zero is `New`, as before, and what happens until the first client is connected is lost to it. With it clients connect, read and write while the clock stands at zero, and no signal, step or fault comes, also no fault from `0s`. The time zero is the moment inside `Start` at which the clock begins to run, after the faults from `0s` are in place. It is not exactly the moment at which `Start` returns: the scheduler of Go or the machine can delay the return, and that is time of the scenario. The signals and the tasks that are due at zero run on another goroutine, so they can be late too, and `Start` does not wait for them; a `Do` after `Start` does. It starts once: another call is `twin.ErrStarted`, and on a closed twin it is `twin.ErrClosed`. The event `twin.ClockStarted` tells of it, with the time zero. [API.md](API.md#a-start-of-its-own) has a table of what each call does before and after.
 
 ### Fixed
 
