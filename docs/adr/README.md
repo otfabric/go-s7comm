@@ -9,3 +9,4 @@ One file per decision that is hard to reverse, numbered in order. The maintainer
 | [0003](0003-harness-rename.md) | snap7-interop becomes s7comm-interop: a rename with a release of its own, new image names, and every old image left where it is | Accepted |
 | [0004](0004-writes-from-generated-code.md) | Generated code writes only listed values of data blocks that carry a marker of their layout, checked before each write, with an authorization by the program for each | Accepted |
 | [0005](0005-digital-twin.md) | A simulated controller from an export: its data blocks with their start values, behaviour in steps, faults by name, a command and an image. Strict where the export is not understood, and no claim about a CPU | Accepted |
+| [0006](0006-s7commplus-login-and-writes.md) | Login and writes by name in module plus: writes first, only listed names, with a check and the checksum of the symbol; the login waits for its evidence | Proposed |
