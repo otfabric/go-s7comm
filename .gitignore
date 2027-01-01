@@ -15,3 +15,6 @@ coverage.out
 
 # Siemens' schemas, which are not to be published (make openness-schemas)
 /.openness-schemas/
+
+# The checkout of s7comm-interop with the servers for make plus-harness
+/.s7comm-interop/

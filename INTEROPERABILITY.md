@@ -140,7 +140,7 @@ No independent peer and no recorded traffic covers these; they are tested only a
 
 ## S7commPlus (module plus)
 
-The client of [module plus](plus/README.md) against the test server of [s7commplus-python](https://github.com/gijzelaerr/s7commplus-python) (MIT) v0.11.0. The suite builds its image from a base image pinned by digest and packages pinned by hash ([plus/interop/testdata/python](plus/interop/testdata/python/Dockerfile)). It is not part of s7comm-interop yet.
+The client of [module plus](plus/README.md) against the test server of [s7commplus-python](https://github.com/gijzelaerr/s7commplus-python) (MIT) v0.11.0. The suite builds its image from a base image pinned by digest and packages pinned by hash ([plus/interop/testdata/python](plus/interop/testdata/python/Dockerfile)). The servers of s7comm-interop are [another suite](#the-two-servers-of-s7comm-interop).
 
 This is interoperability with a simulator. It is no validation with a real controller, of which there is none, and no recorded traffic: those are listed apart in [what module plus rests on](plus/README.md#what-this-rests-on).
 
@@ -165,6 +165,33 @@ Run on 2026-12-31 on linux/arm64 with `make plus-interop`; `interop.yml` repeats
 
 **What it does not show.** The server refuses nothing at any access level, so nothing here shows what a level allows. The server is an emulator for the tests of its own client. It does not look at what the request that creates the session has in it, and accepts any form of the request that deletes it. Replayed types show that the client asks for them as the server expects, and nothing more about the types. For long replies the server is set to split them into frames of 900 octets: by itself it sends one COTP data unit that is larger than the 1,024 octets it has agreed to, and go-cotp refuses that. It shares its origin with the other public implementations, so passing against it is interoperability and not independent evidence. No CPU took part, and there is no recording of a whole TLS session of one. The server answers reads with values of its own; dates, times and system types it cannot declare, nor whole arrays.
 
+### The two servers of s7comm-interop
+
+[s7comm-interop](https://github.com/otfabric/s7comm-interop) v0.12.0 has nine fixtures for S7comm-plus over TLS and two servers for them. Their images are not published. `make plus-harness` builds both from that release, pinned by its commit.
+
+| Adapter | Server |
+|---|---|
+| java | the Java server of monindo, s7comm-java-server 0.2.2 (AGPL-3.0), in a container of its own |
+| plus-python | the emulator of s7commplus-python 0.11.0 (MIT) |
+
+| Fixture | java | plus-python |
+|---|---|---|
+| session: the device, TLS 1.3, the pinned certificate and another one, the blocks, a second session, four at once | pass | pass |
+| scalars: 19 members, and a name that is not there | pass | **Char** comes as a Byte: `plus.ErrValue`. The other 18 pass |
+| structures: arrays of one and two dimensions, structures in structures | **the whole array** `Plant.Ints` is refused, 0x8020AB001992FF01. Its elements and all else pass | not declared by the server |
+| text-arrays | **no length**: the server gives 10 and 0. `Browse` shows the array with an `Err` that is `plus.ErrProtocol`, and its two elements are not read | not declared |
+| areas | `Browse` lists the four tags. **They are not read**: `plus.ErrName` | not declared |
+| access-refused: level 4 | pass: the list of blocks is refused, `plus.ErrAuthenticationRequired` | the level is right, and **the server refuses nothing**: the blocks are listed |
+| type-by-number | pass, with all types at once: the server refuses a type by its id | pass, by its id |
+| recorded-structures | not declared | pass |
+| other-blocks | not declared | pass |
+
+The five in bold are the known differences. The suite holds each one exactly, and [fails](TESTING.md#the-two-servers-of-s7comm-interop) when one changes or goes away. The harness reads the level 0 of its fixtures as full access; `plus` reports the same number, and `plus.AccessUnknown`, because no document says what 0 means.
+
+Run on 2027-01-02 on linux/arm64; `interop.yml` repeats it on linux/amd64 for every pull request.
+
+**What it does not show.** Both servers are simulators, and they share sources: the Java libraries name HarpoS7 and s7commplus-python, and s7commplus-python has parts of HarpoS7 and data of S7CommPlusDriver. Where they agree, they may repeat one reading of the protocol, so this is no independent validation of it, and none with a CPU. Where they differ, neither says what a CPU does.
+
 ## Our own server (not a peer)
 
 s7comm-interop publishes go-s7comm's own `server` package behind the same contract as `ghcr.io/otfabric/s7comm-interop-otfabric` (adapter `otfabric`, `independentEngine: false`), built from the latest go-s7comm release. The manual **Self-interop** workflow runs this repository's client against its `:latest` and logs the digest. A pass there shows that the client and a released server of this library agree on the wire; it is not independent verification and adds nothing to the results above. Some fixture steps differ on purpose, listed in `knownDifferences` in [interop/runner.go](interop/runner.go), by item for a multi-item step. The server answers a write to a read-only area with `0x03` (write-protected, the Siemens code, and what a recorded S7-1200 sends), where both peers send `0x0A`: step 1 of `read-only-reject` and items 1 and 2 of `multi-item-read-only`. s7comm-interop classifies it as an intentional difference ([COMPATIBILITY.md](https://github.com/otfabric/s7comm-interop/blob/main/docs/COMPATIBILITY.md#write-to-a-read-only-area-0x03-and-0x0a)); the codes are compared in [ERRORS.md](ERRORS.md#refused-access-item-codes-and-header-errors).
@@ -178,6 +205,7 @@ Last run that passed, 2026-12-30: Self-interop ([run 52828792045](https://github
 ```sh
 make interop                                  # all fixtures, both peers
 make plus-interop                             # S7commPlus, module plus
+make plus-harness                             # S7commPlus, the two servers of s7comm-interop
 SNAP_INTEROP_FIXTURE=basic-db make interop    # one fixture
 ```
 

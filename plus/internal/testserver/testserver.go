@@ -60,18 +60,31 @@ type Server struct {
 	Pin         [sha256.Size]byte
 }
 
+// Need skips t without Docker, or fails it when S7PLUS_INTEROP_REQUIRE_DOCKER is 1.
+func Need(t *testing.T) {
+	t.Helper()
+	if err := exec.Command("docker", "version").Run(); err != nil {
+		Missing(t, "Docker", err)
+	}
+}
+
+// Missing skips t because something that it needs is not there, or fails it when
+// S7PLUS_INTEROP_REQUIRE_DOCKER is 1.
+func Missing(t *testing.T, what string, why error) {
+	t.Helper()
+	if os.Getenv("S7PLUS_INTEROP_REQUIRE_DOCKER") == "1" {
+		t.Fatalf("%s is required: %v", what, why)
+	}
+	t.Skipf("no %s: %v", what, why)
+}
+
 // Start runs a server of its own for t, on a free port of loopback. dir is the
 // directory plus/interop/testdata/python, and env has more variables for the
 // server, as NAME=value.
 func Start(t *testing.T, dir string, withTLS bool, env ...string) *Server {
 	t.Helper()
-	if err := exec.Command("docker", "version").Run(); err != nil {
-		if os.Getenv("S7PLUS_INTEROP_REQUIRE_DOCKER") == "1" {
-			t.Fatalf("Docker is required: %v", err)
-		}
-		t.Skipf("no Docker: %v", err)
-	}
-	args := []string{"run", "-d", "--cap-drop=ALL", "--security-opt=no-new-privileges", "-p", "127.0.0.1::1102"}
+	Need(t)
+	var args []string
 	for _, e := range env {
 		args = append(args, "-e", e)
 	}
@@ -81,20 +94,27 @@ func Start(t *testing.T, dir string, withTLS bool, env ...string) *Server {
 		s.Certificate, key, s.Roots, s.Pin = newCertificate(t)
 		args = append(args, "-e", "S7PLUS_CERT="+s.Certificate, "-e", "S7PLUS_KEY="+key)
 	}
-	s.Container = Docker(t, append(args, image(t, dir))...)
+	s.Run(t, "ready", append(args, image(t, dir))...)
+	return s
+}
+
+// Run starts the container of s, which listens on port 1102, and waits until ready is in
+// its log. args are more options of docker run and the image. The container ends with t.
+func (s *Server) Run(t *testing.T, ready string, args ...string) {
+	t.Helper()
+	s.Container = Docker(t, append([]string{"run", "-d", "--cap-drop=ALL", "--security-opt=no-new-privileges", "-p", "127.0.0.1::1102"}, args...)...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("log of the server:\n%s", s.Log(t))
 		}
 		Docker(t, "rm", "-f", s.Container)
 	})
-	s.Address = Docker(t, "port", s.Container, "1102/tcp")
-	for start := time.Now(); !strings.Contains(s.Log(t), "ready"); time.Sleep(50 * time.Millisecond) {
+	for start := time.Now(); !strings.Contains(s.Log(t), ready); time.Sleep(50 * time.Millisecond) {
 		if time.Since(start) > 30*time.Second {
 			t.Fatal("the server does not start")
 		}
 	}
-	return s
+	s.Address = Docker(t, "port", s.Container, "1102/tcp")
 }
 
 // Log returns what the server wrote.
