@@ -884,7 +884,7 @@ It happens to requests that come after SetFault returned. When it begins, each t
 
   - one whose time From is over begins now;
   - when Until is over too, it does not come, and there is no event;
-  - a restart or another project whose From is over does not come either: it is for that moment.
+  - a restart or another project that no request brings does not come either when From is over: it is for that moment. One that a request brings comes with the next one that fits.
 
 The last two come when the clock reaches From again, after a simulated restart. In real time the clock goes on between a call of [Twin.Now](#func-twin-now) and this one. A fault of a scenario, or one that is set before [Twin.Start](#func-twin-start), is never in the past: a machine that stalls makes it late, and both its events come.
 
@@ -923,7 +923,7 @@ Start lets the clock of a twin with Options.WaitForStart run. When it returns ni
 
 Before Start [Twin.Now](#func-twin-now) is zero. Do, [Twin.SetCPUState](#func-twin-setcpustate), [Twin.ChangeProject](#func-twin-changeproject) and [Twin.SimulateRestart](#func-twin-simulaterestart) do at once what they always do, and the clock stands after them too. [Twin.Every](#func-twin-every) and [Twin.SetFault](#func-twin-setfault) add what begins with Start.
 
-A twin starts once. Of several calls, also at the same time, one returns nil. The others return ErrStarted and change nothing: their moment is not the time zero. A simulated restart after Start begins again at zero and does not wait for another Start. Without Options.WaitForStart the error matches ErrOptions, since the clock has run since [New](#func-new), and after [Twin.Close](#func-twin-close) it is ErrClosed. Start waits for nothing, so it has no context. The functions of Do and Options.Events may call it.
+A twin starts once. Of several calls, also at the same time, one returns nil. The others return ErrStarted and change nothing: their moment is not the time zero. A simulated restart after Start begins again at zero and does not wait for another Start. Without Options.WaitForStart the error matches ErrOptions, since the clock has run since [New](#func-new), and after [Twin.Close](#func-twin-close) it is ErrClosed. Start waits for nothing, so it has no context. The functions of Do and Options.Events may call it, and so may a hook of Options.Server.
 
 ### type Unused
 

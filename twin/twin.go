@@ -400,7 +400,7 @@ func (t *Twin) Report() Report {
 // after Start begins again at zero and does not wait for another Start. Without
 // Options.WaitForStart the error matches [ErrOptions], since the clock has run since [New], and
 // after [Twin.Close] it is [ErrClosed]. Start waits for nothing, so it has no context. The
-// functions of Do and Options.Events may call it.
+// functions of Do and Options.Events may call it, and so may a hook of Options.Server.
 func (t *Twin) Start() error {
 	if !t.waited {
 		return fmt.Errorf("%w: only a twin with Options.WaitForStart waits for Start", ErrOptions)

@@ -152,7 +152,8 @@ func (p place) has(i server.FaultItem) bool {
 //
 //   - one whose time From is over begins now;
 //   - when Until is over too, it does not come, and there is no event;
-//   - a restart or another project whose From is over does not come either: it is for that moment.
+//   - a restart or another project that no request brings does not come either when From is over:
+//     it is for that moment. One that a request brings comes with the next one that fits.
 //
 // The last two come when the clock reaches From again, after a simulated restart. In real time
 // the clock goes on between a call of [Twin.Now] and this one. A fault of a scenario, or one

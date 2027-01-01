@@ -37,10 +37,12 @@ func (c *stalling) set(on bool) {
 
 // A fault whose time is soon after zero comes, also when the machine stalls for longer than that
 // just after the clock began: with New, with Start and with a restart. One that is over by then
-// has both events, in the first round of the clock: it is late, and not lost.
+// has both events: it is late, and not lost. Each comes once, in the order of the times and not
+// in that of the file, and nothing else does.
 func TestAStallLosesNoFault(t *testing.T) {
 	p, m := movesProject(t)
 	s, err := ParseScenario([]byte(`{"version": 1, "faults": [
+		{"name": "last", "kind": "silence", "from": "2ms"},
 		{"name": "first", "kind": "silence", "until": "1ms"},
 		{"name": "short", "kind": "silence", "from": "1ms", "until": "2ms"},
 		{"name": "gone", "kind": "unreachable", "from": "1ms", "until": "2ms"},
@@ -49,8 +51,14 @@ func TestAStallLosesNoFault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"FaultBegan first", "FaultEnded first", "FaultBegan short", "FaultEnded short", "FaultBegan gone", "FaultEnded gone", "FaultBegan stop", "FaultEnded stop"}
-	for _, how := range []string{"New", "Start", "a restart"} {
+	// At 1 ms and at 2 ms: the project, the CPU state, what ends, what begins.
+	rest := []string{"FaultBegan stop", "CPUStateChanged", "FaultEnded first", "FaultBegan short", "FaultBegan gone",
+		"FaultBegan project", "ProjectChanged", "FaultEnded stop", "CPUStateChanged", "FaultEnded short", "FaultEnded gone", "FaultBegan last", "FaultBegan power"}
+	for how, want := range map[string][]string{
+		"New":       append([]string{"BehaviourAssumed", "FaultBegan first"}, slices.Concat(rest[:5], rest[7:])...), // a scenario has no other project
+		"Start":     append([]string{"BehaviourAssumed", "ClockStarted", "FaultBegan first"}, rest...),
+		"a restart": append([]string{"BehaviourAssumed", "ClockStarted", "FaultBegan first", "SimulatedRestart"}, rest...), // the first one was there, and goes on
+	} {
 		t.Run(how, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				clock := &stalling{on: how == "New"}
@@ -60,15 +68,11 @@ func TestAStallLosesNoFault(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := slices.Clone(want)
-				if how != "New" { // a scenario has no other project
-					want = append(want, "FaultBegan project")
+				if how != "New" {
 					if err := tw.SetFault(Fault{Name: "project", Kind: FaultProject, From: 2 * time.Millisecond, Project: p, Manifest: m}); err != nil {
 						t.Fatal(err)
 					}
-				}
-				clock.set(how != "a restart")
-				if how != "New" {
+					clock.set(how == "Start")
 					if err := tw.Start(); err != nil {
 						t.Fatal(err)
 					}
@@ -91,24 +95,48 @@ func TestAStallLosesNoFault(t *testing.T) {
 				close(events)
 				var got []string
 				for e := range events {
-					if e == "SimulatedRestart" && how == "a restart" { // the one of the test
-						got, how = nil, ""
-						want = want[1:] // the first one was there, and goes on
-						continue
-					}
-					if got = append(got, e); e == "FaultBegan power" {
+					if got = append(got, e); e == "FaultBegan power" { // after it is the next round
 						break
 					}
 				}
-				if len(got) == 0 || got[len(got)-1] != "FaultBegan power" {
-					t.Errorf("the restart is lost: %q", got)
-				}
-				for _, e := range want {
-					if !slices.Contains(got, e) {
-						t.Errorf("no %q in %q", e, got)
-					}
+				if !slices.Equal(got, want) {
+					t.Errorf("%q\nwant\n%q", got, want)
 				}
 			})
 		})
 	}
+}
+
+// Whoever looks at the clock goes as far as the next restart and no further, also when the time
+// for another one has come meanwhile. Otherwise a stall could hold it for as long as it lasts.
+func TestOneRestartInOnePass(t *testing.T) {
+	p, m := movesProject(t)
+	looks, stood := 0, time.Duration(0) // guarded by Twin.mu
+	clock := func() time.Time {
+		if looks > 0 {
+			looks--
+			stood += time.Hour
+		}
+		return time.Now().Add(stood)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		tw, err := newTwin(p, m, Options{}, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.SetFault(Fault{Name: "power", Kind: FaultRestart, From: time.Second}); err != nil {
+			t.Fatal(err)
+		}
+		tw.mu.Lock()
+		looks = 100
+		tw.passLocked()
+		if n := tw.faults[0].hits; n != 1 || looks == 0 {
+			t.Errorf("%d restarts, and %d looks are left", n, looks)
+		}
+		looks = 0
+		tw.mu.Unlock()
+		if err := tw.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
 }

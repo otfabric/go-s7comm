@@ -13,7 +13,7 @@ Minor release: a simulated controller in real time can wait for its start. The A
 
 ### Fixed
 
-- **A fault with a short time after zero could be lost in real time**, v0.31.0. When the machine stalled for longer than that while `twin.New` or a simulated restart placed the faults, a fault `restart` or `another project` whose `From` had passed did not come, and one whose `Until` had passed had no event. They come late now, with their events. What `SetFault` does with a time in the past is as before, and is documented now.
+- **A fault with a short time after zero could be lost in real time**, v0.31.0. When the machine stalled for longer than that while `twin.New` or a simulated restart placed the faults, a fault `restart` or `another project` whose `From` had passed did not come, and one whose `Until` had passed had no event. Others that were late began in the order in which they were set, and not in that of their times. All of them come late now, in the order of their times and with their events. What `SetFault` does with a time in the past is as before, and is documented now.
 
 ### Changed
 

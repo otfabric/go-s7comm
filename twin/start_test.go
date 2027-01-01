@@ -457,6 +457,7 @@ func TestRestartAndStart(t *testing.T) {
 		p := read(t, "DATA_BLOCK D { S7_Optimized_Access := 'FALSE' } VAR a : Int := 1; s : Int := 3; END_VAR VAR RETAIN r : Int := 2; END_VAR END_DATA_BLOCK\n")
 		tw := must(t, p, numbered(project.FamilyS7300, "D"), twin.Options{WaitForStart: true, Events: got.add, Scenario: signalOf(t, "1s", "D.s", `"counter", "from": 100, "to": 200, "step": 1, "every": "1s"`)})
 		set(t, tw, twin.Fault{Name: "f", Kind: twin.FaultSilence, From: 3 * time.Second})
+		set(t, tw, twin.Fault{Name: "at 0", Kind: twin.FaultCutAnswer})
 		if err := tw.Server().Write(server.AreaDB, 1, 0, []byte{0, 11, 0, 13, 0, 12}); err != nil {
 			t.Fatal(err)
 		}
@@ -485,7 +486,7 @@ func TestRestartAndStart(t *testing.T) {
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		same(t, "after", happened(t, tw, got), []string{"0s ClockStarted", "3s FaultBegan f", "4s SimulatedRestart", "4s FaultEnded f", "3s FaultBegan f"})
+		same(t, "after", happened(t, tw, got), []string{"0s ClockStarted", "0s FaultBegan at 0", "3s FaultBegan f", "4s SimulatedRestart", "4s FaultEnded f", "3s FaultBegan f"})
 		shut(t, tw)
 	})
 }
@@ -625,6 +626,30 @@ func TestFaultsInThePast(t *testing.T) {
 	advance(t, tw, 1)
 	if n := tw.FaultCount("restart"); n != 1 {
 		t.Errorf("%d restarts", n)
+	}
+}
+
+// A restart or another project that a request brings is not for one moment: when From is over,
+// the next request that fits brings it.
+func TestFaultsInThePastThatARequestBrings(t *testing.T) {
+	m := numbered(project.FamilyS71500, "D")
+	tw := must(t, read(t, db("D", "a : Int := 1;")), m, twin.Options{Simulated: true})
+	port := serve(t, tw)
+	c := connect(t, port)
+	advance(t, tw, 10*time.Second)
+	set(t, tw, twin.Fault{Name: "project", Kind: twin.FaultProject, From: 2 * time.Second, Symbols: []string{"D.a"}, Project: read(t, db("D", "a : Int := 2;")), Manifest: m})
+	if b := memory(t, tw, server.AreaDB, 1, 2); !bytes.Equal(b, []byte{0, 1}) || tw.FaultCount("project") != 0 {
+		t.Errorf("before the request: % x", b)
+	}
+	if b, err := tryRead(t, c, 1, 0, 2); err != nil || !bytes.Equal(b, []byte{0, 2}) || tw.FaultCount("project") != 1 {
+		t.Errorf("another project: % x, %v, %d times", b, err, tw.FaultCount("project"))
+	}
+	set(t, tw, twin.Fault{Name: "restart", Kind: twin.FaultRestart, From: 2 * time.Second, After: 1})
+	if _, err := tryRead(t, c, 1, 0, 2); err != nil || tw.Now() != 10*time.Second {
+		t.Errorf("the request before it: %v at %s", err, tw.Now())
+	}
+	if _, err := tryRead(t, c, 1, 0, 2); err == nil || tw.Now() != 0 || tw.FaultCount("restart") != 1 {
+		t.Errorf("a restart: %v at %s, %d times", err, tw.Now(), tw.FaultCount("restart"))
 	}
 }
 
