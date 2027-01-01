@@ -11,11 +11,11 @@
 | Fuzz | `make fuzz` (`FUZZTIME`, default 10s per target) | none | `ci.yml` (go-ci `fuzz-time: 10s`); `extended.yml`, nightly, 5 minutes per target, one job per target |
 | Benchmarks | `make bench`; `make bench-smoke` runs each once | none | `extended.yml` (`Benchmarks run once`, nightly): `make bench-smoke`, so a benchmark that no longer runs is seen the next night. Timings are not compared |
 | Cross-compilation | `make cross` | none | not run |
-| 32-bit architecture | `GOARCH=386 go test -count=1 ./...` | a host that runs linux/386 binaries (linux/amd64 does) | `extended.yml`, nightly (`Tests on a 32-bit architecture`), without the race detector, which 386 does not have |
+| 32-bit architecture | `GOARCH=386 go test -count=1 ./...` | a host that runs linux/386 binaries (linux/amd64 does); `make vet-386`, part of `make check`, typechecks the same on every host | `ci.yml` and `extended.yml`, nightly (`Tests on a 32-bit architecture`), without the race detector, which 386 does not have |
 | Interoperability | `make interop` | Docker, ports 1102, 2102 and 2103 free; without Docker it fails (`SNAP_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
 | Recorded traffic of real CPUs | part of `make test` | none; the captures are in `testdata/captures` | `ci.yml` (go-ci) |
-| Module [plus](plus/README.md): linters, tests, coverage | `make plus` | none | `ci.yml` (go-ci with `module-dir: plus`, and `make plus-coverage`); fuzzing and 386 in `extended.yml` |
-| Its example with the names of a project, a module that is not released | `make plus-example`, part of `make plus` | none | `ci.yml` (go-ci with `module-dir: plus/examples/project`); 386 in `extended.yml` |
+| Module [plus](plus/README.md): linters, tests, coverage | `make plus` | none | `ci.yml` (go-ci with `module-dir: plus`, and `make plus-coverage`), 386 too; fuzzing in `extended.yml` |
+| Its example with the names of a project, a module that is not released | `make plus-example`, part of `make plus` | none | `ci.yml` (go-ci with `module-dir: plus/examples/project`), 386 too |
 | Interoperability of module plus and of that example | `make plus-interop` | Docker; without it it fails (`S7PLUS_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
 
 `make check` runs formatting, both linters, govulncheck, vet (including a compile of `interop/`), `test` and `coverage-pkg-check`, and the same for module plus (`plus`). It does not start Docker.
@@ -31,7 +31,7 @@ Module [plus](plus/README.md) has its own tests, with the same gates. To repeat 
 | Linters, vulnerabilities, vet, tests with the race detector, coverage of 90 % in total and for each package | `make plus` | `ci.yml`, jobs `plus` (Go 1.26 and 1.27) and `Per-package coverage`, every pull request |
 | Interoperability with the test server of s7commplus-python v0.11.0 | `make plus-interop`, Docker. The image is built from `python:3.13-slim`, pinned by digest, and packages pinned by version and hash ([Dockerfile](plus/interop/testdata/python/Dockerfile), [requirements.txt](plus/interop/testdata/python/requirements.txt)). A test that cannot start it fails | `interop.yml`, every pull request, on linux/amd64 and linux/arm64 |
 | Each fuzz target | `make fuzz MODULES=plus FUZZTIME=5m` | `ci.yml` for 10 seconds; `extended.yml` for 5 minutes, one job for each |
-| 32 bits | `cd plus && GOARCH=386 go test -count=1 ./...`, on a machine that runs linux/386 | `extended.yml` |
+| 32 bits | `cd plus && GOARCH=386 go test -count=1 ./...`, on a machine that runs linux/386 | `ci.yml`, `extended.yml` |
 | That the output of `plus-report` has no names and addresses, also when there is no session | `cd plus && go test -count=1 -run 'Report|Text|Device|Usage|EndedEarly' . ./internal/report`; against the test server, `TestReport` in `plus/interop` | with the tests above |
 | That the module only reads, has no password, checks certificates by default and tries nothing else | `cd plus && go test -count=1 ./...`; [the tests by name](plus/README.md#what-is-held-by-tests) | with the tests above |
 
