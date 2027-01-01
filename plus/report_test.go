@@ -55,7 +55,7 @@ func TestReport(t *testing.T) {
 		"-address", startCPU(t, 1024, func(c *cpu) { c.open(); p.serve(c) }), "-pin", hex.EncodeToString(pin[:]))
 	for _, want := range []string{
 		"module plus ",
-		"CPU: \"" + testDevice + "\"\nTLS 1.3, certificate checked: true\n",
+		"CPU: 6ES7 512-1DK01-0AB0, firmware V2.9\nTLS 1.3, certificate checked: true\n",
 		"access level: full access, number 1, error: none\n",
 		"browsed in TIME, error: none\n",
 		"listed: 2 × data block\n",

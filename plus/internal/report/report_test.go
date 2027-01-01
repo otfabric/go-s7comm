@@ -31,18 +31,25 @@ var pin = strings.Repeat("ab", 32)
 type fake struct {
 	program       *plus.Program
 	browse, ended error
+	device        string
+	browsed       func() // while it browses
 	closed        bool
 }
 
-func (*fake) Info() plus.Info {
-	return plus.Info{Device: "1;6ES7\n", TLSVersion: tls.VersionTLS13, CertificateChecked: true}
+func (f *fake) Info() plus.Info {
+	return plus.Info{Device: f.device, TLSVersion: tls.VersionTLS13, CertificateChecked: true}
 }
 func (*fake) Access(context.Context) (plus.Access, error) {
 	return plus.Access{Level: plus.AccessRead, Number: 2}, nil
 }
-func (f *fake) Browse(context.Context) (*plus.Program, error) { return f.program, f.browse }
-func (f *fake) Err() error                                    { return f.ended }
-func (f *fake) Close() error                                  { f.closed = true; return nil }
+func (f *fake) Browse(context.Context) (*plus.Program, error) {
+	if f.browsed != nil {
+		f.browsed()
+	}
+	return f.program, f.browse
+}
+func (f *fake) Err() error   { return f.ended }
+func (f *fake) Close() error { f.closed = true; return nil }
 
 func called(t *testing.T, dial dialer, args ...string) (code int, out, notes string) {
 	t.Helper()
@@ -55,7 +62,7 @@ func TestDescribe(t *testing.T) {
 	refused := &plus.RefusedError{Request: "Explore", Return: 5}
 	inner := &plus.Type{Members: []plus.Member{{Name: "Secret", Err: fmt.Errorf("%w: Layout", plus.ErrUnsupported)}}}
 	inner.Members = append(inner.Members, plus.Member{Name: "Secret", Struct: inner}) // once is enough
-	f := &fake{program: &plus.Program{
+	f := &fake{device: "1;6ES7 512-1DK01-0AB0 ;V2.9", program: &plus.Program{
 		Blocks: []plus.Block{{Name: "Secret", Type: inner}, {Name: "Secret", Type: inner}, {Name: "Secret", Err: refused}},
 		Areas:  []plus.Area{{Name: "Inputs", Type: &plus.Type{Members: make([]plus.Member, 3)}}, {Name: "Outputs", Err: refused}},
 	}}
@@ -66,7 +73,7 @@ func TestDescribe(t *testing.T) {
 		return f, nil
 	}, "-address", "192.0.2.10", "-pin", pin)
 	class := plus.Class(0).String()
-	want := `CPU: "1;6ES7\n"
+	want := `CPU: 6ES7 512-1DK01-0AB0, firmware V2.9
 TLS 1.3, certificate checked: true
 access level: read access, number 2, error: none
 browsed in 0s, error: none
@@ -106,6 +113,69 @@ func TestReportOfAFailure(t *testing.T) {
 	}
 }
 
+// The CPU chooses the text with which it names itself. Only an order number and a firmware
+// version come into the report, and of anything else not even a part.
+func TestDevice(t *testing.T) {
+	for text, want := range map[string]string{
+		"1;6ES7 512-1DK01-0AB0 ;V2.9":  "6ES7 512-1DK01-0AB0, firmware V2.9",
+		"1;6AG1 214-1AG40-4XB0;V4.5.2": "6AG1 214-1AG40-4XB0, firmware V4.5.2",
+		"":                             "", "1;6ES7\n": "", "Mixer of M. Example": "", "10.1.2.3": "", "S C-X4U421302009": "",
+		"1;6ES7 512-1DK01-0AB0 ;V2.9;Mixer":           "",
+		"Mixer;6ES7 512-1DK01-0AB0 ;V2.9":             "",
+		"Mixer 1;6ES7 512-1DK01-0AB0 ;V2.9":           "",
+		"1;6ES7 512-1DK01-0AB0 Mixer ;V2.9":           "",
+		"1;6ES7 512-1DK01-0AB0 ;V10.1.2.3":            "",
+		"1;6ES7 512-1DK01-0AB0 ;V2.9\nMixer":          "",
+		"1;6ES7 512-1DK01-0AB0 ;V2.9\n":               "",
+		"1;6ES7 MIX-ERDAI-RY01 ;V2.9":                 "",
+		"1;6ES7 512-1DK01-0AB0 ;V" + "2.9 plc7.dairy": "",
+	} {
+		if want == "" {
+			want = "it does not name itself in the known form, and the text is left out because there may be a name in it"
+		}
+		_, out, _ := called(t, func(context.Context, string, plus.Config) (session, error) {
+			return &fake{device: text, program: new(plus.Program)}, nil
+		}, "-address", "192.0.2.10", "-pin", pin)
+		if _, report, _ := strings.Cut(out, "\n"); !strings.HasPrefix(report, "CPU: "+want+"\nTLS 1.3") {
+			t.Errorf("%q:\n%s", text, out)
+		}
+	}
+}
+
+// Browse gives what it has beside the error of a context that ended, and the session is still
+// open. What was listed is in the report, and the exit code says that it is not complete.
+func TestEndedEarly(t *testing.T) {
+	for name, tt := range map[string]struct {
+		args []string
+		want error
+	}{
+		"interrupted": {nil, context.Canceled},
+		"-timeout":    {[]string{"-timeout", "1ms"}, context.DeadlineExceeded},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		f := &fake{program: &plus.Program{Blocks: []plus.Block{{}}}, browse: fmt.Errorf("s7commplus: browse: %w", tt.want)}
+		var out, notes bytes.Buffer
+		code := run(ctx, append([]string{"-address", "192.0.2.10", "-pin", pin}, tt.args...), &out, &notes, func(ctx context.Context, _ string, _ plus.Config) (session, error) {
+			f.browsed = func() {
+				if tt.args == nil {
+					cancel()
+				}
+				<-ctx.Done()
+			}
+			return f, nil
+		})
+		cancel()
+		for _, want := range []string{"listed: 1 × ", "not complete, the command was ended early: " + tt.want.Error() + "\n", "closed, error: none\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%s: no %q in\n%s", name, want, &out)
+			}
+		}
+		if code != ExitFailed || !f.closed {
+			t.Errorf("%s: %d, closed %t", name, code, f.closed)
+		}
+	}
+}
+
 // Without a way to check the certificate nothing is sent, and there is no other option.
 func TestUsage(t *testing.T) {
 	never := func(context.Context, string, plus.Config) (session, error) {
@@ -117,6 +187,15 @@ func TestUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := []string{"-address", "secret"}
+	const option = "plus-report: an option is not known, has no value, or has one that it cannot take; -h has the options\n"
+	for _, args := range [][]string{
+		{"-address", "secret", "-password", "x"}, {"-address", "secret", "-insecure"}, {"-secret.example"}, {"--secret=x"},
+		{"-timeout", "secret"}, {"-timeout=secret"}, {"-address", "secret", "-ca"}, {"---secret"}, {"-=secret"},
+	} {
+		if code, out, notes := called(t, never, args...); code != ExitUsage || out != "" || notes != option {
+			t.Errorf("%q: %d %q %q", args, code, out, notes)
+		}
+	}
 	for want, args := range map[string][]string{
 		"-address is missing":                {"-pin", pin},
 		"no option":                          {"-address", "secret", "-pin", pin, "secret"},
@@ -125,8 +204,6 @@ func TestUsage(t *testing.T) {
 		"-pin is not 64 hexadecimal digits":  {"-address", "secret", "-pin", "abcd"},
 		"the file of -ca cannot be read: ":   {"-address", "secret", "-ca", noPEM + "x"},
 		"the file of -ca has no certificate": {"-address", "secret", "-ca", noPEM},
-		"not defined: -password":             {"-address", "secret", "-password", "x"},
-		"not defined: -insecure":             {"-address", "secret", "-insecure"},
 	} {
 		code, out, notes := called(t, never, args...)
 		if code != ExitUsage || out != "" || !strings.Contains(notes, want) || strings.Contains(notes, "secret") {

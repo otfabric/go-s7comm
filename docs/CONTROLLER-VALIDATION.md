@@ -88,7 +88,7 @@ These rules hold for every phase. A case that would break one is not run.
 9. No change of the state of the CPU, no download, no forcing, no change of its clock.
 10. No fuzzing of a device, and no malformed message on purpose.
 11. No scan. These are not used: `s7commctl discover`, `probe rackslot`, `scan read-ranges`, `compare read`, and **`profile`**, because it tries racks and slots by itself. Nor are the flags `--auto-rack-slot` and `--brute-rack-slot`. Rack and slot come from the hardware configuration.
-12. Writes go only to data blocks that were made for it, [listed below](#the-test-project), and nothing in the PLC program reads them. One write (W-05) goes to a number that the project does not have. `--force` is never used: a person reads the question and types `yes`.
+12. Writes go only to data blocks that were made for it, [listed below](#the-test-project), and nothing in the PLC program reads them. One write (W-05) goes to a number that **the CPU** does not have, which is checked on the CPU directly before it. `--force` is never used: a person reads the question and types `yes`.
 
 **Persons**
 
@@ -106,7 +106,13 @@ These rules hold for every phase. A case that would break one is not run.
 
 To stop: Ctrl-C in the tool; then the network cable of the workstation; then the power.
 
-To come back, in this order, and only as far as needed: wait for five minutes and try to go online with TIA Portal; switch the CPU off and on; load the project again with TIA Portal; reset the CPU to factory settings after its manual and load the project. Save the diagnostic buffer from TIA Portal before the power goes off.
+To come back, in this order, and only as far as needed: wait for five minutes and try to go online with TIA Portal; switch the CPU off and on; load the project again with TIA Portal. Save the diagnostic buffer from TIA Portal before the power goes off.
+
+If that does not help, **this plan ends for that CPU**: it stays off, and the person in charge writes down what was seen. **A reset to factory settings is no step of this plan**, because it deletes what is in the device and cannot be taken back. It is decided on its own, and needs all three:
+
+- a backup of everything that the reset deletes, such as the program, the settings and the memory card, which was verified before phase 1: loaded once, and compared;
+- a separate approval by the maintainer and by the owner of the device, for that one reset;
+- the recovery procedure for exactly that device and firmware, from its manual, written down step by step before phase 1.
 
 ## Preparation
 
@@ -130,7 +136,7 @@ The manifest `bench.json` (format `s7-manifest/1`, example in `gen/testdata/writ
 
 ### The programs
 
-On a computer with internet, from a clean clone at the commit that the gate names. For this plan, commands of each kind in phases 1 and 4 were run with s7commctl v0.17.0 against its own simulator on loopback. Of the programs for S7commPlus only the build and the options were tried.
+On a computer with internet, from a clean clone at the commit that the gate names. For this plan, commands of each kind in phases 1, 3 and 4 were run with s7commctl v0.17.0 against its own simulator on loopback. Of the programs for S7commPlus only the build and the options were tried.
 
 ```sh
 # s7commctl: the archive of the release, checked with its checksums file
@@ -144,7 +150,14 @@ s7commctl version --json
 openssl x509 -inform der -in ca.der -out authority.pem
 ```
 
-The traffic is recorded on the workstation with a capture program of your own, such as tcpdump, and with a filter for the address of the CPU and port 102. Our tools do not record it.
+The traffic is recorded on the workstation with a capture program of your own, such as tcpdump, and with a filter for the address of the workstation, the address of the CPU and port 102. Our tools do not record it.
+
+**A filter does not keep TIA Portal out when it runs on the same computer:** it uses the same two addresses and the same port, and its login would be in the file. So:
+
+- The capture runs for one case: it starts directly before the command of our tool and stops directly after it.
+- **It is stopped before TIA Portal goes online, loads or asks for a password,** and starts again only when TIA Portal is offline.
+- C-11, P-10 and P-13 need both at the same time. They are captured only when TIA Portal runs on another computer than our tool, and with a CPU that has no password. Otherwise they are run without a capture, and the record says so.
+- A file that could have a login in it is deleted, and not cleaned.
 
 In the tables below, `ctl X` stands for:
 
@@ -164,9 +177,15 @@ s7commctl serve --project sources --manifest truth.json --zero-unknown --listen 
 
 `sources` is a copy of the top directory of the sources, without its subdirectories (for the S7-300, the directory `s7-300` with `truth300.json`). Then the same `ctl read`, with `--ip 127.0.0.1 --port 11102`, must give the same `raw_hex`. Three values are zero in it, because we do not know their bytes: `StrEscapes`, `CharLatin1` and `StrLatin1`. They are compared by hand with `expected_values.json`.
 
-The simulator has the blocks of s7-ground-truth only, and as an S7-1500 it refuses C-01 to C-04 in part. Both are in order.
+This simulator has the blocks of s7-ground-truth only. As an S7-1500 it refuses `diagnostic`, `list db`, `blocks` and `block info`; as an S7-300 it answers the lists and the lengths. Areas are there only where the project has tags, so C-09 is refused. All of this is in order.
 
-**Before anything else, all commands of phases 1 and 4 are run once against this simulator**, so that nobody meets a command for the first time at the CPU.
+**Before anything else, all commands of phases 1, 3 and 4 are run once against a simulator**, so that nobody meets a command for the first time at the CPU. Phases 3 and 4 need DB200 to DB202, so for them it is another one, with the blocks of the bench project beside those sources:
+
+```sh
+s7commctl serve --project sources --project export --manifest bench.json --zero-unknown --listen 127.0.0.1:11102
+```
+
+`export` has the XML of the new blocks, and `bench.json` then also has the numbers of `truth.json`. **As long as the bench project does not exist, this cannot be done, and gate 3 stays closed.** With blocks like those in the table, written by hand as source files, the commands of phases 3 and 4 were tried with s7commctl v0.17.0: the writes are done, DB202 and DB999 are refused with exit code 6, and the two commands for the marker print the same five values. The simulator also accepts W-04, because it does not look at that setting. That says nothing about a CPU.
 
 ## Phases and gates
 
@@ -175,10 +194,10 @@ A gate is opened by the person in charge, in writing, with date and name. Nothin
 | Phase | Who acts on the CPU | Gate before it |
 |---|---|---|
 | 0, bench | The person, with TIA Portal | The maintainer has approved this plan, and the decisions below |
-| 1, classic reads | Our tools, reading | The rules above are checked one by one. The project is loaded, TIA Portal shows *identical*, the diagnostic buffer is saved, all commands were tried with the simulator |
+| 1, classic reads | Our tools, reading | The rules above are checked one by one. The project is loaded, TIA Portal shows *identical*, the diagnostic buffer is saved, the commands of phase 1 were tried with the simulator. It is written down whether the [backup and the recovery procedure](#how-to-stop-and-how-to-come-back) for a reset are there; without both, no reset is asked for later |
 | 2, S7commPlus reads | Our tools, reading | Phase 1 is done on that CPU. The CPU is in RUN, and its diagnostic buffer has nothing new but connections |
-| 3, downloads with reads around them | The person loads, our tools read | Phases 1 and 2 are evaluated |
-| 4, classic writes | Our tools, to DB200 to DB202 and the scratch block only, and once to a number that does not exist (W-05) | **Opened by the maintainer**, with the results of phases 1 and 3. C-05 passed without one difference that is not explained |
+| 3, downloads with reads around them | The person loads, our tools read | Phases 1 and 2 are evaluated. The commands of phases 3 and 4 were tried with the simulator of the bench project |
+| 4, classic writes | Our tools, to DB200 to DB202 and the scratch block only, and once to a number that the CPU does not have (W-05) | **Opened by the maintainer**, with the results of phases 1 and 3. C-05 passed without one difference that is not explained |
 | 5, generated writes | Our tools, to DB200 and DB201 only | **Opened by the maintainer.** C-04 gave the right length on that CPU, and [T3](#what-our-tools-lack) exists |
 
 Each case is run once. When the result is not the expected one, it is run a second time, unless it is a write or a stop. Then both results are kept, and nothing is tried until it works.
@@ -205,7 +224,7 @@ Precondition of all: gate 1. PUT/GET is permitted, except in C-10.
 | **C-08** A block in load memory only | `ctl read --db 204 --offset 0 --size 2`; `ctl block info --type DB --number 204` | **Not known** | Each answer is new. It is only written down |
 | **C-09** Other areas | The person sets MB100 to MB103 in a watch table. `ctl read --area M --offset 100 --size 4`; `--area I --offset 0 --size 1`; `--area Q --offset 0 --size 1`. S7-300 or S7-400: `--area C --offset 5 --size 1`, `--area T --offset 5 --size 1` | The values of TIA Portal; of a running timer, about that. Of timers and counters only number 0 is recorded | *C5 gives the value of another counter:* our address of counters and timers is wrong |
 | **C-10** PUT/GET is not permitted (A, B) | The person switches it off and loads. One `ctl read --db 1 --offset 0 --size 2`. The person switches it on and loads | No value. How it is refused is not recorded here | *A value:* stop, and ask the person to check what was loaded. *Nothing else is tried in either case* |
-| **C-11** Cost | Write down the cycle times in TIA Portal. `s7commctl record --ip … --rack 0 --slot 1 --db 51 --offset 0 --size 102 --every-ms 1000 --count 1800 --max-failures 1 --output c11.jsonl`. Cycle times again | 1,800 samples, all equal; no entry in the buffer. Nothing is known of the cycle time | *A failed sample:* the time, the error, and the buffer. *A longer cycle:* the number goes into the documents |
+| **C-11** Cost | Before: the shortest, current and longest cycle time as TIA Portal shows them, at least ten times in 30 minutes, with none of our tools connected. During: the same, while `s7commctl record --ip … --rack 0 --slot 1 --db 51 --offset 0 --size 102 --every-ms 1000 --count 1800 --max-failures 1 --output c11.jsonl` runs. After: the same as before | Of the samples: 1,800, none failed, and each with the same bytes, because nothing writes to DB51; no entry in the buffer. Of the cycle time: **nothing is expected.** It varies by itself, so the three series are compared as distributions (smallest, median, largest), and there is no limit to pass. Whoever wants one sets it before the run, from the baseline | *A failed sample:* the time, the error, and the buffer. *Times during the reads outside of the baseline:* all three series go into the documents, and the case is repeated once to see whether it stays |
 
 Batches of several items ([`Client.ReadItems`](../API.md)) have no command, and need [T2](#what-our-tools-lack). Until then the limit of 20 items, and the form of the answers for INT, DINT and CHAR items, which rests on Snap7, stay open.
 
@@ -234,7 +253,7 @@ Precondition: gate 4. Before the first case and after each one, the whole block 
 | **W-02** One bit | `ctl write --db 91 --offset 0 --bit 1 --type bool --value false --dangerous`; read the byte | Bit 1 changes, bit 0 does not. Rests on simulators | *The neighbour changes:* a grave defect of bit writes. Stop |
 | **W-03** A write-protected data block | `ctl write --db 202 --offset 0 --type int --value 7 --dangerous`, once; read | Refused, exit code 6. Siemens: PUT to a write-protected block is an [access error](https://docs.tia.siemens.cloud/r/en-us/v20/s7-communication-s7-1200-s7-1500/put-write-data-to-a-remote-cpu-s7-1200-s7-1500). The code `0x03` is recorded for an S7-1200 V4.2 only | *Another code:* ERRORS.md and the twin get it for that family. *Accepted:* stop, load the project again, and document that the attribute does not hold for PUT |
 | **W-04** A value that the project restricts | One write to the member of DB200 with *Writable from HMI/OPC UA* off; read | **Not known** | *Accepted:* the setting binds HMIs and not PUT. Then the documents say that our generator is the only thing that looks at it. *Refused:* write down the code |
-| **W-05** What is not there | The person checks that the project has no DB999. One write of an Int to it | Refused; `0x0A` is recorded for an S7-300 | *Another code:* ERRORS.md |
+| **W-05** What is not there | The project can be without DB999 while an old one is still in the CPU. So look **in the CPU**, directly before: `ctl list db`, and the person looks at the blocks of the device online in TIA Portal. When the CPU refuses the list, TIA Portal alone counts. Then `ctl read --db 999 --offset 0 --size 2`, which has to be refused. **When DB999 is there, when the read gives a value, or when nobody can tell: stop, no write.** Otherwise `ctl write --db 999 --offset 0 --type int --value 7 --dangerous`, once | Refused, exit code 6; `0x0A` is recorded for an S7-300 | *Another code:* ERRORS.md. *Accepted:* stop. Something was written that nobody knew; find out what, and load the project again |
 | **W-06** Back | Write the old values of W-01 and W-02; read; the person compares online and offline in TIA Portal | As before | *Not as before:* load the project again, and find out why |
 
 ### Phase 5: generated writes
@@ -258,7 +277,7 @@ Nothing else is tried when a session does not open: no other protocol, and no lo
 | Case | Steps | Expected, and what it rests on | What something else would mean |
 |---|---|---|---|
 | **P-01** A session over TLS opens | `report` | Exit code 0, `TLS 1.3`, `certificate checked: true`, the number of blocks as in the project, `closed, error: none`. Rests on the source of other projects and on a simulator | The output has the kind of error and the stage, and [the table of errors](../plus/README.md#which-cpus) says what each means. `plus.ErrTLSNotOffered`: look at the firmware and the setting. An end in the stage TLS: see in the capture which groups the client offered. *`plus.ErrCertificate`:* address, date or authority |
-| **P-02** A wrong certificate is refused | `plus-report -address … -pin` with 64 zeros | Exit code 1, `no session` with a certificate error, and the connection ends after the handshake. Rests on own tests and a simulator | *A session:* a security defect. Stop |
+| **P-02** A wrong certificate is refused | `plus-report -address 192.0.2.10 -pin 1111111111111111111111111111111111111111111111111111111111111111`, after checking that this is not the SHA-256 of the certificate. Not with zeros: those are refused before anything is sent (`invalid configuration`), and the CPU would not take part | Exit code 1, and `no session: stopped in the stage TLS handshake; the certificate of the CPU is not accepted: it is not the pinned one`. In the capture, the connection ends in the handshake, and there is no request after it. Rests on own tests and a simulator | *A session:* a security defect. Stop |
 | **P-03** The end of a session | `report`, ten times, ten seconds apart. Before and after: what TIA Portal shows online about connections; whether it can go online | All ten alike, and the same picture before and after. **Nothing supports that the CPU accepts our request to delete** | *It fails after some runs, or TIA Portal shows more connections:* sessions stay. Stop, wait for five minutes, look again, then switch off and on. Whether the CPU refused the request is not in the output ([T5](#what-our-tools-lack)) |
 | **P-04** The access level | The person sets each level in turn, with a password that is thrown away afterwards, and loads. `report`, once for each level. From firmware with local users on, how to set it is to be determined | The numbers 1, 2, 3, 4 for full access, read access, HMI access, no access. The meanings rest on public implementations | *Another number, or 0:* [ACCESS.md](../plus/ACCESS.md) gets it, and the meaning is taken back. *At "no access" something is listed:* write down what. *No password is given to our tools, at any level* |
 | **P-05** Names and types | `report` for the numbers of blocks; `read` with one name of each block. `V_Load` is in the list with `plus.ErrNoType` | All blocks. Every name fits the project. Seven recorded replies of one CPU | *`errDiffers`:* both sides are in the error. Either the decoder or the comparison is wrong. *A block is missing:* whether the CPU hides blocks is not known |
@@ -269,7 +288,7 @@ Nothing else is tried when a session does not open: no other protocol, and no lo
 | **P-10** A changed program | Needs T4, and the person, in phase 3: read DB200 in a loop during L-03, then during a change of the type of one member | Each round gives the right value, or `plus.ErrStale`, or an end of the session. Rests on own tests | *A value of the other member without an error:* in the limits that are [documented](../plus/README.md#when-the-program-of-the-cpu-changes), or a defect. The capture decides |
 | **P-11** Many values | `read` with 60 names in one call | All of them, in several requests. The limits of 20 variables and 900 octets rest on sources | *A refused request:* the CPU has a lower limit |
 | **P-12** A CPU without TLS. Optional | A CPU whose firmware is from before TLS, or a project from before V17; `report` | An error, exit code 1, and in the capture nothing after the refusal. One recorded reply, of an S7-1200 V4.2.2 | *Anything that is tried after it:* a defect against a rule of this project. Stop |
-| **P-13** Cost | The cycle times in TIA Portal before, during and after `report` and P-06 | Not known | The number goes into the documents, with the count of blocks |
+| **P-13** Cost | The cycle times in TIA Portal before, during and after `report` and P-06, as three series like in C-11 | Not known, and no limit to pass | The series go into the documents, with the count of blocks |
 
 ## Evidence
 
@@ -295,7 +314,7 @@ Serial numbers of the CPU, the modules and the memory card, the plant identifica
 
 - **Classic captures** follow the form in [testdata/captures](../testdata/captures/README.md). A text is replaced by one of the same length.
 - **S7commPlus:** the rules are [in the README of plus](../plus/README.md#recordings): messages without TLS, as hexadecimal text, never a key log. A capture of TLS traffic is kept in private, and says only what the handshake shows.
-- A recording of P-04 has no login in it, because our tools do none. TIA Portal does log in: **its traffic is never recorded.** The filter on the address of the workstation sees to that.
+- A recording of P-04 has no login in it, because our tools do none. TIA Portal does log in: **its login is never recorded.** No filter can see to that on one computer, so the capture is [stopped before it](#the-programs).
 
 A second person reads what is to be published, before it is.
 
@@ -369,6 +388,6 @@ The interoperability suites are **not** to be pointed at a CPU. They can use oth
 | 4 | P-04: access levels that a person sets, while our tool reads the number and does not log in | Yes. It tries to get around nothing. Without it, the printed meaning stays a claim of others |
 | 5 | W-03 and W-04: one write each to something that the project forbids, in a block made for it | Yes, one request each. It asks how a refusal looks. If you see this as a protection test, both drop out, and rows 6 and 7 stay open |
 | 6 | Which tools first | T8, T1 and T5 before the first session; T4 before phase 3; T3 only if C-04 gives a length. T7 needs a design of its own: not in the public API |
-| 7 | How much to approve now | Phases 0 to 3, which only read. Phase 4 after their results, phase 5 after that, each by your word |
+| 7 | How much to approve now | Phases 0 to 3, in which our tools only read; in phase 3 the person loads changed projects. Phase 4 after their results, phase 5 after that, each by your word |
 | 8 | Who runs it and who repeats it. Does a run by somebody outside the project count as our validation | Yes, if it follows this plan and we have the records. Otherwise it is a report of a user |
 | 9 | Where the raw records are kept, and for how long | In a private place outside this repository. Public are only the cleaned copies and the SHA-256 |
