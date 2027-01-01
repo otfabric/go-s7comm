@@ -85,16 +85,21 @@ type Fault struct {
 	// Symbols are names of values, as for [Get], and of data blocks. The fault is for the
 	// items of a request that have a bit of one of them.
 	Symbols []string
-	Areas   []server.Area // whole ones: every data block for AreaDB
+	// Areas are whole ones: every data block for AreaDB. One that the twin does not have is
+	// one too: a client that asks for it gets the fault, in place of the answer that there is
+	// no such object.
+	Areas []server.Area
 	// Operations are read, write and the others; none is any. Setup Communication, with which
 	// a client begins, is one of the others.
 	Operations []server.Operation
 	// From and Until are times of [Twin.Now]; zero for Until is no end. They come again
-	// after a simulated restart, since the clock is at zero then.
+	// after a simulated restart, since the clock is at zero then. Before [Twin.Start] no time has
+	// come, also not zero.
 	From, Until time.Duration
 	// After is how many requests that fit a client sends before the fault, and Times to how
 	// many it happens then; 0 is all. They are counted for each connection, so that one client
-	// changes nothing for another. A client that connects again begins at zero.
+	// changes nothing for another. A client that connects again begins at zero. Requests
+	// before From are not counted, and so none before [Twin.Start].
 	After, Times int
 	// Project and Manifest are those of FaultProject.
 	Project  *project.Project
@@ -143,9 +148,19 @@ func (p place) has(i server.FaultItem) bool {
 //
 // It happens to requests that come after SetFault returned. When it begins, each time that
 // it happens to a request and when it ends there is an [Event], so a test can see that it was
-// there. One whose time From is over begins now, unless Until is over too; a restart or another
-// project comes only when the clock reaches From. An error matches [ErrFault] or [ErrLimit], and
-// changes nothing.
+// there. What a time in the past means:
+//
+//   - one whose time From is over begins now;
+//   - when Until is over too, it does not come, and there is no event;
+//   - a restart or another project that no request brings does not come either when From is over:
+//     it is for that moment. One that a request brings comes with the next one that fits.
+//
+// The last two come when the clock reaches From again, after a simulated restart. In real time
+// the clock goes on between a call of [Twin.Now] and this one. A fault of a scenario, or one
+// that is set before [Twin.Start], is never in the past: a machine that stalls makes it late,
+// and both its events come.
+//
+// An error matches [ErrFault] or [ErrLimit], and changes nothing.
 //
 // The twin uses [server.Server.SetFaults] and [server.Server.SetReachable] of its server for
 // this: do not call them.
@@ -410,12 +425,26 @@ func (f *fault) moment() bool {
 // placeLocked puts a fault where the clock is, and begins it when it is there now.
 func (t *Twin) placeLocked(f *fault) {
 	switch now := t.nowLocked(); {
-	case now < f.From:
+	case t.standing || now < f.From:
 		f.phase = phaseBefore
 	case f.moment() || f.Until > 0 && now >= f.Until:
 		f.phase = phaseAfter
 	default:
 		t.openLocked(f)
+	}
+}
+
+// againLocked puts the faults where they are at the time zero. It does not look at the clock: a
+// machine that stalls here makes them late, and none of them is lost.
+func (t *Twin) againLocked() {
+	for _, f := range t.faults {
+		switch {
+		case f.begun: // it goes on
+		case t.standing || f.From > 0:
+			f.phase = phaseBefore
+		default:
+			t.openLocked(f)
+		}
 	}
 }
 
@@ -504,7 +533,7 @@ func (t *Twin) crossLocked(e edge) {
 
 // passLocked lets happen what is due by now in real time. In simulated time Advance does that.
 func (t *Twin) passLocked() {
-	if t.simulated {
+	if t.simulated || t.standing {
 		return
 	}
 	for e := t.edgeLocked(); e.f != nil && e.at <= t.nowLocked(); e = t.edgeLocked() {

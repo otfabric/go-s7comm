@@ -1357,7 +1357,7 @@ LayoutMarker : Array[0..4] of DWord;
 import "github.com/otfabric/go-s7comm/twin"
 ```
 
-Package `twin` makes a simulated controller from a project, for tests of a program that talks to one. It is a simulator and no PLC runtime: it runs no PLC program, has no timing of a CPU, and does not do what PLCSIM does. The decisions are in [ADR 0005](docs/adr/0005-digital-twin.md); of its four steps three are there. The command and the image are not. The guide is [Test without a PLC](docs/guides/test-without-a-plc.md).
+Package `twin` makes a simulated controller from a project, for tests of a program that talks to one. It is a simulator and no PLC runtime: it runs no PLC program, has no timing of a CPU, and does not do what PLCSIM does. The decisions are in [ADR 0005](docs/adr/0005-digital-twin.md); its four steps are there but for the image. The command is `s7commctl serve`, in [s7commctl](https://github.com/otfabric/s7commctl) since v0.17.0. The guide is [Test without a PLC](docs/guides/test-without-a-plc.md).
 
 ```go
 p, err := project.Read(project.Input{Name: "pump.db", Data: source})
@@ -1389,7 +1389,8 @@ err = t.Server().ListenAndServe(ctx, "127.0.0.1:1102")
 | `(*Task).Start()`, `.Stop()`, `.Stats()` | Start a task again, stop it, and what it did |
 | `ParseScenario(json, limits)` | Reads a scenario for `Options.Scenario`: values over time without Go code |
 | `(*Twin).Advance(ctx, d)` | Moves the clock, with `Options.Simulated` |
-| `(*Twin).Now()` | The time since `New`, or since the last simulated restart |
+| `(*Twin).Start()` | Lets the clock run, with `Options.WaitForStart`: [A start of its own](#a-start-of-its-own) |
+| `(*Twin).Now()` | The time since `New`, or since `Start` with `Options.WaitForStart`, or since the last simulated restart |
 | `(*Twin).SetFault(fault)`, `.EndFault(name)`, `.FaultCount(name)` | Something goes wrong, by name: [Faults](#faults) |
 | `(*Twin).SimulateRestart()` | A restart, as this package has it: [Restart](#a-simulated-restart) |
 | `(*Twin).ChangeProject(p, m)` | Another project while clients are connected: [Another project](#another-project) |
@@ -1488,7 +1489,37 @@ Faults of one kind of these are in the order in which they were set, with those 
 
 `Advance` returns the errors of the steps that failed, the first 20 as they are, and goes on after them. A second call at the same time, or one from a step, returns `ErrBusy`. `ctx` bounds the time of a step: nothing else does here.
 
-**In real time** the clock is that since `New`, or since the last simulated restart, and `Options.Budget` (10 s) bounds a step. **A step that comes late is not made up for.** When one period or more passed, the task has one step, with the time of the last period that passed; `TaskStats.Missed` counts the others, and the first time there is an event `StepsMissed`. The signals of a scenario are the task `scenario` there. No run in real time is the same as another.
+**In real time** the clock is that since `New` (or [`Start`](#a-start-of-its-own)), or since the last simulated restart, and `Options.Budget` (10 s) bounds a step. **A step that comes late is not made up for.** When one period or more passed, the task has one step, with the time of the last period that passed; `TaskStats.Missed` counts the others, and the first time there is an event `StepsMissed`. The signals of a scenario are the task `scenario` there. No run in real time is the same as another.
+
+### A start of its own
+
+In real time the time zero is `New`. What a scenario does before the first client is connected is lost to that client. With `Options.WaitForStart` the clock stands at zero until `Start`:
+
+```go
+t, err := twin.New(p, m, twin.Options{Scenario: s, WaitForStart: true})
+// serve, and wait until the clients are connected
+err = t.Start() // now is 0s
+```
+
+| | Before `Start` | When `Start` returns nil | After it |
+|---|---|---|---|
+| Clock, `Now` | stands at zero | is zero at that moment | runs |
+| Clients | connect, read and write; they get the start values, with `values` of the scenario | no value changes, and no connection ends, but by a fault from `0s` | as in every twin |
+| Signals, steps of `Every` | none | the first is due. `Start` does not wait for it; a call of `Do` after `Start` runs after it | in their cycle |
+| `Do` | runs, and its time is zero | can be running: the first steps wait for it | as in every twin |
+| Faults at a time | none, also none from `0s` or without `From` | those from `0s` are there, for each request that comes after `Start` returned | `From` and `Until` count from `Start` |
+| Faults at the nth request | requests do not count | the count begins, also on a connection of before | as in every twin |
+| `SetFault`, `EndFault`, `Every`, `Task.Stop` | a fault or a task is added or taken away, and nothing of it happens; an error comes at once | | as in every twin |
+| `SetCPUState`, `ChangeProject` | at once, with the event | stay as they are | as in every twin |
+| `SimulateRestart` | at once: retentive values that a client wrote stay, and the others have their start values. The clock stands after it too | | the clock begins again at once, without another `Start` |
+| Events, `Flush` | events have the time zero | `ClockStarted`, before every other event of the running clock | as in every twin |
+| `Start` | | | `ErrStarted`, and nothing changes |
+| `Close` | no step has run, and nothing is left | | as in every twin |
+
+- **It starts once.** Of several calls, also at the same time, one returns nil and the others `ErrStarted`. A program that gets nil knows that the time zero is now.
+- `Start` returns `ErrOptions` without the option, since that clock has run since `New`, and `ErrClosed` after `Close`, also while `Close` still waits. It waits for nothing, so it has no context.
+- The function of `Do`, `Options.Events` and a hook of `Options.Server` may call it. When the function of `Do` does, what it sets is applied when it returns, and then the first steps come. The clock runs also when that function fails.
+- `New` returns `ErrOptions` for `WaitForStart` with `Simulated`: there the clock stands until the first `Advance`.
 
 ### Scenarios
 
@@ -1554,8 +1585,9 @@ The third write of `Pump.Speed` on each connection is done, and its answer never
 | `FaultStopState` | `stop` | The CPU state shown is STOP until the fault ends, and [nothing else](#stop-and-run) |
 | `FaultProject` | | [Another project](#another-project), once |
 
-- **Which requests:** `Symbols` are names of values and of data blocks, `Areas` whole areas, `Operations` read, write and other. A request fits when an item has a bit of one of them. Without all of them it is every request.
+- **Which requests:** `Symbols` are names of values and of data blocks, `Areas` whole areas, `Operations` read, write and other. An area that the twin does not have is one too: a client that asks for it gets the fault in place of `0x0A`. A request fits when an item has a bit of one of them. Without all of them it is every request.
 - **When:** from `From` until `Until`, on the clock of the twin; zero is from now on, and without an end. `After` requests that fit go by first, and then it happens to `Times` of them. Both are counted for each connection, so that one client changes nothing for another. A client that connects again begins at zero.
+- **A time in the past,** with `SetFault`: a fault whose `From` is over begins now. When `Until` is over too, or when it is a restart or another project that no request brings, it does not come before the clock is at `From` again, after a simulated restart. There is no event for that, and `FaultCount` stays 0. In real time the clock goes on while your program calls: set a short fault in a scenario or before [`Start`](#a-start-of-its-own), and it is never in the past. When the machine stalls it comes late, with both events, and can be over before a client sends a request.
 - **The first six happen to requests,** and the others to the controller, at the time `From`. With `Symbols`, `Areas`, `Operations`, `After` or `Times` a request brings those instead, once. A restart and `unreachable` end the connection of that request without doing what it asked for.
 - **Of several faults for one request** the one that was set first happens, and the others do not count that request.
 - **A test can check that it came:** `FaultCount` and `EndFault` return how often, and the events are `FaultBegan`, `FaultHappened` and `FaultEnded`.
@@ -1598,6 +1630,8 @@ Between the comparison and the write of generated code there is a moment, and a 
 - It may call every method of the twin. `Flush` returns `ErrBusy` there, since it would wait for itself, and in a step, because this function can wait for the step in `Advance` or `Do`. `Close` does not wait for the function that calls it.
 - A panic or `runtime.Goexit` in it ends that call only; the next event comes.
 - A test that compares events calls `Flush` after `Advance`.
+- A later version can have more kinds of events. Pass over one that you do not know.
+- `ClockStarted` is [`Start`](#a-start-of-its-own). Events with a lower number were before it.
 - After `Close` nothing happens any more. Events that waited are still delivered.
 
 ### Limits

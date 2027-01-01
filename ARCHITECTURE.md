@@ -81,6 +81,8 @@ A `twin.Twin` has a `server.Server` and these goroutines, each only when it is n
 
 **No function of the program runs under either lock.** That is why a step, `Options.Events` and a hook of `Options.Server` may call every method of the twin. What would wait for itself is refused (`ErrBusy`, from `Advance`, `Do` and `Flush` in a step, and from `Flush` in `Options.Events`), or does not wait: `Close` recognises the goroutines of the twin by their number, which Go gives only in the text of `runtime.Stack` (`twin/goroutine.go`). It is asked once for each goroutine and in each call of `Close`, `Flush` and `Do`. Two functions of the twin that are in `Close` at once do not wait for each other. A goroutine that such a function started, and a hook of `Options.Server`, are not recognised: a `Close` that they wait for ends with its context.
 
+With `Options.WaitForStart` the clock stands until `Start` (`Twin.standing`, under `Twin.mu`). The two goroutines of real time are there from `New` on, and run nothing but functions of `Do` until then, so `Close` has nothing special to do.
+
 The order of one moment is in `twin/task.go` (`order`). In real time a goroutine waits for the next fault that begins or ends (`watch`), as long as there is one, and each call that depends on it looks at the clock first (`passLocked`), so nothing is late for a client.
 
 **A project is a value that does not change** (`program` in `twin/program.go`): where everything is, its start values and the signals. A twin has one, each step has the one that it began with, and another project is another value. It is made and tried on a server of its own before `Twin.mu` is taken, so nothing can go wrong after that.

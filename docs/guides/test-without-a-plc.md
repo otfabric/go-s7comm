@@ -58,7 +58,7 @@ This Go program is the simulated controller, on port 1102 of your own machine:
 	log.Fatal(plc.Server().ListenAndServe(context.Background(), "127.0.0.1:1102"))
 ```
 
-[example_guide_test.go](../../twin/example_guide_test.go) has all of it, with the lines that read the two files: put what is in `Example_forAnyClient` into the `main` of a module of your own, with the imports that it uses, and `go get github.com/otfabric/go-s7comm`. Start it where the two files are. A command that needs no Go comes later ([roadmap](../ROADMAP.md#m3-the-twin)).
+[example_guide_test.go](../../twin/example_guide_test.go) has all of it, with the lines that read the two files: put what is in `Example_forAnyClient` into the `main` of a module of your own, with the imports that it uses, and `go get github.com/otfabric/go-s7comm`. Start it where the two files are. Without Go, the command [`s7commctl serve`](https://github.com/otfabric/s7commctl/blob/main/docs/commands.md#s7commctl-serve) does this with the same two files and a manifest, since s7commctl v0.17.0.
 
 A client in Python, with [python-snap7](https://github.com/gijzelaerr/python-snap7):
 
@@ -106,7 +106,7 @@ In the scenario, at a time that you know. This is the whole file, in place of th
 }
 ```
 
-The times count from the start of the simulated controller. With this file the Python client above has its write refused from 20 to 30 seconds, and waits 2 seconds for each read from 40 to 50 seconds. After a restart the time begins at zero, so that one comes every five minutes, and the other two again after it.
+The times count from `twin.New`, which is the start of the program above; [Start the scenario when your client is there](#start-the-scenario-when-your-client-is-there) has another way. With this file the Python client above has its write refused from 20 to 30 seconds, and waits 2 seconds for each read from 40 to 50 seconds. After a restart the time begins at zero, so that one comes every five minutes, and the other two again after it.
 
 In a test in Go, now. The next write is done, and its answer never comes:
 
@@ -148,6 +148,28 @@ With `Options.Simulated` the clock stands until the test moves it. Thirty second
 Requests of clients have no place in that time. A run is the same each time only when the test waits for its answers before it moves the clock. The delay of a late answer passes in real time, because your program has a real clock.
 
 `Example_withoutAPLC` in the same file is a whole test: a lost answer, and a restart after it.
+
+## Start the scenario when your client is there
+
+On the clock of the wall the scenario begins with `twin.New`. A client that needs ten seconds to connect never sees what happens in the first ten. With `WaitForStart` the clock stands at zero until you call `Start`:
+
+```go
+	plc, err := twin.New(p, m, twin.Options{Scenario: s, WaitForStart: true})
+	if err != nil {
+		log.Fatal(err)
+	}
+	go func() { _ = plc.Server().Serve(ctx, ln) }()
+	if err := c.Connect(ctx); err != nil {
+		log.Fatal(err)
+	}
+	if err := plc.Start(); err != nil { // now is 0s of the scenario
+		log.Fatal(err)
+	}
+```
+
+Before `Start` clients read and write, and get the start values. No signal, no step of a task and no fault comes, also none `"from": "0s"`, and no request counts for `"after"`. `Start` changes no value. It returns an error when the clock runs already, so a test cannot take a later moment for zero. The program is `ExampleTwin_Start` in [example_start_test.go](../../twin/example_start_test.go), and [API.md](../../API.md#a-start-of-its-own) says what each call does before and after.
+
+A test that can move the clock itself does not need this: with `Simulated` nothing happens before the first `Advance`.
 
 ## A simulated restart
 

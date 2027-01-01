@@ -47,6 +47,10 @@
 // Time is that of the clock on the wall, or simulated ([Options].Simulated): then it moves
 // in [Twin.Advance] only, and a scenario has the same values and events in each run.
 //
+// The time zero is [New], so a program that needs a moment before its clients connect loses the
+// first part of a scenario. With [Options].WaitForStart the clock stands at zero until
+// [Twin.Start], and the first step, signal and fault come after it.
+//
 // # Faults
 //
 // [Twin.SetFault], or a scenario, makes things go wrong by name, for a data block, a value, an

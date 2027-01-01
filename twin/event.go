@@ -22,7 +22,8 @@ type Event struct {
 	Err    error  // why, for TaskFailed: what the function of the task returned, as it is
 }
 
-// EventKind says what happened.
+// EventKind says what happened. A later version can have more kinds, so a program passes over
+// one that it does not know. The number of a kind does not change.
 type EventKind int
 
 const (
@@ -55,10 +56,13 @@ const (
 	// CPUStateChanged is another CPU state that the controller shows. Nothing else is
 	// another one: see [Twin.SetCPUState].
 	CPUStateChanged EventKind = 10
+	// ClockStarted is [Twin.Start]. Events with a lower number were before it, and have the
+	// time zero.
+	ClockStarted EventKind = 11
 )
 
 var eventNames = [...]string{BehaviourAssumed: "BehaviourAssumed", TaskFailed: "TaskFailed", StepsMissed: "StepsMissed", FaultBegan: "FaultBegan", FaultHappened: "FaultHappened",
-	FaultEnded: "FaultEnded", SimulatedRestart: "SimulatedRestart", ProjectChanged: "ProjectChanged", NamesMissing: "NamesMissing", CPUStateChanged: "CPUStateChanged"}
+	FaultEnded: "FaultEnded", SimulatedRestart: "SimulatedRestart", ProjectChanged: "ProjectChanged", NamesMissing: "NamesMissing", CPUStateChanged: "CPUStateChanged", ClockStarted: "ClockStarted"}
 
 func (k EventKind) String() string {
 	if k > 0 && int(k) < len(eventNames) {

@@ -48,6 +48,8 @@ var (
 	// ErrBudget: a step took longer than Options.Budget, or than the context of
 	// [Twin.Advance] or [Twin.Do].
 	ErrBudget = errors.New("twin: a step over its time")
+	// ErrStarted: the clock runs already, from an earlier [Twin.Start].
+	ErrStarted = errors.New("twin: started")
 	// ErrBusy: the clock is moved by another call of [Twin.Advance], or a call would wait
 	// for itself.
 	ErrBusy = errors.New("twin: busy")
@@ -89,8 +91,13 @@ type Options struct {
 	// Scenario is behaviour without Go code; nil is none.
 	Scenario *Scenario
 	// Simulated lets time pass in [Twin.Advance] only. Without it the time is that since
-	// [New].
+	// [New], or since [Twin.Start] with WaitForStart.
 	Simulated bool
+	// WaitForStart lets the clock stand at zero until [Twin.Start]. Clients can connect, read
+	// and write before that, and no step of a task, no signal and no fault comes. It is for
+	// real time: with Simulated, [New] returns [ErrOptions], since the clock stands there until
+	// the first Advance.
+	WaitForStart bool
 	// Budget is how long a step can take in real time; 0 is [DefaultBudget]. In simulated
 	// time the context of Advance bounds it.
 	Budget time.Duration
@@ -259,12 +266,14 @@ type Twin struct {
 	made      *maker
 	limits    Limits
 	simulated bool
+	waited    bool // Options.WaitForStart
 	budget    time.Duration
 	ctx       context.Context    // ends with Close
 	cancel    context.CancelFunc // of ctx
 	wake      chan struct{}      // another task has a next step
 	turn      chan struct{}      // another fault begins or ends next, in real time
 	self      func() uint64      // goroutine, or what a test has for it
+	clock     func() time.Time   // what a test has for time.Now, or nil
 
 	// mu guards all that follows, the tasks, the steps and the faults. The server's locks
 	// are taken with mu held, and never mu with one of them. No function of the program runs
@@ -273,6 +282,7 @@ type Twin struct {
 	mu       sync.Mutex
 	has      *program      // that clients see
 	began    time.Time     // the time zero in real time
+	standing bool          // the clock is at zero until Start, and while New runs
 	now      time.Duration // in simulated time
 	until    time.Duration // where Advance goes
 	moving   bool          // Advance runs
@@ -298,11 +308,18 @@ type Twin struct {
 // [project.Project.Layout], for a manifest that does not fit the project, or of package
 // server.
 func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
+	return newTwin(p, m, o, nil)
+}
+
+func newTwin(p *project.Project, m *project.Manifest, o Options, clock func() time.Time) (*Twin, error) {
 	if o.Budget < 0 {
 		return nil, fmt.Errorf("%w: a Budget of %v", ErrOptions, o.Budget)
 	}
 	if o.Budget == 0 {
 		o.Budget = DefaultBudget
+	}
+	if o.Simulated && o.WaitForStart {
+		return nil, fmt.Errorf("%w: WaitForStart is for real time; with Simulated the clock stands until Advance", ErrOptions)
 	}
 	made := newMaker(m, o)
 	has, err := made.first(p, m)
@@ -316,7 +333,7 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 	if err := made.fill(s, has); err != nil {
 		return nil, err
 	}
-	t := &Twin{srv: s, made: made, has: has, limits: made.limits, simulated: o.Simulated, budget: o.Budget, began: time.Now(),
+	t := &Twin{srv: s, made: made, has: has, limits: made.limits, simulated: o.Simulated, waited: o.WaitForStart, standing: true, budget: o.Budget, clock: clock,
 		wake: make(chan struct{}, 1), turn: make(chan struct{}, 1), self: goroutine, closers: map[uint64]bool{}}
 	t.observer = observer{fn: o.Events, most: t.limits.Events}
 	t.ctx, t.cancel = context.WithCancel(context.Background())
@@ -337,6 +354,10 @@ func New(p *project.Project, m *project.Manifest, o Options) (*Twin, error) {
 		t.closed = true
 		t.cancel()
 		return nil, errors.Join(err, s.Close())
+	}
+	if !t.waited {
+		t.standing, t.began = false, t.wall()
+		t.againLocked()
 	}
 	if !t.simulated {
 		t.active += 2
@@ -360,8 +381,48 @@ func (t *Twin) Report() Report {
 	return Report{slices.Clone(r.Omitted), slices.Clone(r.Limited), slices.Clone(r.Unused), slices.Clone(r.Assumed), slices.Clone(r.Missing)}
 }
 
+// Start lets the clock of a twin with Options.WaitForStart run. When it returns nil, that moment
+// is the time zero, and the event [ClockStarted] is the first one of it:
+//
+//   - a fault without From, or with From zero, is there for each request that comes after Start
+//     returned. From, Until and After count from here: requests before it count for no fault;
+//   - the signals and the tasks have their first step now. Start does not wait for it. A call of
+//     [Twin.Do] after Start runs after the steps that are due at zero;
+//   - no value changes. What a client or Do wrote before is still there, until a signal or a step
+//     sets it.
+//
+// Before Start [Twin.Now] is zero. Do, [Twin.SetCPUState], [Twin.ChangeProject] and
+// [Twin.SimulateRestart] do at once what they always do, and the clock stands after them too.
+// [Twin.Every] and [Twin.SetFault] add what begins with Start.
+//
+// A twin starts once. Of several calls, also at the same time, one returns nil. The others
+// return [ErrStarted] and change nothing: their moment is not the time zero. A simulated restart
+// after Start begins again at zero and does not wait for another Start. Without
+// Options.WaitForStart the error matches [ErrOptions], since the clock has run since [New], and
+// after [Twin.Close] it is [ErrClosed]. Start waits for nothing, so it has no context. The
+// functions of Do and Options.Events may call it, and so may a hook of Options.Server.
+func (t *Twin) Start() error {
+	if !t.waited {
+		return fmt.Errorf("%w: only a twin with Options.WaitForStart waits for Start", ErrOptions)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case t.closed:
+		return ErrClosed
+	case !t.standing:
+		return fmt.Errorf("%w: its clock is at %v", ErrStarted, t.nowLocked())
+	}
+	t.standing, t.began = false, t.wall()
+	t.happenedLocked(Event{Kind: ClockStarted, Text: "the clock runs from zero on"})
+	t.againLocked()
+	t.wakeLocked()
+	return nil
+}
+
 // Now returns the time since [New], or since the last simulated restart: where [Twin.Advance]
-// has moved the clock to, or in real time what has passed.
+// has moved the clock to, or in real time what has passed. With Options.WaitForStart it is the
+// time since [Twin.Start], and zero before it.
 func (t *Twin) Now() time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -369,10 +430,18 @@ func (t *Twin) Now() time.Duration {
 }
 
 func (t *Twin) nowLocked() time.Duration {
-	if t.simulated {
-		return t.now
+	if t.simulated || t.standing {
+		return t.now // zero while it stands
 	}
-	return time.Since(t.began)
+	return t.wall().Sub(t.began)
+}
+
+// wall is the clock on the wall.
+func (t *Twin) wall() time.Time {
+	if t.clock != nil {
+		return t.clock()
+	}
+	return time.Now()
 }
 
 // Close ends the twin. No step begins any more, the context of each step that runs ends,
