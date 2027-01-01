@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/otfabric/go-s7comm/model"
 	"github.com/otfabric/go-s7comm/project"
 	"github.com/otfabric/go-s7comm/server"
 	"github.com/otfabric/go-s7comm/twin"
@@ -71,13 +72,64 @@ func TestSlowEvents(t *testing.T) {
 	if err := tw.Flush(t.Context()); err != nil {
 		t.Error(err)
 	}
-	if !slices.Equal(got, []uint64{1, 2, 3, 4}) {
+	// The last failure of a task is there, and of its others the one that waited last is not.
+	if !slices.Equal(got, []uint64{1, 2, 3, 6}) {
 		t.Errorf("events %d", got)
 	}
 	shut(t, tw)
 	if tw.AbandonedCallbacks() != 0 {
 		t.Error("something is left")
 	}
+}
+
+// A program that has to end when a task failed hears of it, however many events came before it
+// and however slow it is. What waits stays bounded: one failure for each task over the limit.
+func TestTaskFailedIsNeverDropped(t *testing.T) {
+	entered, release := make(chan struct{}, 100), make(chan struct{})
+	var got []string
+	tw, _ := moved(t, db("D", "a : Int;"), twin.Options{CPUState: true, Limits: twin.Limits{Events: 2}, Events: func(e twin.Event) {
+		entered <- struct{}{}
+		<-release
+		got = append(got, strings.TrimSpace(fmt.Sprintf("%d %s %s", e.Number, e.Kind, e.Task)))
+	}}, "D")
+	<-entered                                                                                       // it has that of CPUState
+	for _, s := range []model.CPUState{model.CPUStateStop, model.CPUStateRun, model.CPUStateStop} { // 2 to 4, and the last one is too much
+		if err := tw.SetCPUState(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks := map[string]*twin.Task{}
+	for _, name := range []string{"one", "two"} { // 5 and 6
+		tasks[name] = every(t, tw, name, time.Hour, func(*twin.Step) error { return errors.New("no") })
+	}
+	if err := tw.Advance(t.Context(), 0); err == nil {
+		t.Error("no failure")
+	}
+	if n := tw.EventsDropped(); n != 1 {
+		t.Errorf("%d dropped", n)
+	}
+	for range 100 { // 7 to 106, each in the place of the one before it
+		if err := tasks["one"].Start(); err != nil {
+			t.Fatal(err)
+		}
+		_ = tw.Advance(t.Context(), time.Hour)
+	}
+	if n := tw.EventsDropped(); n != 101 {
+		t.Errorf("%d dropped", n)
+	}
+	if err := tw.SetCPUState(model.CPUStateRun); err != nil { // 107 has no place
+		t.Fatal(err)
+	}
+	flushed := make(chan error, 1)
+	go func() { flushed <- tw.Flush(context.Background()) }()
+	close(release)
+	if err := <-flushed; err != nil {
+		t.Error(err)
+	}
+	if want := []string{"1 BehaviourAssumed", "2 CPUStateChanged", "3 CPUStateChanged", "6 TaskFailed two", "106 TaskFailed one"}; !slices.Equal(got, want) || tw.EventsDropped() != 107-5 {
+		t.Errorf("%q, %d dropped, want %q", got, tw.EventsDropped(), want)
+	}
+	shut(t, tw)
 }
 
 func TestEventsThatEndBadly(t *testing.T) {
@@ -611,6 +663,112 @@ func TestFlushWaitsForItsEvents(t *testing.T) {
 		if err := errors.Join(tw.Flush(t.Context()), tw.Close(t.Context())); err != nil {
 			t.Error(err)
 		}
+	})
+}
+
+// Flush does not wait for an event that came after it, also when the last one that it waits for
+// was dropped or gave its place to a later failure. Otherwise a function of Options.Events that
+// waits for the caller of Flush would wait for ever.
+func TestFlushAfterADroppedEvent(t *testing.T) {
+	p, m := read(t, db("D", "a : Int;")), numbered(project.FamilyS71500, "D")
+	for name, c := range map[string]struct {
+		before, after []string // what happens before Flush and after it; the number 1 is that of New
+		until         uint64   // the last event that Flush waits for
+		want          []uint64
+	}{
+		"replaced by a failure":             {[]string{"one"}, []string{"one"}, 2, []uint64{1}},
+		"replaced, and another one is left": {[]string{"one", "two"}, []string{"two"}, 3, []uint64{1, 2}},
+		"replaced in front of another one":  {[]string{"one", "two"}, []string{"one"}, 3, []uint64{1, 3}},
+		"dropped":                           {[]string{"state", "state"}, []string{"one"}, 3, []uint64{1, 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release, flushed := make(chan struct{}), make(chan struct{})
+				var got []uint64 // that Options.Events returned from
+				tw := must(t, p, m, twin.Options{Simulated: true, CPUState: true, Limits: twin.Limits{Events: 1}, Events: func(e twin.Event) {
+					<-release
+					if e.Number > c.until {
+						<-flushed
+					}
+					got = append(got, e.Number)
+				}})
+				synctest.Wait()
+				tasks, state := map[string]*twin.Task{}, model.CPUStateRun
+				happen := func(what []string) {
+					for _, w := range what {
+						var err error
+						switch k := tasks[w]; {
+						case w == "state":
+							state = model.CPUStateRun + model.CPUStateStop - state
+							err = tw.SetCPUState(state)
+						case k == nil:
+							tasks[w] = every(t, tw, w, time.Hour, func(*twin.Step) error { return errors.New("no") })
+						default:
+							err = k.Start()
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						_ = tw.Advance(t.Context(), time.Hour)
+					}
+				}
+				happen(c.before)
+				done := make(chan error, 1)
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					defer cancel()
+					done <- tw.Flush(ctx)
+				}()
+				synctest.Wait()
+				happen(c.after)
+				synctest.Wait()
+				if len(done) > 0 {
+					t.Error("Flush did not wait")
+				}
+				close(release)
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+				synctest.Wait()
+				if !slices.Equal(got, c.want) {
+					t.Errorf("Flush returned after %d, want %d", got, c.want)
+				}
+				close(flushed)
+				shut(t, tw)
+			})
+		})
+	}
+}
+
+// A failure takes the place of an earlier failure of its task, and of nothing else of it.
+func TestAFailureReplacesOnlyAFailure(t *testing.T) {
+	p, m := read(t, db("D", "a : Int;")), numbered(project.FamilyS71500, "D")
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var got []string
+		tw := must(t, p, m, twin.Options{CPUState: true, Limits: twin.Limits{Events: 1}, Events: func(e twin.Event) {
+			<-release
+			got = append(got, fmt.Sprintf("%d %s", e.Number, e.Kind))
+		}})
+		late := false
+		every(t, tw, "k", time.Second, func(*twin.Step) error {
+			if late {
+				return errors.New("no")
+			}
+			late = true
+			time.Sleep(3500 * time.Millisecond)
+			return nil
+		})
+		time.Sleep(time.Minute)
+		close(release)
+		if err := tw.Flush(t.Context()); err != nil {
+			t.Error(err)
+		}
+		same(t, "events", got, []string{"1 BehaviourAssumed", "2 StepsMissed", "3 TaskFailed"})
+		if n := tw.EventsDropped(); n != 0 {
+			t.Errorf("%d dropped", n)
+		}
+		shut(t, tw)
 	})
 }
 

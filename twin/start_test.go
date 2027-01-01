@@ -148,7 +148,7 @@ func TestNothingComesBeforeStart(t *testing.T) {
 			t.Error(tw.Now())
 		}
 		synctest.Wait()
-		same(t, "at zero", happened(t, tw, got), []string{"0s ClockStarted", "0s FaultBegan at 0", "0s FaultBegan nth", "0s FaultBegan stop", "0s CPUStateChanged"})
+		same(t, "at zero", happened(t, tw, got), []string{"0s ClockStarted", "0s FaultBegan stop", "0s CPUStateChanged", "0s FaultBegan at 0", "0s FaultBegan nth"})
 		if b := memory(t, tw, server.AreaDB, 1, 14); !bytes.Equal(b, []byte{0, 100, 0, 9, 0, 3, 0, 4, 0, 5, 0, 60, 0, 70}) {
 			t.Errorf("% x", b)
 		}
@@ -243,7 +243,7 @@ func TestStartErrors(t *testing.T) {
 				}
 			}
 			shut(t, tw)
-			if err := tw.Start(); !errors.Is(err, twin.ErrOptions) {
+			if err := tw.Start(); !errors.Is(err, twin.ErrClosed) || errors.Is(err, twin.ErrOptions) {
 				t.Errorf("without the option, closed: %v", err)
 			}
 		}
@@ -269,6 +269,21 @@ func TestStartErrors(t *testing.T) {
 	})
 	if s := twin.ClockStarted.String(); s != "ClockStarted" {
 		t.Error(s)
+	}
+}
+
+// With simulated time there is no such wait for faults: one from zero is there from New on, and
+// requests count for it before the first Advance. The guide says so.
+func TestSimulatedFaultsFromZeroDoNotWait(t *testing.T) {
+	p, m := read(t, db("D", "a : Int;")), numbered(project.FamilyS71500, "D")
+	tw := must(t, p, m, twin.Options{Simulated: true, Scenario: scenario(t, `{"version": 1, "faults": [{"name": "second", "kind": "refuse", "code": "0x05", "after": 1, "operations": ["read"]}]}`)})
+	defer shut(t, tw)
+	c := dial(t, tw)
+	if _, err := tryRead(t, c, 1, 0, 2); err != nil {
+		t.Errorf("the first read: %v", err)
+	}
+	if _, err := tryRead(t, c, 1, 0, 2); code(err) != 5 || tw.Now() != 0 {
+		t.Errorf("the second read: %v at %s", err, tw.Now())
 	}
 }
 
