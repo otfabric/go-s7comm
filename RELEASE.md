@@ -19,8 +19,11 @@ The exported API is the same, so gorelease would allow a patch. It is a minor re
   - Migration: match with `errors.Is`.
 - **`WriteArea`, `WriteDB`, `WriteBit` and `WriteDBBit` check the number of item return codes.** They send one item. An answer with more codes, all of them success, was a successful write; it is an error now, as in `WriteMulti` and `WriteItems`. An answer that does not parse matches `ErrProtocolFailure` here too.
   - Who notices: nobody is known to. No recorded CPU and no server in the tests of this repository answers so.
-- **The item return code `0x00` in the answer to a write is an unknown outcome** in every call that writes, `WriteItems` included. It is neither the code for success nor one of the error codes that this library knows. Before, it was an error that said nothing about the outcome, and for `WriteItems` the status `refused`. The call ends there and sends nothing more, and the other items of that request are unknown too. Other codes without a name are refusals, as before.
+- **The item return code `0x00` in the answer to a write is an unknown outcome** in every call that writes, `WriteItems` included. It is neither the code for success nor one of the error codes that this library knows. Before, it was an error that said nothing about the outcome, and for `WriteItems` the status `refused`. It is about that item only: the others of the same request are written or refused, as their codes say. The call ends there and sends nothing more. Other codes without a name are refusals, as before.
   - Who notices: nobody is known to, for the same reason.
+- **Generated writes (`typed`): after an answer with the code `0x00` the value is blocked until `Resolve`.** `Writable.Write` returned `OutcomeRefused`, and the next write of that value was sent. Now it returns `OutcomeUnknown`, and the same `Writer` sends no write of that value any more: each one is `OutcomeNotSent` with `typed.ErrUnresolved`. Every other answer that cannot be used did this before, as did a write without an answer.
+  - Who notices: a program that writes with generated code to a controller that answers so, of which none is known.
+  - Migration: handle `OutcomeUnknown` if you do not yet. Read the value back, decide whether it was written, and call `Writer.Resolve` with the name of the value. Do not call it without looking.
 
 ### Fixed
 
@@ -34,6 +37,8 @@ The exported API is the same, so gorelease would allow a patch. It is a minor re
 
 ### Tests
 
+- Generated writes against the server of this repository, with 14 answers that cannot be used and 3 refusals in place of its own: the outcome, that nothing more is sent for that value before `Resolve`, and that other values are written.
+- Answers to a write that are damaged at random: what each call says of each item is compared with what the format says.
 - Each call that writes, with 16 answers that cannot be used and 5 refusals, and the same for the second part of a write in several requests: what the error matches, its text, that one request is sent, and that the next write on the session works. The same answers to a read never match `ErrOutcomeUnknown`.
 
 ### Dependants

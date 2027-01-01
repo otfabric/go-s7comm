@@ -150,7 +150,7 @@ var ErrOutcomeUnknown = errors.New("outcome unknown: the write request was sent,
 ErrOutcomeUnknown is matched (errors.Is), besides the error that says what happened, by every error of a write (WriteArea, WriteBit, WriteMulti, WriteItems, and the other calls that send Write Var) after its request was sent, unless the PLC clearly refused it. The PLC may have applied the write, or not: the client cannot know, and sends nothing again. Two things lead to it:
 
   - No answer was read: the context ended, WithRequestTimeout passed, or the transport failed. The session ends, see Connect.
-  - An answer came that cannot be used: it has another PDU reference or message type, is cut or too long, does not parse, or has another number of item return codes than the request has items, or the code 0x00, which is neither success nor an error. The error matches ErrProtocolFailure too, and the session stays open.
+  - An answer came that cannot be used: it has another PDU reference or message type, is cut or too long, does not parse, or has another number of item return codes than the request has items. Or it has the code 0x00 for an item, which is neither success nor an error: that is about this item only, and the others of the request are written or refused, as their codes say. The error matches ErrProtocolFailure too, and the session stays open. WriteMulti and WriteItems send nothing more after it.
 
 A write that the PLC refused, in the header of its answer or with an item return code, does not match it, and neither does one that was not sent. For a write in several requests it is about the request in flight: those before it were written. WriteMulti gives the error to the items after that request too, which were not sent; WriteItems tells them apart.
 
@@ -484,7 +484,7 @@ func (c *Client) WriteItems(ctx context.Context, items []ItemWrite) ([]WriteResu
 
 WriteItems writes typed items in order, packed into Write Var requests of at most 20 items within the negotiated PDU. An item too large for one request is written in several, cut between elements, and ends at its first refused part.
 
-It returns one result per item, in order. An item that the PLC refuses does not stop the others; neither does a request refused as a whole. After a failure of the transport, the end of ctx or an answer that does not match its request nothing more is sent: the call returns that error, the items of the request in flight are unknown, and those after it not-sent. Nothing is written twice. An invalid item returns a \*ValidationError and sends nothing.
+It returns one result per item, in order. An item that the PLC refuses does not stop the others; neither does a request refused as a whole. After a failure of the transport, the end of ctx or an answer that does not match its request nothing more is sent: the call returns that error, the items of the request in flight are unknown, and those after it not-sent. When that answer has a clear code for some of its items, these are written or refused. Nothing is written twice. An invalid item returns a \*ValidationError and sends nothing.
 
 #### func (Client) WriteMulti
 
@@ -492,7 +492,7 @@ It returns one result per item, in order. An item that the PLC refuses does not 
 func (c *Client) WriteMulti(ctx context.Context, items []WriteItem) ([]error, error)
 ```
 
-WriteMulti writes several areas, packing as many items as fit the negotiated PDU into one Write Var request, at most 20 items each. An item too large for one request is written alone, chunked as WriteArea writes it; one with no data is not sent. It returns one error per item, in order: nil when written, the item's return code as an error (ReturnCodeError) when the PLC refused it. An invalid item returns an error and writes nothing. A transport failure, the end of ctx or an answer that cannot be used returns that error, and every item not written yet carries it too. When it matches ErrOutcomeUnknown, the items of the request in flight may have been written, and those after it were not sent.
+WriteMulti writes several areas, packing as many items as fit the negotiated PDU into one Write Var request, at most 20 items each. An item too large for one request is written alone, chunked as WriteArea writes it; one with no data is not sent. It returns one error per item, in order: nil when written, the item's return code as an error (ReturnCodeError) when the PLC refused it. An invalid item returns an error and writes nothing. A transport failure, the end of ctx or an answer that cannot be used returns that error, and every item without an outcome carries it too. When it matches ErrOutcomeUnknown, the items of the request in flight that carry it may have been written, and those after it were not sent. An item for which that answer has a clear code keeps it: nil or the refusal.
 
 ### type CompareReadCandidate
 

@@ -165,13 +165,15 @@ func (b *browser) beside(k kindOf, id uint32, refusal error) error {
 func (b *browser) askAll(ctx context.Context, k kindOf) error {
 	have, in := &b.asked[k], containers[k]
 	have.done = true
-	b.whole = in.limit
+	// What is too large is noted when it is found, and not after the reply: ctx may end
+	// before that, and the next call has to know.
+	b.whole, b.over = in.limit, func() { b.s.tooLarge(k, errCut) }
 	objects, err := b.explore(ctx, in.id, in.attrs...)
-	b.whole = 0
+	b.whole, b.over = 0, nil
 	if err == nil {
 		have.all, err = inside(objects, k)
 	}
-	b.s.log.Debug("s7commplus: asked for all at once, because the CPU refused one", "what", in.what, "found", len(have.all), "error", err)
+	b.s.log.Debug("s7commplus: asked for all at once", "what", in.what, "found", len(have.all), "error", err)
 	switch {
 	case err == nil:
 	case !b.goesOn(err):

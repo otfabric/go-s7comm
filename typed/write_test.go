@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"slices"
@@ -80,6 +81,34 @@ type wireTap struct {
 type tap struct {
 	writes, all atomic.Int32
 	lose        atomic.Bool // cut the connection after the write was sent
+
+	// another, when it is set, makes another answer of the S7 message that answers a
+	// write. received is what is left of the last frame: only Read uses it.
+	another  atomic.Pointer[func([]byte) []byte]
+	received []byte
+}
+
+// Read gives what the controller sent, frame by frame.
+func (w wireTap) Read(b []byte) (int, error) {
+	if len(w.tap.received) == 0 {
+		frame := make([]byte, 4)
+		if _, err := io.ReadFull(w.Conn, frame); err != nil {
+			return 0, err
+		}
+		frame = append(frame, make([]byte, int(binary.BigEndian.Uint16(frame[2:]))-4)...)
+		if _, err := io.ReadFull(w.Conn, frame[4:]); err != nil {
+			return 0, err
+		}
+		change := w.tap.another.Load()
+		if change != nil && len(frame) > 19 && frame[8] == byte(wire.ROSCTRAckData) && frame[19] == wire.FuncWriteVar {
+			frame = append(frame[:7], (*change)(frame[7:])...)
+			binary.BigEndian.PutUint16(frame[2:], uint16(len(frame)))
+		}
+		w.tap.received = frame
+	}
+	n := copy(b, w.tap.received)
+	w.tap.received = w.tap.received[n:]
+	return n, nil
 }
 
 // A frame has TPKT (4), COTP DT (3), the S7 header (10) and the function.
@@ -426,6 +455,90 @@ func TestWriteUnknown(t *testing.T) {
 	refused(t, "after Resolve of another one", p, wr, set, 1, typed.ErrUnresolved)
 	wr.Resolve(set.Name())
 	written(t, p, wr, set, 2, 0, []byte{0x40, 0, 0, 0}, 0xFF)
+}
+
+// The controller carries the write out, and its answer says nothing about that. The
+// outcome is unknown, as when no answer came, and the next write of this value is not
+// sent until somebody has looked and says so. An S7 answer to a write has its reference
+// at 4, the lengths of its two parts at 6 and 8, the error at 10, then the function, the
+// number of items and a code for each.
+func TestWriteAnswerThatCannotBeUsed(t *testing.T) {
+	for name, another := range map[string]func([]byte) []byte{
+		"another reference":              func(b []byte) []byte { b[5]++; return b },
+		"a refusal of another reference": func(b []byte) []byte { b[5]++; b[10] = 0x81; return b },
+		"longer than the PDU":            func(b []byte) []byte { return append(b, make([]byte, 480)...) },
+		"a cut header":                   func(b []byte) []byte { return b[:11] },
+		"another protocol":               func(b []byte) []byte { b[0] = 0x33; return b },
+		"a cut code":                     func(b []byte) []byte { return b[:14] },
+		"a job":                          func(b []byte) []byte { b[1] = byte(wire.ROSCTRJob); return b },
+		"user data":                      func(b []byte) []byte { b[1] = byte(wire.ROSCTRUserdata); return b },
+		"another function":               func(b []byte) []byte { b[12] = wire.FuncReadVar; return b },
+		"no parameters":                  func(b []byte) []byte { b[7] = 0; return append(b[:12], b[14]) },
+		"no items":                       func(b []byte) []byte { b[9], b[13] = 0, 0; return b[:14] },
+		"fewer codes than it says":       func(b []byte) []byte { b[9] = 0; return b[:14] },
+		"one code more":                  func(b []byte) []byte { b[9], b[13] = 2, 2; return append(b, wire.RetCodeSuccess) },
+		"a code that is no result":       func(b []byte) []byte { b[14] = 0; return b },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := sim(t, false)
+			wr := typed.NewWriter(p.c, always)
+			changed := 0
+			answer := func(b []byte) []byte {
+				if changed++; len(b) != 15 || b[9] != 1 || b[14] != wire.RetCodeSuccess {
+					t.Errorf("the controller answered % x, want that it was written", b)
+				}
+				return another(b)
+			}
+			p.tap.another.Store(&answer)
+			outcome, err := set.Write(t.Context(), wr, 1)
+			if outcome != typed.OutcomeUnknown || !errors.Is(err, client.ErrOutcomeUnknown) || !errors.Is(err, client.ErrProtocolFailure) {
+				t.Fatalf("%s, %v", outcome, err)
+			}
+			if sent := p.tap.writes.Load(); sent != 1 || changed != 1 {
+				t.Fatalf("%d writes, %d answers", sent, changed)
+			}
+			p.tap.another.Store(nil)
+
+			// Nothing is sent for this value. Another one is written, on the same session.
+			all := p.tap.all.Load()
+			refused(t, "the same value again", p, wr, set, 1, typed.ErrUnresolved)
+			refused(t, "another value", p, wr, set, 2, typed.ErrUnresolved)
+			if n := p.tap.all.Load() - all; n != 0 || !slices.Equal(wr.Unresolved(), []string{"Valve.Set"}) {
+				t.Errorf("%d requests, unresolved %v", n, wr.Unresolved())
+			}
+			written(t, p, wr, high, 5, 8, []byte{0, 5}, 0xFF)
+
+			// What a program has to do: read back, and then Resolve.
+			if got, err := set.ReadOnly().Read(t.Context(), p.c); err != nil || got != 1 {
+				t.Errorf("read back %v, %v: the controller did carry it out", got, err)
+			}
+			refused(t, "after reading back alone", p, wr, set, 2, typed.ErrUnresolved)
+			wr.Resolve(set.Name())
+			written(t, p, wr, set, 2, 0, []byte{0x40, 0, 0, 0}, 0xFF)
+		})
+	}
+}
+
+// A clear refusal is no unknown outcome, in whichever way it comes: the next write is
+// sent.
+func TestWriteAnswerThatRefuses(t *testing.T) {
+	for name, another := range map[string]func([]byte) []byte{
+		"error in the header": func(b []byte) []byte { b[10], b[11] = 0x81, 0x04; return b },
+		"item code":           func(b []byte) []byte { b[14] = wire.RetCodeAccessFault; return b },
+		"code without a name": func(b []byte) []byte { b[14] = 0x42; return b },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := sim(t, false)
+			wr := typed.NewWriter(p.c, always)
+			p.tap.another.Store(&another)
+			outcome, err := set.Write(t.Context(), wr, 1)
+			if _, ok := errors.AsType[*wire.S7Error](err); outcome != typed.OutcomeRefused || !ok || errors.Is(err, client.ErrOutcomeUnknown) || len(wr.Unresolved()) != 0 {
+				t.Fatalf("%s, %v, unresolved %v", outcome, err, wr.Unresolved())
+			}
+			p.tap.another.Store(nil)
+			written(t, p, wr, set, 2, 0, []byte{0x40, 0, 0, 0}, 0xFF)
+		})
+	}
 }
 
 // What ErrUnresolved does not do: only the Writer that sent the write knows of it.

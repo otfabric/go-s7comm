@@ -112,6 +112,54 @@ func TestReaderEventBetweenFragments(t *testing.T) {
 	}
 }
 
+// fragments is a stream of one message of length octets in large fragments. It counts
+// what was read of it.
+type fragments struct {
+	length, read int
+	frame        []byte
+}
+
+func (f *fragments) Read(b []byte) (int, error) {
+	if len(f.frame) == 0 {
+		n := min(f.length, 0xFFFF)
+		f.length -= n
+		f.frame = append([]byte{protocolID, Version2, byte(n >> 8), byte(n)}, make([]byte, n)...)
+	}
+	n := copy(b, f.frame)
+	f.frame = f.frame[n:]
+	f.read += n
+	return n, nil
+}
+
+// Passing over has an end: a message that is larger than MaxPassed is an error, however
+// much of it there is, and so is every one over the limit after PassNoMore.
+func TestReaderPassesNoFurther(t *testing.T) {
+	in := &fragments{length: MaxPassed}
+	r, found := NewReader(in, 40), 0
+	r.SetLimit(40, func() { found++ })
+	if m, err := r.Next(); err != nil || !m.Cut || found != 1 || in.length != 0 {
+		t.Errorf("a message of MaxPassed octets: cut %v, %v; told %d times", m.Cut, err, found)
+	}
+	in.length = 1 << 40
+	in.read = 0
+	if _, err := r.Next(); !errors.Is(err, ErrLimit) || found != 2 || in.read > MaxPassed+headerSize*(MaxPassed/0xFFFF+2) {
+		t.Errorf("a message without an end: %v after %d octets; told %d times", err, in.read, found)
+	}
+
+	in = &fragments{length: 1 << 40}
+	r = NewReader(in, 40)
+	r.SetLimit(40, r.PassNoMore) // while it is passed over
+	if _, err := r.Next(); !errors.Is(err, ErrLimit) || in.read > headerSize+keptOfCut {
+		t.Errorf("after PassNoMore: %v after %d octets", err, in.read)
+	}
+	r = NewReader(&fragments{length: 40}, 40)
+	r.SetLimit(40, func() {})
+	r.PassNoMore()
+	if m, err := r.Next(); err != nil || m.Cut || len(m.Data) != 40 {
+		t.Errorf("a message within the limit after PassNoMore: %v", err)
+	}
+}
+
 // A message over the limit that is to be passed over is no error. The messages before and
 // behind it, and an event inside it, come as they are.
 func TestReaderPassesOver(t *testing.T) {
@@ -130,7 +178,7 @@ func TestReaderPassesOver(t *testing.T) {
 				in = iotest.OneByteReader(in)
 			}
 			r := NewReader(in, 40)
-			r.SetLimit(40, true)
+			r.SetLimit(40, func() {})
 			var got []Message
 			for range 3 {
 				m, err := r.Next()
@@ -153,7 +201,7 @@ func TestReaderPassesOver(t *testing.T) {
 			if strings.Trim(hex.EncodeToString(got[1].Data), "ab") != "" {
 				t.Errorf("%s: %x", name, got[1].Data)
 			}
-			r.SetLimit(40, false)
+			r.SetLimit(40, nil)
 			if _, err := r.Next(); !errors.Is(err, ErrLimit) {
 				t.Errorf("%s: then %v", name, err)
 			}
@@ -170,7 +218,7 @@ func TestReaderPassesOver(t *testing.T) {
 		"something else inside":            {"7202 005a " + head + "0000 0000", ErrMalformed},
 	} {
 		r := NewReader(bytes.NewReader(unhex(t, tt.in)), 40)
-		r.SetLimit(40, true)
+		r.SetLimit(40, func() {})
 		if _, err := r.Next(); !errors.Is(err, tt.want) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -541,8 +589,10 @@ func FuzzReader(f *testing.F) {
 		const limit = 1000
 		whole, single := NewReader(bytes.NewReader(in), limit), NewReader(iotest.OneByteReader(bytes.NewReader(in)), limit)
 		pass := len(in)%2 == 0
-		whole.SetLimit(limit, pass)
-		single.SetLimit(limit, pass)
+		if pass {
+			whole.SetLimit(limit, func() {})
+			single.SetLimit(limit, func() {})
+		}
 		total := 0
 		for {
 			a, errA := whole.Next()

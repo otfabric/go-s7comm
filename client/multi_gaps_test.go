@@ -76,7 +76,7 @@ func TestEncoderRefusalsSendNothing(t *testing.T) {
 	if err := c.readGroup(context.Background(), []model.Address{bad}, []int{0}, make([]*ReadResult, 1)); !errors.Is(err, wire.ErrOutOfRange) {
 		t.Errorf("readGroup: %v, want ErrOutOfRange", err)
 	}
-	if err := c.writeGroup(context.Background(), []WriteItem{{Addr: bad, Data: []byte{1}}}, []int{0}, make([]error, 1)); !errors.Is(err, wire.ErrOutOfRange) {
+	if _, err := c.writeGroup(context.Background(), []WriteItem{{Addr: bad, Data: []byte{1}}}, []int{0}); !errors.Is(err, wire.ErrOutOfRange) {
 		t.Errorf("writeGroup: %v, want ErrOutOfRange", err)
 	}
 }

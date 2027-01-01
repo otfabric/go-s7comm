@@ -3,16 +3,20 @@
 package plus
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-s7comm/plus/internal/wire"
 )
@@ -544,6 +548,219 @@ func TestTogetherTooLarge(t *testing.T) {
 		if log := p.requests(); slices.Contains(log, all) != (round == 0) {
 			t.Errorf("%d: %q", round, log)
 		}
+	}
+}
+
+// byParts is the payload, from plant.answered, for which sending gives the reply.
+const byParts = "by parts"
+
+// sending serves p. In place of byParts it sends a reply that begins like one and then
+// has more: the length of each further fragment, or 0 for the end. more gets what was
+// sent before.
+func sending(p *plant, more func(sent int) int) func(*cpu) {
+	return func(c *cpu) {
+		for {
+			r, err := c.read()
+			if err != nil {
+				return
+			}
+			answer := p.answer(r)
+			if answer != byParts {
+				c.reply(r, answer)
+				continue
+			}
+			begin := message(r.version, r.function, r.sequence, "00")
+			if _, err := c.stream.Write(begin[:len(begin)-4]); err != nil {
+				return
+			}
+			for sent, n := 0, 1; n > 0; sent += n {
+				n = more(sent)
+				if _, err := c.stream.Write(append([]byte{0x72, r.version, byte(n >> 8), byte(n)}, make([]byte, n)...)); err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+// foundTooLarge waits until the session has found out that all types are too large.
+func foundTooLarge(s *Session) {
+	for s.way(ofTypes) != alone {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A reply for all types that never ends is not read for as long as it comes: neither
+// when the call waits for it, nor after the end of its ctx. The session ends then, and
+// Err says why. Close does not wait for it at all.
+func TestTogetherWithoutAnEnd(t *testing.T) {
+	const pause = maxTypesMessage + 1<<20
+	refusesOne := func() *plant {
+		p := twoBlocks()
+		p.answered = func(request, payload string) string {
+			switch request {
+			case "92000002":
+				return refused
+			case all:
+				return byParts
+			}
+			return payload
+		}
+		return p
+	}
+	checkEnd := func(t *testing.T, s *Session, sent *atomic.Int64) {
+		t.Helper()
+		if err := s.Err(); !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "message of more than 67108864 octets, and no end of it") {
+			t.Errorf("the session: %v", err)
+		}
+		// The fragment in flight is not counted. What is over MaxPassed was in the
+		// buffers between the two.
+		if n := sent.Load(); n < wire.MaxPassed-60000 || n > 2*wire.MaxPassed {
+			t.Errorf("%d octets were sent", n)
+		}
+	}
+	t.Run("the call waits", func(t *testing.T) {
+		var total atomic.Int64
+		s := opened(t, slow(), sending(refusesOne(), func(sent int) int { total.Store(int64(sent)); return 60000 }))
+		program, err := s.Browse(t.Context())
+		if program != nil || !errors.Is(err, ErrLimit) || !isRefusal(err) {
+			t.Errorf("%+v, %v", program, err)
+		}
+		checkEnd(t, s, &total)
+	})
+	t.Run("ctx is over", func(t *testing.T) {
+		var total atomic.Int64
+		returned := make(chan struct{})
+		s := opened(t, slow(), sending(refusesOne(), func(sent int) int {
+			if total.Store(int64(sent)); sent > pause {
+				<-returned
+			}
+			return 60000
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() { foundTooLarge(s); cancel() }()
+		program, err := s.Browse(ctx)
+		if program != nil || !errors.Is(err, context.Canceled) || s.Err() != nil {
+			t.Errorf("%+v, %v; the session: %v", program, err, s.Err())
+		}
+		close(returned)
+		<-s.Done()
+		checkEnd(t, s, &total)
+	})
+	t.Run("Close", func(t *testing.T) {
+		s := opened(t, slow(), sending(refusesOne(), func(sent int) int { // never as much as MaxPassed
+			if sent > pause {
+				time.Sleep(time.Millisecond)
+				return 1
+			}
+			return 60000
+		}))
+		browsed := make(chan error, 1)
+		go func() {
+			_, err := s.Browse(context.Background())
+			browsed <- err
+		}()
+		foundTooLarge(s)
+		start := time.Now()
+		_ = s.Close()
+		if took := time.Since(start); took > slow().CloseTimeout/2 {
+			t.Errorf("Close took %v", took)
+		}
+		if err := <-browsed; !errors.Is(err, ErrClosed) || !errors.Is(s.Err(), ErrClosed) {
+			t.Errorf("Browse: %v; the session: %v", err, s.Err())
+		}
+	})
+}
+
+// ctx ends while the reply for all types arrives, before or after it is known that it is
+// too large. The next call does not ask for it again, and has what comes by an id.
+func TestTogetherTooLargeIsRemembered(t *testing.T) {
+	for _, known := range []bool{false, true} { // that the types come together
+		for _, at := range []int{1 << 20, maxTypesMessage + 1<<20} {
+			t.Run(fmt.Sprintf("known %v, after %d MiB", known, at>>20), func(t *testing.T) {
+				p := twoBlocks()
+				p.together = known
+				arrived, returned := make(chan struct{}), make(chan struct{})
+				s := opened(t, slow(), sending(p, func(sent int) int {
+					if sent > at && sent <= at+60000 {
+						close(arrived)
+						<-returned
+					}
+					if sent > maxTypesMessage+2<<20 {
+						return 0
+					}
+					return 60000
+				}))
+				if known {
+					if _, err := s.Browse(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p.change(func() {
+					p.answered = func(request, payload string) string {
+						switch request {
+						case "92000002":
+							return refused
+						case all:
+							return byParts
+						}
+						return payload
+					}
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go func() {
+					<-arrived
+					if at > maxTypesMessage {
+						foundTooLarge(s)
+					}
+					cancel()
+				}()
+				if program, err := s.Browse(ctx); program != nil || !errors.Is(err, context.Canceled) || s.Err() != nil {
+					t.Fatalf("%+v, %v; the session: %v", program, err, s.Err())
+				}
+				if log := p.requests(); log[len(log)-1] != all {
+					t.Fatalf("%q", log)
+				}
+				close(returned)
+				for range 2 {
+					got, err := s.Browse(t.Context())
+					if err != nil || s.Err() != nil {
+						t.Fatalf("%v; the session: %v", err, s.Err())
+					}
+					if log := p.requests(); slices.Contains(log, all) {
+						t.Errorf("asked again: %q", log)
+					}
+					if (got.Blocks[0].Type == nil) != known { // this one comes by its id, when any does
+						t.Errorf("%+v", got.Blocks[0])
+					}
+					if err := got.Blocks[1].Err; !isRefusal(err) || !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "for all types") {
+						t.Error(err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// What the log says of the request for all types is true whether the CPU refused one
+// before or not.
+func TestTogetherIsLogged(t *testing.T) {
+	p := twoBlocks()
+	p.together = true
+	var out bytes.Buffer
+	cfg := slow()
+	cfg.Logger = slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	s := opened(t, cfg, p.serve)
+	for range 2 {
+		if _, err := s.Browse(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Close()
+	if text := out.String(); strings.Count(text, "asked for all at once\"") != 2 || strings.Contains(text, "refused") {
+		t.Error(text)
 	}
 }
 

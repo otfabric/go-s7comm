@@ -480,7 +480,7 @@ func (s *Session) receive(m wire.Message) error {
 	s.pending = nil
 	abandoned := x != nil && x.abandoned
 	s.mu.Unlock()
-	s.in.SetLimit(maxMessage, false)
+	s.in.SetLimit(maxMessage, nil)
 	if x == nil || x.sequence != reply.Sequence {
 		return fmt.Errorf("%w: reply to %s, number %d, that nothing waits for", ErrProtocol, reply.Function, reply.Sequence)
 	}
@@ -547,9 +547,11 @@ func (s *Session) Err() error {
 //
 // Close asks the CPU to delete the session, closes the connection and waits
 // until nothing of the session runs any more. It takes at most
-// Config.CloseTimeout. Whether the CPU did delete the session is only logged:
-// the connection is closed in any case. A session that was not deleted may
-// keep its place in the CPU until the CPU notices that the connection is gone.
+// Config.CloseTimeout. It does not wait for the end of a reply that is too large to
+// be used: then it only closes the connection. Whether the CPU did delete the session
+// is only logged: the connection is closed in any case. A session that was not
+// deleted may keep its place in the CPU until the CPU notices that the connection is
+// gone.
 //
 // Close returns nil. It may be called more than once, also when the session
 // has already ended: every call returns after the session is closed.
@@ -562,6 +564,7 @@ func (s *Session) Close() error {
 		limit := time.AfterFunc(s.closeTimeout, func() { _ = s.transport.Close() })
 		defer limit.Stop()
 		if s.id != 0 && s.Err() == nil {
+			s.in.PassNoMore() // the turn would come after a reply that nobody wants
 			// The number is the first one of the counter for requests that
 			// change something, as S7CommPlusDriver counts.
 			_, _, err := s.request(context.Background(), wire.FuncDeleteObject, wire.Version2, func(seq uint16) []byte {

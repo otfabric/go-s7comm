@@ -22,7 +22,8 @@ const (
 	maxBrowseMessage = 4 << 20
 	// maxTypesMessage is the one for all types in one reply, which grows with the
 	// program. It is that of s7commplus-python. A reply over it is passed over, and the
-	// session goes on.
+	// session goes on, unless it has more than wire.MaxPassed octets. That is as much as
+	// maxBrowseOctets: a program whose types take more is too large for Browse in any way.
 	maxTypesMessage = 16 << 20
 )
 
@@ -278,7 +279,8 @@ type browser struct {
 	given   given
 	octets  int
 	members int
-	whole   int // the limit of a request for all of a kind, or 0
+	over    func() // set for a request for all of a kind; is called when its reply is over the limit
+	whole   int    // that limit
 
 	asked [kindsOf]asked
 	login *bool // the answer of needsLogin
@@ -703,8 +705,8 @@ func (b *browser) read(ctx context.Context, f wire.Function, build func(seq uint
 
 // send is read for a reply that is of use with a return value other than 0.
 func (b *browser) send(ctx context.Context, f wire.Function, build func(seq uint16, session, integrity uint32) []byte) ([]byte, wire.ReturnValue, error) {
-	s, limit, pass := b.s, maxBrowseMessage, b.whole > 0
-	if pass {
+	s, limit, over := b.s, maxBrowseMessage, b.over
+	if over != nil {
 		limit = b.whole
 	}
 	s.mu.Lock()
@@ -714,11 +716,11 @@ func (b *browser) send(ctx context.Context, f wire.Function, build func(seq uint
 		return nil, 0, ErrClosed
 	}
 	payload, value, err := s.request(ctx, f, wire.Version2, func(seq uint16) []byte {
-		s.in.SetLimit(limit, pass)
+		s.in.SetLimit(limit, over)
 		s.reads++ // the first number is 1, as S7CommPlusDriver counts
 		return build(seq, s.id, s.reads)
 	})
-	if pass {
+	if over != nil {
 		return payload, value, err // it has a limit of its own, and comes once in a call
 	}
 	if b.octets += len(payload); b.octets > maxBrowseOctets {

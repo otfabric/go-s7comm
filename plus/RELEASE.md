@@ -17,11 +17,13 @@ A CPU that refuses to give a single type is browsed and read now. The API is the
 ### What may look different
 
 - **A CPU that answers for single types gets the same requests,** but the types of the data blocks come before those of the areas. Only when it refuses the first type are there two more, whatever the size of the program: for the access level, and for all types. In `Read` a third is possible, for the list of the blocks.
-- **No type is lost that v0.1.1 gave.** A CPU that gives some types by their ids and refuses others, of which none is known, gives the same ones and those of the reply for all. That reply may be missing, unreadable or over its limit of 16 MiB: the session goes on.
-- **That reply takes its time.** A `ctx` that was just long enough for a CPU that refuses its first type can end in it. Two CPUs took 0.2 and 1.4 s for 25,000 octets, a contributor of s7commplus-python [reports](https://github.com/gijzelaerr/s7commplus-python/issues/330).
+- **No type is lost that v0.1.1 gave.** A CPU that gives some types by their ids and refuses others, of which none is known, gives the same ones and those of the reply for all. That reply may be refused, unreadable or over its limit of 16 MiB: the session goes on.
+- **That reply takes its time.** A `ctx` that was just long enough for a CPU that refuses its first type can end in it. Two CPUs took 0.2 and 1.4 s for 25,000 octets, a contributor of s7commplus-python [reports](https://github.com/gijzelaerr/s7commplus-python/issues/330). At those speeds the largest reply that is used, 16 MiB, takes 2 and 15 minutes.
+- **A CPU that refuses a single type, and hangs up on the request for all types or does not answer it, gives no `Program` now.** v0.1.1 did not send that request: it gave a `Program` in which the types have errors, and the session went on. None is known that does this.
 - **The access level can be asked for earlier:** after the first refused type or block, and not only when nothing else came. After a refusal at `AccessNone` nothing is asked in another way, and the errors are the same.
 - **When `ctx` or the session ends during that earlier request, `Browse` gives no `Program`,** and `Read` no results, as when they end at any other request before the last one.
-- **A reply with all types may have 16 MiB.** From such a CPU every `Read` takes all types of the program, so poll it with a long interval or not at all.
+- **A reply with all types may have 16 MiB.** From such a CPU every `Read` takes all types of the program, so poll it with a long interval or not at all. A larger one is read and dropped, and the session does not ask for it again, also when `ctx` ended meanwhile. **With more than 64 MiB it ends the session** with `ErrLimit`, whether a call waits for it or not, so that a reply without an end is not read for ever.
+- **`Close` does not wait for a reply that is being dropped.** It closes the connection then, without asking the CPU to delete the session.
 
 ### Documentation
 

@@ -37,9 +37,11 @@ var ErrClosed = errors.New("client closed")
 //     transport failed. The session ends, see Connect.
 //   - An answer came that cannot be used: it has another PDU reference or message
 //     type, is cut or too long, does not parse, or has another number of item
-//     return codes than the request has items, or the code 0x00, which is neither
-//     success nor an error. The error matches ErrProtocolFailure too, and the
-//     session stays open.
+//     return codes than the request has items. Or it has the code 0x00 for an item,
+//     which is neither success nor an error: that is about this item only, and the
+//     others of the request are written or refused, as their codes say. The error
+//     matches ErrProtocolFailure too, and the session stays open. WriteMulti and
+//     WriteItems send nothing more after it.
 //
 // A write that the PLC refused, in the header of its answer or with an item
 // return code, does not match it, and neither does one that was not sent. For a

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/otfabric/go-s7comm/model"
 	"github.com/otfabric/go-s7comm/wire"
@@ -200,9 +199,10 @@ type WriteItem struct {
 // returns one error per item, in order: nil when written, the item's return
 // code as an error (ReturnCodeError) when the PLC refused it. An invalid item
 // returns an error and writes nothing. A transport failure, the end of ctx or an
-// answer that cannot be used returns that error, and every item not written yet
+// answer that cannot be used returns that error, and every item without an outcome
 // carries it too. When it matches ErrOutcomeUnknown, the items of the request in
-// flight may have been written, and those after it were not sent.
+// flight that carry it may have been written, and those after it were not sent. An
+// item for which that answer has a clear code keeps it: nil or the refusal.
 func (c *Client) WriteMulti(ctx context.Context, items []WriteItem) ([]error, error) {
 	for i, it := range items {
 		if err := validateAddress(it.Addr); err != nil {
@@ -251,8 +251,19 @@ func (c *Client) WriteMulti(ctx context.Context, items []WriteItem) ([]error, er
 			}
 		}
 		first = false
-		if err := c.writeGroup(ctx, items, g, out); err != nil {
+		codes, err := c.writeGroup(ctx, items, g)
+		if err != nil {
 			return failWrites(out, g[0], err), err
+		}
+		var unknown error
+		for k, i := range g {
+			out[i] = writeCodeError(codes[k])
+			if unknown == nil && errors.Is(out[i], ErrOutcomeUnknown) {
+				unknown = out[i]
+			}
+		}
+		if unknown != nil { // the other items of the request keep what the PLC said of them
+			return failWrites(out, g[len(g)-1]+1, unknown), unknown
 		}
 	}
 	return out, nil
@@ -288,9 +299,9 @@ func planWriteGroups(items []WriteItem, pduSize int) [][]int {
 	return groups
 }
 
-// writeGroup sends one Write Var request for the items g and sets their
-// errors. A non-nil error fails the whole request.
-func (c *Client) writeGroup(ctx context.Context, items []WriteItem, g []int, out []error) error {
+// writeGroup sends one Write Var request for the items g and returns their item
+// return codes. An error is about the whole request.
+func (c *Client) writeGroup(ctx context.Context, items []WriteItem, g []int) ([]byte, error) {
 	wi := make([]wire.WriteVarItem, len(g))
 	for k, i := range g {
 		a := items[i].Addr
@@ -302,39 +313,40 @@ func (c *Client) writeGroup(ctx context.Context, items []WriteItem, g []int, out
 	ref := c.nextPDURef()
 	req, err := wire.EncodeWriteVarItemsRequest(ref, wi)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	param, data, err := c.sendReceive(ctx, req, ref)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	codes, err := writeItemCodes(param, data, len(g))
-	if err != nil {
-		return err
-	}
-	for k, i := range g {
-		out[i] = wire.ReturnCodeError(codes[k])
-	}
-	return nil
+	return writeItemCodes(param, data, len(g))
 }
 
 // writeItemCodes returns the item return codes of the answer to a Write Var
-// request with n items. An answer that does not say for each item whether it was
-// written is an error that matches ErrProtocolFailure and ErrOutcomeUnknown:
-// another number of codes, or a code 0x00, which is not in the protocol's list of
-// results (wire.RetCodeSuccess and the faults).
+// request with n items, for writeCodeError. An answer that does not parse or has
+// another number of codes is an error that matches ErrProtocolFailure and
+// ErrOutcomeUnknown: no code in it can be given to an item.
 func writeItemCodes(param, data []byte, n int) ([]byte, error) {
 	codes, err := wire.ParseWriteVarResponseCodes(param, data)
 	if err == nil && len(codes) != n {
 		err = fmt.Errorf("answer holds %d item codes for %d", len(codes), n)
 	}
-	if err == nil && slices.Contains(codes, 0) {
-		err = wire.ReturnCodeError(0)
-	}
 	if err != nil {
 		return nil, outcomeUnknown(protocolFailure(err))
 	}
 	return codes, nil
+}
+
+// writeCodeError is what the item return code of a write says of its item: nil when
+// it was written, and the refusal by the PLC. The code 0x00 is neither, because it is
+// not in the protocol's list of results (wire.RetCodeSuccess and the faults): the
+// outcome of that item is unknown, whatever the other codes of the answer say.
+func writeCodeError(code byte) error {
+	err := wire.ReturnCodeError(code)
+	if err != nil && code == 0 {
+		return outcomeUnknown(protocolFailure(err))
+	}
+	return err
 }
 
 // protocolFailure wraps an answer that does not parse with ErrProtocolFailure.

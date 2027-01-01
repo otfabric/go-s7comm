@@ -38,41 +38,60 @@ var ErrProtectedFrame = errors.New("frame protected with a session key")
 type Message struct {
 	Version byte
 	Data    []byte
-	// Cut is set for a message over the limit that SetLimit said to pass over. Data
+	// Cut is set for a message over the limit that was passed over, see SetLimit. Data
 	// has only the beginning of it.
 	Cut bool
 }
 
-// keptOfCut is what is kept of a message that is passed over: more than the header
-// of a response.
-const keptOfCut = 64
+const (
+	// keptOfCut is what is kept of a message that is passed over: more than the header
+	// of a response.
+	keptOfCut = 64
+
+	// MaxPassed is the most octets that a message may have to be passed over. Without
+	// it a message that never ends would be read for as long as it comes.
+	MaxPassed = 64 << 20
+)
 
 // Reader reads messages from a stream.
 type Reader struct {
 	r     io.Reader
 	limit atomic.Int64
-	pass  atomic.Bool // over a message that is larger
+	over  atomic.Pointer[func()] // see SetLimit; nil when a message over the limit is an error
+	stop  atomic.Bool            // see PassNoMore
 
 	// The message whose fragments are arriving; version 0 when there is none.
 	version byte
 	data    []byte
 	cut     bool
+	length  int // of a message that is cut, as far as it came
 }
 
 // NewReader returns a Reader that refuses a message of more than limit octets.
 func NewReader(r io.Reader, limit int) *Reader {
 	in := &Reader{r: r}
-	in.SetLimit(limit, false)
+	in.SetLimit(limit, nil)
 	return in
 }
 
 // SetLimit changes the limit. It may be called while Next runs, and holds for
-// the fragments that arrive from then on. With pass, a message over the limit is no
-// error: the rest of it is read and dropped, and the stream goes on behind it.
-func (r *Reader) SetLimit(limit int, pass bool) {
+// the fragments that arrive from then on.
+//
+// With over, a message over the limit is no error, up to MaxPassed octets. Next calls
+// over as soon as it finds out, reads the rest of the message and drops it, and the
+// stream goes on behind it.
+func (r *Reader) SetLimit(limit int, over func()) {
 	r.limit.Store(int64(limit))
-	r.pass.Store(pass)
+	if over == nil {
+		r.over.Store(nil)
+		return
+	}
+	r.over.Store(&over)
 }
+
+// PassNoMore makes a message over its limit an error from now on, also one that is
+// being passed over, whatever SetLimit says. It may be called while Next runs.
+func (r *Reader) PassNoMore() { r.stop.Store(true) }
 
 // Next returns the next message, or the next system event: one may arrive
 // between two fragments of a message, and the message then follows it.
@@ -107,9 +126,10 @@ func (r *Reader) Next() (Message, error) {
 			return m, nil
 		}
 		r.version = version
-		if !r.cut && r.pass.Load() && length > int(r.limit.Load())-len(r.data) {
-			r.cut = true
+		if over := r.over.Load(); !r.cut && over != nil && length > int(r.limit.Load())-len(r.data) {
+			r.cut, r.length = true, len(r.data)
 			r.data = bytes.Clone(r.data[:min(len(r.data), keptOfCut)])
+			(*over)()
 		}
 		if r.cut {
 			err = r.drop(length)
@@ -125,6 +145,12 @@ func (r *Reader) Next() (Message, error) {
 // drop reads the next n octets of the stream, and keeps what is still missing of the
 // beginning of the message.
 func (r *Reader) drop(n int) error {
+	if r.stop.Load() {
+		return fmt.Errorf("%w: message that is not waited for any more", ErrLimit)
+	}
+	if r.length += n; r.length > MaxPassed {
+		return fmt.Errorf("%w: message of more than %d octets, and no end of it", ErrLimit, MaxPassed)
+	}
 	if missing := min(n, keptOfCut-len(r.data)); missing > 0 {
 		head := make([]byte, missing)
 		if _, err := io.ReadFull(r.r, head); err != nil {

@@ -334,7 +334,7 @@ func (c *Client) writeArea(ctx context.Context, addr model.Address, data []byte,
 		if err != nil {
 			return err
 		}
-		if err := wire.ReturnCodeError(codes[0]); err != nil {
+		if err := writeCodeError(codes[0]); err != nil {
 			return err
 		}
 		offset += chunkSize
