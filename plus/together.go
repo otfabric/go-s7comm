@@ -4,6 +4,7 @@ package plus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/otfabric/go-s7comm/plus/internal/wire"
@@ -15,19 +16,25 @@ import (
 // for types over TLS. The second is what the clients that browse a whole program do, and
 // what the recorded replies are answers to.
 //
-// So each is asked for by itself. When the CPU refuses that, and nothing of the kind was
-// given by itself in this session, all are asked for: once in a call. It is not done
+// So each is asked for by its id. When the CPU refuses that, and nothing of the kind was
+// given by its id in this session, all are asked for: once in a call. What is not in that
+// reply, or not understood in it, is then asked for by its id, like everything when there
+// is no such reply. So a CPU that gives some by their ids and refuses others loses nothing
+// by the second way, and a call never has more than these two requests on top of one for
+// each object: one for the access level, and one for all.
 //
-//   - at AccessNone, where the refusal is the answer and nothing goes around it,
+// The second way is not taken
+//
+//   - after a refusal at AccessNone, where that is the answer and nothing goes around it,
 //   - after a reply that cannot be read, and after the end of ctx or of the session,
-//   - a second time when it fails.
+//   - a second time in a call, whatever came.
 
 // way is how a CPU gives the objects of one kind, as far as a session knows that.
 type way uint8
 
 const (
 	unknownWay way = iota
-	alone          // it gave one by its id
+	alone          // it gave one by its id, or all together are too large
 	together       // it refused one by its id, and gave it with all others
 )
 
@@ -40,14 +47,16 @@ const (
 	kindsOf
 )
 
-// containers has the object with all of a kind, and the attributes that are asked for.
+// containers has the object with all of a kind, the limit for a reply with it, and the
+// attributes that are asked for.
 var containers = [kindsOf]struct {
 	what  string
 	id    uint32
+	limit int
 	attrs []uint32
 }{
-	ofTypes:  {"types", wire.TypesID, nil},
-	ofBlocks: {"blocks", wire.ProgramID, []uint32{wire.AttrName, wire.AttrNumber}},
+	ofTypes:  {"types", wire.TypesID, maxTypesMessage, nil},
+	ofBlocks: {"blocks", wire.ProgramID, maxBrowseMessage, []uint32{wire.AttrName, wire.AttrNumber}},
 }
 
 func (s *Session) way(k kindOf) way {
@@ -65,12 +74,26 @@ func (s *Session) learn(k kindOf, w way) {
 	}
 }
 
+// tooLarge notes that all of a kind are too large to come together, so that they are not
+// sent again and again for nothing. why is added to the refusals of later calls.
+func (s *Session) tooLarge(k kindOf, why error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ways[k], s.whyAlone[k] = alone, why
+}
+
+func (s *Session) why(k kindOf) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.whyAlone[k]
+}
+
 // asked is what a call has of one kind. It is not kept for another call: the program
 // may be another one by then.
 type asked struct {
-	done bool // all were asked for, or that is not to be done
-	all  map[uint32]*wire.Object
-	err  error // why there is none, when the CPU gives them only together
+	done bool                    // all were asked for
+	all  map[uint32]*wire.Object // nil without a reply that has them
+	err  error                   // why there is none, unless the CPU refused that too
 }
 
 // one returns the object id of a kind, or a problem that concerns this object only, or
@@ -78,71 +101,90 @@ type asked struct {
 func (b *browser) one(ctx context.Context, k kindOf, id uint32) (o wire.Object, problem, err error) {
 	have := &b.asked[k]
 	if !have.done && b.s.way(k) == together {
-		switch err := b.askAll(ctx, k); {
-		case err == nil:
-		case !b.goesOn(err):
+		if err := b.askAll(ctx, k); err != nil {
 			return o, nil, err
-		case isRefusal(err): // it may answer in another way by now
-			b.s.learn(k, unknownWay)
-		default:
-			have.err = err
 		}
 	}
-	if have.err != nil {
-		return o, have.err, nil
-	}
-	if have.all != nil {
-		o, problem = among(have.all, k, id)
-		return o, problem, nil
+	if o, err := have.get(k, id); err == nil {
+		return o, nil, nil
 	}
 
-	objects, refusal := b.explore(ctx, id, containers[k].attrs...)
-	if refusal != nil && !b.goesOn(refusal) {
-		return o, nil, refusal
+	objects, problem := b.explore(ctx, id, containers[k].attrs...)
+	if problem == nil {
+		o, problem = theOne(objects, k, id)
+	} else if !b.goesOn(problem) {
+		return o, nil, problem
 	}
-	if !isRefusal(refusal) {
-		b.s.learn(k, alone)
-		if refusal != nil {
+	if !isRefusal(problem) {
+		if have.all == nil { // otherwise it gives some in each way
+			b.s.learn(k, alone)
+		}
+		return o, problem, nil
+	}
+	refusal := problem
+	if !have.done && b.s.way(k) != alone {
+		needed, err := b.needsLogin(ctx, refusal)
+		if err != nil {
+			return o, nil, err
+		}
+		if needed {
 			return o, refusal, nil
 		}
-		o, problem = theOne(objects, k, id)
-		return o, problem, nil
-	}
-	if have.done || b.s.way(k) == alone {
-		return o, refusal, nil
-	}
-	if needed, err := b.needsLogin(ctx, refusal); err != nil || needed {
-		have.done = true
-		return o, refusal, err
-	}
-	switch err := b.askAll(ctx, k); {
-	case err == nil:
-		if o, problem = among(have.all, k, id); problem != nil {
-			// It may have refused this one because there is none, so this says
-			// nothing about the next session.
-			return o, fmt.Errorf("%w; and %w", refusal, problem), nil
+		if err := b.askAll(ctx, k); err != nil {
+			return o, nil, &endedError{b.s.endOr(ctx, err), refusal}
 		}
-		b.s.learn(k, together)
-		return o, nil, nil
-	case !b.goesOn(err):
-		return o, nil, fmt.Errorf("%w; before that: %w", b.s.endOr(ctx, err), refusal)
-	case isRefusal(err): // the same answer twice
-		return o, refusal, nil
-	default:
-		return o, fmt.Errorf("%w; and for all %s: %w", refusal, containers[k].what, err), nil
+		if o, err := have.get(k, id); err == nil {
+			b.s.learn(k, together)
+			return o, nil, nil
+		}
 	}
+	return o, b.beside(k, id, refusal), nil
 }
 
-// askAll asks for all objects of a kind.
+// beside adds to the refusal of one object what is known of it from the other way.
+func (b *browser) beside(k kindOf, id uint32, refusal error) error {
+	have := b.asked[k]
+	why := have.err
+	if why == nil {
+		why = b.s.why(k)
+	}
+	switch {
+	case have.all != nil:
+		if _, listed := have.all[id]; !listed && isArea(id) {
+			return fmt.Errorf("the CPU lists no type for this area, which may have no tags: %w", refusal)
+		}
+		_, err := have.get(k, id)
+		return fmt.Errorf("%w; and %w", refusal, err)
+	case why != nil:
+		return fmt.Errorf("%w; and for all %s: %w", refusal, containers[k].what, why)
+	}
+	return refusal
+}
+
+// askAll asks for all objects of a kind. Its error ends the call.
 func (b *browser) askAll(ctx context.Context, k kindOf) error {
 	have, in := &b.asked[k], containers[k]
 	have.done = true
+	b.whole = in.limit
 	objects, err := b.explore(ctx, in.id, in.attrs...)
+	b.whole = 0
 	if err == nil {
 		have.all, err = inside(objects, k)
 	}
 	b.s.log.Debug("s7commplus: asked for all at once, because the CPU refused one", "what", in.what, "found", len(have.all), "error", err)
-	return err
+	switch {
+	case err == nil:
+	case !b.goesOn(err):
+		return err
+	case isRefusal(err): // it may answer in another way by now
+		b.s.learn(k, unknownWay)
+	default:
+		have.err = err
+		if errors.Is(err, ErrLimit) {
+			b.s.tooLarge(k, err)
+		}
+	}
+	return nil
 }
 
 // inside returns the objects that are directly in the container of a kind, by their
@@ -169,9 +211,9 @@ func inside(objects []wire.Object, k kindOf) (map[uint32]*wire.Object, error) {
 	return all, nil
 }
 
-// among returns the object id of all of a kind.
-func among(all map[uint32]*wire.Object, k kindOf, id uint32) (wire.Object, error) {
-	o, ok := all[id]
+// get returns the object id of all of a kind.
+func (a *asked) get(k kindOf, id uint32) (wire.Object, error) {
+	o, ok := a.all[id]
 	switch {
 	case !ok:
 		return wire.Object{}, fmt.Errorf("%w: no object 0x%08X among all %s", ErrProtocol, id, containers[k].what)

@@ -11,13 +11,15 @@ A CPU that refuses to give a single type is browsed and read now. The API is the
 
 ### Fixed
 
-- **`Browse` and `Read` work with a CPU that gives its types only together.** They ask for a type by its id, as before. When the CPU refuses that, they ask for all types in one reply, once in a call, and the session remembers it. The recorded replies of a CPU answer that second request, and none answers the first, so a CPU that refuses the first one is possible; the one that is known to do so is a simulator, the Java server of monindo. `Read` does the same with a data block, whose name it compares. [The README](README.md#one-type-or-all-of-them) has the evidence and the limits.
+- **`Browse` and `Read` work with a CPU that gives its types only together.** They ask for a type by its id, as before. When the CPU refuses that, they ask for all types in one reply, once in a call, and then by its id for each type that is not in it. The session remembers that the CPU gives them together. The recorded replies of a CPU answer that second request, and none answers the first, so a CPU that refuses the first one is possible; the one that is known to do so is a simulator, the Java server of monindo. `Read` does the same with a data block, whose name it compares. [The README](README.md#one-type-or-all-of-them) has the evidence and the limits.
 - **An array of texts that the CPU gives with a length of 2, or 4 for WString, and a size of 0** was shown with the length 0. It has an `Err` now, like every other length with a size of 0. Only the Java server is known to send that.
 
 ### What may look different
 
-- **A CPU that answers for single types gets the same requests,** but the types of the data blocks come before those of the areas. Only when the first type is refused are there two more: for the access level, and for all types.
-- **The access level can be asked for earlier:** at the first refused type or block, and not only when nothing else came. At `AccessNone` nothing is asked in another way, and the errors are the same.
+- **A CPU that answers for single types gets the same requests,** but the types of the data blocks come before those of the areas. Only when it refuses the first type are there two more, whatever the size of the program: for the access level, and for all types. In `Read` a third is possible, for the list of the blocks.
+- **No type is lost that v0.1.1 gave.** A CPU that gives some types by their ids and refuses others, of which none is known, gives the same ones and those of the reply for all. That reply may be missing, unreadable or over its limit of 16 MiB: the session goes on.
+- **That reply takes its time.** A `ctx` that was just long enough for a CPU that refuses its first type can end in it. Two CPUs took 0.2 and 1.4 s for 25,000 octets, a contributor of s7commplus-python [reports](https://github.com/gijzelaerr/s7commplus-python/issues/330).
+- **The access level can be asked for earlier:** after the first refused type or block, and not only when nothing else came. After a refusal at `AccessNone` nothing is asked in another way, and the errors are the same.
 - **When `ctx` or the session ends during that earlier request, `Browse` gives no `Program`,** and `Read` no results, as when they end at any other request before the last one.
 - **A reply with all types may have 16 MiB.** From such a CPU every `Read` takes all types of the program, so poll it with a long interval or not at all.
 

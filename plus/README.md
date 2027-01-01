@@ -136,15 +136,16 @@ What a CPU does not list it does not mention either: whether something is hidden
 
 #### One type, or all of them
 
-There are two ways to ask for a type: by its id, or for the object that has all types of the CPU. `Browse` and `Read` ask for one by its id first. **When the CPU refuses that, they ask for all of them in one reply, once in a call.**
+There are two ways to ask for a type: by its id, or for the object that has all types of the CPU. `Browse` and `Read` ask for one by its id first. **When the CPU refuses that, they ask for all of them in one reply, once in a call, and then by its id for each one that is not in it.**
 
 - **Only a refusal leads there.** After a reply that cannot be read, a lost connection or the end of `ctx` nothing is asked in another way. Once the CPU gave, or tried to give, one type by its id, a refusal is about the type that was asked for, and it is not done in this session any more.
-- **Not at `AccessNone`.** The level is asked for before. At that level the refusal is the answer, and stays the error.
-- **The session remembers only that the CPU gives the types together.** The next call then begins with that request. The types themselves are asked for again in every call, so the [check for a changed program](#when-the-program-of-the-cpu-changes) is what it was. When the CPU refuses it later, the first way is tried again.
-- **What is not in the reply has an `Err`** that says so, beside the refusal if there was one. A type counts only when it is directly in that object, and there once.
-- **At most two requests more in a call:** for the level and for all types. The reply may have 16 MiB, and 524,288 members and names, which is more than any other.
+- **Not after a refusal at `AccessNone`.** The level is asked for between the refusal and the request for all. At that level the refusal is the answer, and stays the error. A session that knows already that the CPU gives the types together begins with that request, without asking for the level: nothing was refused then. When that is refused too, it asks by the ids, and for the level at the end, like a CPU that was never asked for all.
+- **The session remembers only that the CPU gives the types together.** The next call then begins with that request. Or it remembers that they are too large for that, and does not ask for them again. The types themselves are asked for again in every call, so the [check for a changed program](#when-the-program-of-the-cpu-changes) is what it was. When the CPU refuses it later, the first way is tried again.
+- **Nothing is lost by it.** A CPU may give some types by their ids and refuse others; none is known that does. What it gives by an id comes in any case, also when there is no reply with all types, or one that cannot be read or is too large. Such a reply does not end the session.
+- **What comes in neither way has an `Err`** with the refusal and what is wrong with the other reply. A type counts there only when it is directly in that object, and there once. For an area that is not in it, the `Err` says that the CPU lists no type for it, which may be because it has no tags: that is no `ErrProtocol`.
+- **At most two requests in a call on top of one for each type:** for the level and for all types. The reply may have 16 MiB, and 524,288 members and names, which is more than any other. It takes its time, 0.2 and 1.4 s in the measurement below, so give `ctx` enough for it.
 
-The reason for this order: the reply for all types grows with the whole program, and `Read` needs the types in every call. A contributor of s7commplus-python [measured](https://github.com/gijzelaerr/s7commplus-python/issues/330) it over TLS: one type took 162 to 3,173 octets, and all of a small program 25,000. Of two CPUs, a 1511-1 PN V2.9 and a 1212C V4.7, both gave each type by its id, 37 in all, with the members that it has in the reply for all. The other order has the better evidence for the request itself: the [recorded replies](#evidence-for-browsing) answer it, and S7CommPlusDriver and s7commplus-python use it to browse. That is why it is there for a CPU that refuses the first one.
+The reason for this order: the reply for all types grows with the whole program, and `Read` needs the types in every call. A contributor of s7commplus-python [measured](https://github.com/gijzelaerr/s7commplus-python/issues/330) it over TLS: one type took 162 to 3,173 octets, and all of a small program 25,000. Two CPUs, a 1511-1 PN V2.9 and a 1212C V4.7, were asked for 11 and 26 types by their ids. Each of the 37 came, with the members that it has in the reply for all, which had 21 and 62 types: so nothing is reported of the other 46. Firmware V3.x is named there as not yet known. The other order has the better evidence for the request itself: the [recorded replies](#evidence-for-browsing) answer it, and S7CommPlusDriver and s7commplus-python use it to browse. That is why it is there for a CPU that refuses the first one. No such CPU is known: the Java server of monindo, a simulator, is the one thing that is known to refuse it, and it refuses every single type.
 
 `Read` does the same with a data block, whose name it compares: by its id, and when that is refused, in the list of the blocks that `Browse` uses.
 
@@ -203,7 +204,7 @@ These give `ErrUnsupported`:
 
 A variable is asked for by numbers that `Browse` found. After a download, a number may belong to another member. `Read` makes a **best-effort consistency check** against that:
 
-1. After the values, it asks the CPU again for the name and the type of each data block, and for each type on the way to a variable. That is two requests for a block and one for a type, in every `Read`. A CPU that gives the blocks or the types [only together](#one-type-or-all-of-them) is asked for all of them, in one request each.
+1. After the values, it asks the CPU again for the name and the type of each data block, and for each type on the way to a variable. That is two requests for a block and one for a type, in every `Read`. A CPU that gives the blocks or the types [only together](#one-type-or-all-of-them) is asked for all of them, in one request each, and by its id for what is missing there.
 2. It compares the name of the block and the id of its type; and of each member on the way its name, number, data type, declared length, dimensions, and the id of the type of a structure.
 3. A value whose description differs, is refused or missing, or is not understood, is dropped, with `ErrStale`. Then browse again. When `ctx` or the session ends before the check is over, `Read` fails and gives no values.
 
@@ -322,7 +323,7 @@ No row was validated with a real controller. *Recorded*: in the replies of a CPU
 | Blocks of another class, such as other organization blocks | no | one made-up class | listed by name, with `Err`: the class is not known |
 | An area without tags | no | no | S7CommPlusDriver says that its type has no lists then. This is the one place where missing lists are not an `Err` |
 | Type of a data block | no | declared, replayed | sources |
-| Request for one type by its id | no reply to it | yes; the Java server refuses it | reported: 37 types of two CPUs over TLS, [as in the reply for all](#one-type-or-all-of-them). S7CommPlusDriver has it (`GetTypeInformation`) |
+| Request for one type by its id | no reply to it | yes; the Java server refuses it | reported: 37 of the 83 types of two CPUs over TLS, [as in the reply for all](#one-type-or-all-of-them); none of them refused, the others not asked for. S7CommPlusDriver has it (`GetTypeInformation`) |
 | Request for all types | **yes**: the six recorded replies with types answer it | with replayed types; the Java server answers nothing else | both lines of sources |
 | Scalars: name, type | yes, 25 types in a standard block | declared, 16 types | cases |
 | String, WString with their length | yes | declared as [254] only, replayed | cases |
@@ -342,7 +343,7 @@ No row was validated with a real controller. *Recorded*: in the replies of a CPU
 | Setting: retentive | never set | no | sources |
 | Refusals | no | yes | own tests |
 
-The bounds, types and lengths in the recordings were compared with the TIA Portal sources of the same blocks, as far as those are public. The recordings are the best evidence here, but of replies only: each request rests on the sources and on what the test server accepts. They answer the request for all types, which this module sends only when a CPU [refuses the one for a single type](#one-type-or-all-of-them). `TestTogetherRecordings` gives them as the reply to that.
+The bounds, types and lengths in the recordings were compared with the TIA Portal sources of the same blocks, as far as those are public. The recordings are the best evidence here, but of replies only: each request rests on the sources and on what the test server accepts. They answer the request for all types, which this module sends only when a CPU [refuses the one for a single type](#one-type-or-all-of-them). `TestTogetherRecordings` gives them as the reply to that, and `TestTogetherLosesNothing` has CPUs of every mixture.
 
 ### Evidence for reading
 
@@ -515,12 +516,12 @@ This module has no function that records. We can say in the issue what fits your
 
 | What | Limit |
 |---|---|
-| Message, all fragments together | 64 KiB; 4 MiB for a reply to `Browse` or `Read`; 16 MiB for the one with [all types](#one-type-or-all-of-them). More ends the session |
+| Message, all fragments together | 64 KiB; 4 MiB for a reply to `Browse` or `Read`; 16 MiB for the one with [all types](#one-type-or-all-of-them). More ends the session, but for a reply with all types or blocks that is asked for after a refusal: that is passed over, without keeping it |
 | COTP data unit, reassembled | 32 KiB |
 | Objects and structures inside each other | 32 |
 | Objects, members and names in one reply | 65,536 of each; 524,288 members and names in the one with all types |
 | Name of an object | 1,024 octets; of a member 255, by its layout |
-| All replies to one `Browse` | 64 MiB |
+| All replies to one `Browse` | 64 MiB, and the one with all types |
 | Types in one `Browse` | 16,384 |
 | Members in one `Browse`, of all types together | 524,288, which take up to 80 MiB, and their names more |
 | Types inside each other | 32. A type that has itself as a member is over it |
@@ -539,9 +540,9 @@ Every length is compared with the octets that are there before it is used. Data 
 
 What happens above a limit of `Browse`:
 
-- **The session ends** when a message is over 4 MiB, or 16 MiB for all types.
+- **The session ends** when a message is over 4 MiB. A reply with all types that is over 16 MiB does not end it: the rest of it is read and dropped, and the types are asked for by their ids. That waits for the end of the reply, or of `ctx`.
 - **`Browse` fails** with `ErrLimit`, gives no part of the program, and the session goes on: the limits for one `Browse`, types inside each other, and every limit in the list of the blocks but the length of a name.
-- **One item has an `Err`**: a type whose reply has too many members, names or objects, or too many levels in it, and a block with a name that is too long. When that is the reply with all types, each type has it.
+- **One item has an `Err`**: a type whose reply has too many members, names or objects, or too many levels in it, and a block with a name that is too long. When that is the reply with all types, each type has it that the CPU also refuses by its id.
 
 `Browse` does not expand arrays or shared types, so the result grows with the replies and not with what is declared. A program that walks it and expands them should have a limit of its own.
 

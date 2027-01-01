@@ -358,7 +358,8 @@ func Value[T any](r Result) (T, error) {
 // more requests for each data block and one for each type. A value whose
 // description is not the same any more, is not there or is not understood, is
 // dropped, with ErrStale. A CPU that refuses one block or one type is asked for all of
-// them in one reply, as Browse does: once in a call for each of the two.
+// them in one reply, as Browse does: once in a call for each of the two, and then by its
+// id for what is not in it.
 //
 // This is a best-effort consistency check, and no atomic guarantee that the
 // program is the same. Read may give the value of another member, with no error,

@@ -795,7 +795,8 @@ func TestBrowseTextArrays(t *testing.T) {
 	array := func(typ byte, lengths string) string {
 		return fmt.Sprintf("09000000 11223344 %02x aac0 08 %s 0a000000 14000000 00000000 02000000", typ, lengths)
 	}
-	reply := typeWith(typeOfBlock, array(19, "0800 0a00"), array(62, "0400 0c00"), array(19, "0a00 0000"), array(19, "0200 0000"), array(62, "0400 0000"), intMember())
+	reply := typeWith(typeOfBlock, array(19, "0800 0a00"), array(62, "0400 0c00"), array(19, "0a00 0000"), array(19, "0200 0000"), array(62, "0400 0000"), intMember(),
+		"09000000 11223344 13 9ac0 08 0200 0000"+strings.Repeat("00", 8)) // a String that is no array, with a length of 0
 	for _, as := range []uint32{typeOfBlock, wire.TypesID} {
 		explore := map[uint32]string{wire.ProgramID: programOf(dataBlock(1)), as: reply}
 		if as == wire.TypesID {
@@ -806,9 +807,9 @@ func TestBrowseTextArrays(t *testing.T) {
 		if err != nil || program.Blocks[0].Type == nil {
 			t.Fatalf("%+v, %v", program, err)
 		}
-		for i, want := range []uint16{8, 4, 0, 0, 0, 0} {
+		for i, want := range []uint16{8, 4, 0, 0, 0, 0, 0} {
 			m, name := program.Blocks[0].Type.Members[i], fmt.Sprintf("D1.%c", 'A'+i)
-			known := want != 0 || i == 5
+			known := want != 0 || i >= 5
 			if m.Length != want || (m.Err == nil) != known || !known && !strings.Contains(m.Err.Error(), "do not give a declared length") {
 				t.Errorf("%s: length %d, %v; want %d", name, m.Length, m.Err, want)
 			}

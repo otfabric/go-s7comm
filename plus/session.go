@@ -94,11 +94,12 @@ type Session struct {
 	closing sync.Once
 	done    chan struct{}
 
-	mu      sync.Mutex
-	closed  bool  // Close was called
-	err     error // set before done is closed
-	pending *exchange
-	ways    [kindsOf]way
+	mu       sync.Mutex
+	closed   bool  // Close was called
+	err      error // set before done is closed
+	pending  *exchange
+	ways     [kindsOf]way
+	whyAlone [kindsOf]error // set when all of a kind are too large
 }
 
 // exchange is a request that waits for its reply.
@@ -364,9 +365,16 @@ func (s *Session) request(ctx context.Context, f wire.Function, version byte, bu
 		return nil, 0, err // the turn is over with the session, or with the late reply
 	}
 	<-s.turn
+	if reply.Cut {
+		return nil, 0, errCut
+	}
 	value, err := accepted(f, reply)
 	return reply.Payload, value, err
 }
+
+// errCut is the error of a reply that was too large and was passed over. The session
+// goes on.
+var errCut = fmt.Errorf("%w: the reply is too large for this package", ErrLimit)
 
 // errHalfWritten ends a session whose CPU does not read.
 var errHalfWritten = fmt.Errorf("%w by this side: the context of a request ended while the CPU did not take it, "+
@@ -472,7 +480,7 @@ func (s *Session) receive(m wire.Message) error {
 	s.pending = nil
 	abandoned := x != nil && x.abandoned
 	s.mu.Unlock()
-	s.in.SetLimit(maxMessage)
+	s.in.SetLimit(maxMessage, false)
 	if x == nil || x.sequence != reply.Sequence {
 		return fmt.Errorf("%w: reply to %s, number %d, that nothing waits for", ErrProtocol, reply.Function, reply.Sequence)
 	}
@@ -483,6 +491,7 @@ func (s *Session) receive(m wire.Message) error {
 		<-s.turn
 		return nil
 	}
+	reply.Cut = m.Cut
 	x.reply <- reply
 	return nil
 }

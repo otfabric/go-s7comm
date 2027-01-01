@@ -113,7 +113,7 @@ func (b *browser) needsLogin(ctx context.Context, refusal error) (bool, error) {
 	b.login = &needed
 	a, err := b.access(ctx)
 	if err != nil && !b.goesOn(err) {
-		return false, fmt.Errorf("%w; before that: %w", b.s.endOr(ctx, err), refusal)
+		return false, &endedError{b.s.endOr(ctx, err), refusal}
 	}
 	needed = err == nil && a.Level == AccessNone
 	return needed, nil

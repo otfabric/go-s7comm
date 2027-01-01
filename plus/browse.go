@@ -15,13 +15,14 @@ import (
 const (
 	maxBrowseTypes   = 1 << 14
 	maxBrowseMembers = 1 << 19  // of all types together; they are most of the memory
-	maxBrowseOctets  = 64 << 20 // of all replies together
+	maxBrowseOctets  = 64 << 20 // of all replies together, but for those with all of a kind
 	maxTypeDepth     = 32       // TIA Portal has a much lower limit for structures in structures
 	// maxBrowseMessage is the limit for one reply. It ends the session, like
 	// every message that is too large.
 	maxBrowseMessage = 4 << 20
 	// maxTypesMessage is the one for all types in one reply, which grows with the
-	// program. It is that of s7commplus-python.
+	// program. It is that of s7commplus-python. A reply over it is passed over, and the
+	// session goes on.
 	maxTypesMessage = 16 << 20
 )
 
@@ -173,6 +174,11 @@ var areas = []area{
 	{"timers", 84, 0x90050000},
 }
 
+// isArea reports whether the type id is that of an area.
+func isArea(id uint32) bool {
+	return slices.ContainsFunc(areas, func(a area) bool { return a.kind == id })
+}
+
 // Browse asks the CPU for the names, the types and the settings of the data
 // blocks and the areas. It lists the other blocks too, by name. It reads no
 // values.
@@ -201,9 +207,10 @@ var areas = []area{
 // new.
 //
 // When the CPU refuses the first type, Browse asks for the access level. Unless that is
-// AccessNone, it then asks once for all types in one reply. When the CPU gives them in
-// that way only, the session remembers it, and the next Browse or Read begins with it.
-// A type that is in neither answer has an Err.
+// AccessNone, it then asks once for all types in one reply, and by its id for each type
+// that is not in it. When the CPU gives types in that way only, the session remembers it,
+// and the next Browse or Read begins with that request. A type that is in neither answer
+// has an Err.
 //
 // When ctx ends, Browse returns at once and the session goes on. The next
 // Browse waits for the reply that is still under way. There is one exception:
@@ -271,7 +278,7 @@ type browser struct {
 	given   given
 	octets  int
 	members int
-	limit   int // for one reply, when it is above maxBrowseMessage
+	whole   int // the limit of a request for all of a kind, or 0
 
 	asked [kindsOf]asked
 	login *bool // the answer of needsLogin
@@ -429,11 +436,22 @@ func (b *browser) block(ctx context.Context, o wire.Object) (Block, uint32, erro
 	return block, kind, nil
 }
 
+// endedError is what ended a call after the CPU had refused something: the end of ctx
+// or of the session, or a limit of the whole. Both are found in it, so it is of a type
+// of its own: nothing may take it for the refusal.
+type endedError struct{ end, before error }
+
+func (e *endedError) Error() string   { return fmt.Sprintf("%v; before that: %v", e.end, e.before) }
+func (e *endedError) Unwrap() []error { return []error{e.end, e.before} }
+
 // goesOn reports whether err concerns one object only, and not the session,
 // the context or the whole of Browse.
 func (b *browser) goesOn(err error) bool {
-	var refused *RefusedError
-	return b.s.Err() == nil && !errors.Is(err, errTooMuch) &&
+	var (
+		refused *RefusedError
+		ended   *endedError
+	)
+	return b.s.Err() == nil && !errors.Is(err, errTooMuch) && !errors.As(err, &ended) &&
 		(errors.As(err, &refused) || errors.Is(err, ErrNoType) || errors.Is(err, ErrProtocol) || errors.Is(err, ErrLimit))
 }
 
@@ -505,14 +523,13 @@ func typeIn(objects []wire.Object, id uint32) (wire.Object, error) {
 
 // checkType says what is wrong with o as a type.
 func checkType(o wire.Object) error {
-	isArea := slices.ContainsFunc(areas, func(a area) bool { return a.kind == o.ID })
 	var problem string
 	switch {
 	case o.Class != classType:
 		problem = fmt.Sprintf("is an object of class %d", o.Class)
 	case o.Err != nil:
 		return readError(o.Err)
-	case isArea && !o.HasMembers && !o.HasNames:
+	case isArea(o.ID) && !o.HasMembers && !o.HasNames:
 		// S7CommPlusDriver says that an area without tags has no lists.
 	case !o.HasMembers || !o.HasNames:
 		problem = "has no list of members or no list of names"
@@ -641,8 +658,7 @@ var errTooMuch = fmt.Errorf("%w: more than the limit", ErrLimit)
 func (b *browser) explore(ctx context.Context, id uint32, attrs ...uint32) ([]wire.Object, error) {
 	decode := wire.DecodeExplore
 	if id == wire.TypesID {
-		decode, b.limit = wire.DecodeTypes, maxTypesMessage
-		defer func() { b.limit = 0 }()
+		decode = wire.DecodeTypes
 	}
 	payload, err := b.read(ctx, wire.FuncExplore, func(seq uint16, session, integrity uint32) []byte {
 		return wire.Explore(seq, session, id, integrity, attrs...)
@@ -687,7 +703,10 @@ func (b *browser) read(ctx context.Context, f wire.Function, build func(seq uint
 
 // send is read for a reply that is of use with a return value other than 0.
 func (b *browser) send(ctx context.Context, f wire.Function, build func(seq uint16, session, integrity uint32) []byte) ([]byte, wire.ReturnValue, error) {
-	s, limit := b.s, max(b.limit, maxBrowseMessage)
+	s, limit, pass := b.s, maxBrowseMessage, b.whole > 0
+	if pass {
+		limit = b.whole
+	}
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
@@ -695,10 +714,13 @@ func (b *browser) send(ctx context.Context, f wire.Function, build func(seq uint
 		return nil, 0, ErrClosed
 	}
 	payload, value, err := s.request(ctx, f, wire.Version2, func(seq uint16) []byte {
-		s.in.SetLimit(limit)
+		s.in.SetLimit(limit, pass)
 		s.reads++ // the first number is 1, as S7CommPlusDriver counts
 		return build(seq, s.id, s.reads)
 	})
+	if pass {
+		return payload, value, err // it has a limit of its own, and comes once in a call
+	}
 	if b.octets += len(payload); b.octets > maxBrowseOctets {
 		return nil, 0, fmt.Errorf("%w of %d octets", errTooMuch, maxBrowseOctets)
 	}
