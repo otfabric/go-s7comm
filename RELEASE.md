@@ -7,6 +7,8 @@
 
 Minor release: a write whose answer cannot be used now says that its outcome is unknown, in every call that writes. Before, only `WriteItems` said so.
 
+**It also fixes `WriteMulti`, which could report an item as written that it never sent.** This is in every version from v0.18.0 to v0.32.0: if you use `WriteMulti` or `ReadMulti`, read the first two points under Fixed.
+
 The exported API is the same, so gorelease would allow a patch. It is a minor release because errors match more than before and have another text, and because an answer that was taken for a success is now an error. No option restores the previous behaviour. Nothing in this release was validated with a physical Siemens controller.
 
 ### Breaking
@@ -27,6 +29,14 @@ The exported API is the same, so gorelease would allow a patch. It is a minor re
 
 ### Fixed
 
+- **`WriteMulti` gave nil, which means written, to items that it had not sent**, v0.18.0 to v0.32.0.
+  - When: an item is too large for one request (more than 452 octets at a PDU size of 480, more than 212 at 240), smaller ones come before it in the call, and the call fails. The large item was written first, ahead of the smaller ones that were collected until then. When it failed, only the items from its place on were marked. Those before it, which were not sent yet, kept nil.
+  - What a program saw: the call returned an error, but that of these items was nil. There was no wrong nil when the call returned no error.
+  - In the same order the opposite could come too: a large item that was written got the error of a smaller one that failed after it.
+  - **With an older version, take no nil of `WriteMulti` for written when the call returned an error.** Read the values back, or use `WriteItems`.
+  - Not affected: `WriteItems`, writes from generated code (`typed`), `WriteArea`, `WriteDB`, `WriteBit` and `WriteDBBit`.
+  - Now every item that has no outcome of its own has the error of the call, one with no data included. The items are also written in their order, so a large one goes after the smaller ones before it. A program that counted on the large one going first has to put it first.
+- **`ReadMulti` could return a nil result with a nil error**, v0.18.0 to v0.32.0, in the same order and for the same reason: an address too large for one answer (more than 462 octets at a PDU size of 480, more than 222 at 240) behind smaller ones, and a transport failure or the end of `ctx` while it was read. A program that used the result without looking stopped with a nil pointer. No result is nil now, and the addresses are read in their order. `ReadItems` is not affected.
 - **The comment of `Twin.Start` said that the time zero is the moment at which it returns.** It is the moment inside `Start` at which the clock begins to run, after the faults from `0s` are in place, as [API.md](API.md#a-start-of-its-own) and [ADR 0005](docs/adr/0005-digital-twin.md) say. What `Start` does is the same.
 - [ADR 0002](docs/adr/0002-s7commplus-profile.md) called the S7commPlus code of monindo's Java server and client their own work. It names HarpoS7 and s7commplus-python as sources, so it is a second simulator and no independent evidence.
 
@@ -37,6 +47,7 @@ The exported API is the same, so gorelease would allow a patch. It is a minor re
 
 ### Tests
 
+- `WriteMulti`, `WriteItems`, `ReadMulti` and `ReadItems` with small and large items in up to 26 orders, and each kind of failure at each request: what they say of each item is compared with what the other end received and confirmed, and the order of the requests with that of the items, which `ReadItems` does not promise.
 - Generated writes against the server of this repository, with 14 answers that cannot be used and 3 refusals in place of its own: the outcome, that nothing more is sent for that value before `Resolve`, and that other values are written.
 - Answers to a write that are damaged at random: what each call says of each item is compared with what the format says.
 - Each call that writes, with 16 answers that cannot be used and 5 refusals, and the same for the second part of a write in several requests: what the error matches, its text, that one request is sent, and that the next write on the session works. The same answers to a read never match `ErrOutcomeUnknown`.

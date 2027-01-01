@@ -648,29 +648,132 @@ func TestTogetherWithoutAnEnd(t *testing.T) {
 		<-s.Done()
 		checkEnd(t, s, &total)
 	})
-	t.Run("Close", func(t *testing.T) {
-		s := opened(t, slow(), sending(refusesOne(), func(sent int) int { // never as much as MaxPassed
-			if sent > pause {
-				time.Sleep(time.Millisecond)
-				return 1
+	for name, stalls := range map[string]bool{"Close": false, "Close while nothing more comes": true} {
+		t.Run(name, func(t *testing.T) {
+			closed := make(chan struct{})
+			s := opened(t, slow(), sending(refusesOne(), func(sent int) int {
+				switch {
+				case stalls && sent > maxTypesMessage-1000: // the last fragment made it too large
+					<-closed
+					return 0
+				case sent > pause: // never as much as MaxPassed
+					time.Sleep(time.Millisecond)
+					return 1
+				}
+				return 60000
+			}))
+			browsed := make(chan error, 1)
+			go func() {
+				_, err := s.Browse(context.Background())
+				browsed <- err
+			}()
+			foundTooLarge(s)
+			time.Sleep(20 * time.Millisecond) // the rest of the fragment is read by then
+			start := time.Now()
+			_ = s.Close()
+			close(closed)
+			if took := time.Since(start); took > slow().CloseTimeout/2 {
+				t.Errorf("Close took %v", took)
 			}
-			return 60000
-		}))
-		browsed := make(chan error, 1)
-		go func() {
-			_, err := s.Browse(context.Background())
-			browsed <- err
-		}()
-		foundTooLarge(s)
-		start := time.Now()
-		_ = s.Close()
-		if took := time.Since(start); took > slow().CloseTimeout/2 {
-			t.Errorf("Close took %v", took)
+			if err := <-browsed; !errors.Is(err, ErrClosed) || !errors.Is(s.Err(), ErrClosed) {
+				t.Errorf("Browse: %v; the session: %v", err, s.Err())
+			}
+		})
+	}
+}
+
+// Calls at once, some of which end before the reply does: the too large reply is asked
+// for once, and nobody gets less by that than one that calls alone.
+func TestTogetherTooLargeAtOnce(t *testing.T) {
+	for _, known := range []bool{false, true} { // that the types come together
+		t.Run(fmt.Sprintf("known %v", known), func(t *testing.T) {
+			p := twoBlocks()
+			p.together = known
+			waiting := make(chan struct{})
+			s := opened(t, slow(), sending(p, func(sent int) int {
+				if sent <= 1 {
+					<-waiting
+				}
+				if sent > maxTypesMessage+1<<20 {
+					return 0
+				}
+				return 60000
+			}))
+			if known {
+				if _, err := s.Browse(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.change(func() {
+				p.together = false
+				p.answered = func(request, payload string) string {
+					switch request {
+					case "92000002":
+						return refused
+					case all:
+						return byParts
+					}
+					return payload
+				}
+			})
+			p.requests()
+			var calls sync.WaitGroup
+			for i := range 16 {
+				calls.Go(func() {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					if i%4 == 0 {
+						go func() { <-waiting; cancel() }()
+					}
+					got, err := s.Browse(ctx)
+					if i%4 == 0 && errors.Is(err, context.Canceled) {
+						return
+					}
+					if err != nil || got.Blocks[0].Type == nil || got.Areas[2].Type == nil || !errors.Is(got.Blocks[1].Err, ErrLimit) || !isRefusal(got.Blocks[1].Err) {
+						t.Errorf("%d: %+v, %v", i, got, err)
+					}
+				})
+			}
+			time.Sleep(50 * time.Millisecond) // the others wait for their turn by then, or come later
+			close(waiting)
+			calls.Wait()
+			n := 0
+			for _, request := range p.requests() {
+				if request == all {
+					n++
+				}
+			}
+			if n != 1 || s.Err() != nil {
+				t.Errorf("asked for all %d times; the session: %v", n, s.Err())
+			}
+		})
+	}
+}
+
+// A session that found the types too large does not ask for them again, also not when the
+// program is a smaller one by then. A new session does.
+func TestTogetherTooLargeStays(t *testing.T) {
+	p := twoBlocks()
+	p.together = true
+	p.answered = func(request, payload string) string {
+		if request == all {
+			return allTypes(strings.Repeat("00", maxTypesMessage))
 		}
-		if err := <-browsed; !errors.Is(err, ErrClosed) || !errors.Is(s.Err(), ErrClosed) {
-			t.Errorf("Browse: %v; the session: %v", err, s.Err())
-		}
-	})
+		return payload
+	}
+	s := opened(t, slow(), p.serve)
+	if _, err := s.Browse(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.change(func() { p.answered = nil })
+	p.requests()
+	got, err := s.Browse(t.Context())
+	if err != nil || !errors.Is(got.Blocks[0].Err, ErrLimit) || slices.Contains(p.requests(), all) {
+		t.Errorf("the same session: %+v, %v", got, err)
+	}
+	if got, err = opened(t, slow(), p.serve).Browse(t.Context()); err != nil || got.Blocks[0].Type == nil {
+		t.Errorf("a new session: %+v, %v", got, err)
+	}
 }
 
 // ctx ends while the reply for all types arrives, before or after it is known that it is

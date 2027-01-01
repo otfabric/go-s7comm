@@ -146,15 +146,28 @@ func TestReaderPassesNoFurther(t *testing.T) {
 		t.Errorf("a message without an end: %v after %d octets; told %d times", err, in.read, found)
 	}
 
+	in = &fragments{length: 1000}
+	r = NewReader(in, 40)
+	r.SetLimit(40, func() {})
+	if m, err := r.Next(); err != nil || !m.Cut || r.PassNoMore() {
+		t.Errorf("after a message that was passed over: cut %v, %v, or it is still passed over", m.Cut, err)
+	}
+
 	in = &fragments{length: 1 << 40}
 	r = NewReader(in, 40)
-	r.SetLimit(40, r.PassNoMore) // while it is passed over
+	r.SetLimit(40, func() { // while it is passed over
+		if !r.PassNoMore() {
+			t.Error("it is not passing over a message")
+		}
+	})
 	if _, err := r.Next(); !errors.Is(err, ErrLimit) || in.read > headerSize+keptOfCut {
 		t.Errorf("after PassNoMore: %v after %d octets", err, in.read)
 	}
 	r = NewReader(&fragments{length: 40}, 40)
 	r.SetLimit(40, func() {})
-	r.PassNoMore()
+	if r.PassNoMore() {
+		t.Error("it is passing over a message that did not begin")
+	}
 	if m, err := r.Next(); err != nil || m.Cut || len(m.Data) != 40 {
 		t.Errorf("a message within the limit after PassNoMore: %v", err)
 	}

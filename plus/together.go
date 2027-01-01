@@ -161,15 +161,21 @@ func (b *browser) beside(k kindOf, id uint32, refusal error) error {
 	return refusal
 }
 
-// askAll asks for all objects of a kind. Its error ends the call.
+// errNotAsked is the error of a request for all of a kind that was not sent, because the
+// session knew by then that they are too large.
+var errNotAsked = errors.New("not asked for")
+
+// askAll asks for all objects of a kind, unless they turned out to be too large while it
+// waited for its turn. Its error ends the call.
 func (b *browser) askAll(ctx context.Context, k kindOf) error {
 	have, in := &b.asked[k], containers[k]
 	have.done = true
-	// What is too large is noted when it is found, and not after the reply: ctx may end
-	// before that, and the next call has to know.
-	b.whole, b.over = in.limit, func() { b.s.tooLarge(k, errCut) }
+	b.whole = &k
 	objects, err := b.explore(ctx, in.id, in.attrs...)
-	b.whole, b.over = 0, nil
+	b.whole = nil
+	if errors.Is(err, errNotAsked) {
+		return nil // beside says why
+	}
 	if err == nil {
 		have.all, err = inside(objects, k)
 	}

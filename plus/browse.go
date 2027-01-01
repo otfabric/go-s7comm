@@ -279,8 +279,7 @@ type browser struct {
 	given   given
 	octets  int
 	members int
-	over    func() // set for a request for all of a kind; is called when its reply is over the limit
-	whole   int    // that limit
+	whole   *kindOf // set for a request for all of this kind
 
 	asked [kindsOf]asked
 	login *bool // the answer of needsLogin
@@ -705,9 +704,22 @@ func (b *browser) read(ctx context.Context, f wire.Function, build func(seq uint
 
 // send is read for a reply that is of use with a return value other than 0.
 func (b *browser) send(ctx context.Context, f wire.Function, build func(seq uint16, session, integrity uint32) []byte) ([]byte, wire.ReturnValue, error) {
-	s, limit, over := b.s, maxBrowseMessage, b.over
-	if over != nil {
-		limit = b.whole
+	s, limit := b.s, maxBrowseMessage
+	var over func()
+	needed := func() error { return nil }
+	if b.whole != nil {
+		k := *b.whole
+		limit = containers[k].limit
+		// What is too large is noted when it is found, and not after the reply: ctx may
+		// end before that, and the next call has to know. So has one that waits for its
+		// turn by then.
+		over = func() { s.tooLarge(k, errCut) }
+		needed = func() error {
+			if s.why(k) != nil {
+				return errNotAsked
+			}
+			return nil
+		}
 	}
 	s.mu.Lock()
 	closed := s.closed
@@ -719,8 +731,8 @@ func (b *browser) send(ctx context.Context, f wire.Function, build func(seq uint
 		s.in.SetLimit(limit, over)
 		s.reads++ // the first number is 1, as S7CommPlusDriver counts
 		return build(seq, s.id, s.reads)
-	})
-	if over != nil {
+	}, needed)
+	if b.whole != nil {
 		return payload, value, err // it has a limit of its own, and comes once in a call
 	}
 	if b.octets += len(payload); b.octets > maxBrowseOctets {

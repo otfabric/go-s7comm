@@ -59,6 +59,7 @@ type Reader struct {
 	limit atomic.Int64
 	over  atomic.Pointer[func()] // see SetLimit; nil when a message over the limit is an error
 	stop  atomic.Bool            // see PassNoMore
+	drops atomic.Bool            // a message is being passed over
 
 	// The message whose fragments are arriving; version 0 when there is none.
 	version byte
@@ -90,8 +91,13 @@ func (r *Reader) SetLimit(limit int, over func()) {
 }
 
 // PassNoMore makes a message over its limit an error from now on, also one that is
-// being passed over, whatever SetLimit says. It may be called while Next runs.
-func (r *Reader) PassNoMore() { r.stop.Store(true) }
+// being passed over, whatever SetLimit says. It may be called while Next runs, and
+// reports whether Next is passing over one: it may wait for more of it, which need not
+// come, and only the end of the stream ends that.
+func (r *Reader) PassNoMore() bool {
+	r.stop.Store(true)
+	return r.drops.Load() // when it is set after this, Next sees stop
+}
 
 // Next returns the next message, or the next system event: one may arrive
 // between two fragments of a message, and the message then follows it.
@@ -123,11 +129,13 @@ func (r *Reader) Next() (Message, error) {
 			}
 			m := Message{Version: r.version, Data: r.data, Cut: r.cut}
 			r.version, r.data, r.cut = 0, nil, false
+			r.drops.Store(false)
 			return m, nil
 		}
 		r.version = version
 		if over := r.over.Load(); !r.cut && over != nil && length > int(r.limit.Load())-len(r.data) {
 			r.cut, r.length = true, len(r.data)
+			r.drops.Store(true)
 			r.data = bytes.Clone(r.data[:min(len(r.data), keptOfCut)])
 			(*over)()
 		}

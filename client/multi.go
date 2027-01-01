@@ -27,7 +27,7 @@ func readItemAnswer(n int) int { return 4 + n + n%2 }
 // item, the answer 4 bytes and the data of each, padded to an even length. An area whose answer does not
 // fit one PDU is read alone, chunked as ReadArea reads it; one of size zero is
 // not sent. It returns one result per address, in order, each as ReadArea
-// returns it (timers and counters are addressed by element). An invalid
+// returns it (timers and counters are addressed by element), and never nil. An invalid
 // address returns an error and reads nothing. A transport failure or the end
 // of ctx fails the result of every address not read yet.
 func (c *Client) ReadMulti(ctx context.Context, addrs []model.Address) ([]*ReadResult, error) {
@@ -54,7 +54,7 @@ func (c *Client) ReadMulti(ctx context.Context, addrs []model.Address) ([]*ReadR
 		}
 	}
 	if err := c.beginCall(ctx); err != nil {
-		failRest(out, addrs, 0, err)
+		failRest(out, addrs, err)
 		return out, nil
 	}
 	defer c.endCall()
@@ -71,24 +71,24 @@ func (c *Client) ReadMulti(ctx context.Context, addrs []model.Address) ([]*ReadR
 			first = first && !sent
 			out[g[0]] = res
 			if res.Cause != nil && res.Status != ReadStatusProtocolErr {
-				failRest(out, addrs, g[0]+1, res.Cause)
+				failRest(out, addrs, res.Cause)
 				return out, nil
 			}
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			failRest(out, addrs, g[0], err)
+			failRest(out, addrs, err)
 			return out, nil
 		}
 		if rateLimit > 0 && !first {
 			if err := c.ratePause(ctx, rateLimit); err != nil {
-				failRest(out, addrs, g[0], err)
+				failRest(out, addrs, err)
 				return out, nil
 			}
 		}
 		first = false
 		if err := c.readGroup(ctx, addrs, g, out); err != nil {
-			failRest(out, addrs, g[0], err)
+			failRest(out, addrs, err)
 			return out, nil
 		}
 	}
@@ -113,6 +113,10 @@ func planReadGroups(addrs []model.Address, pduSize int) [][]int {
 		}
 		need := readItemAnswer(a.Size * unitBytes(a.Area))
 		if need > maxAns {
+			if len(cur) > 0 { // the requests have the order of the addresses
+				groups = append(groups, cur)
+				cur, req, ans = nil, 0, 0
+			}
 			groups = append(groups, []int{i})
 			continue
 		}
@@ -177,9 +181,9 @@ func (c *Client) readGroup(ctx context.Context, addrs []model.Address, g []int, 
 	return nil
 }
 
-// failRest fails the result of every address from index from on that has none.
-func failRest(out []*ReadResult, addrs []model.Address, from int, err error) {
-	for i := from; i < len(addrs); i++ {
+// failRest fails the result of every address that has none.
+func failRest(out []*ReadResult, addrs []model.Address, err error) {
+	for i := range addrs {
 		if out[i] == nil {
 			out[i] = newFailedReadResult(max(addrs[i].Size, 0)*unitBytes(addrs[i].Area), err)
 		}
@@ -193,14 +197,15 @@ type WriteItem struct {
 	Data []byte
 }
 
-// WriteMulti writes several areas, packing as many items as fit the negotiated
-// PDU into one Write Var request, at most 20 items each. An item too large for one request is written
+// WriteMulti writes several areas in their order, packing as many items as fit the
+// negotiated PDU into one Write Var request, at most 20 items each. An item too large for one request is written
 // alone, chunked as WriteArea writes it; one with no data is not sent. It
 // returns one error per item, in order: nil when written, the item's return
 // code as an error (ReturnCodeError) when the PLC refused it. An invalid item
 // returns an error and writes nothing. A transport failure, the end of ctx or an
 // answer that cannot be used returns that error, and every item without an outcome
-// carries it too. When it matches ErrOutcomeUnknown, the items of the request in
+// of its own carries it too, one with no data included: then nil says that the PLC
+// confirmed the item. When it matches ErrOutcomeUnknown, the items of the request in
 // flight that carry it may have been written, and those after it were not sent. An
 // item for which that answer has a clear code keeps it: nil or the refusal.
 func (c *Client) WriteMulti(ctx context.Context, items []WriteItem) ([]error, error) {
@@ -220,8 +225,19 @@ func (c *Client) WriteMulti(ctx context.Context, items []WriteItem) ([]error, er
 	if len(items) == 0 {
 		return out, nil
 	}
+	// fail ends the call. Every item without an outcome of its own gets err: none may
+	// look like one that was written, wherever the plan has put it.
+	settled := make([]bool, len(items))
+	fail := func(err error) ([]error, error) {
+		for i := range out {
+			if !settled[i] {
+				out[i] = err
+			}
+		}
+		return out, err
+	}
 	if err := c.beginCall(ctx); err != nil {
-		return failWrites(out, 0, err), err
+		return fail(err)
 	}
 	defer c.endCall()
 
@@ -234,36 +250,36 @@ func (c *Client) WriteMulti(ctx context.Context, items []WriteItem) ([]error, er
 	first := true
 	for _, g := range planWriteGroups(items, pduSize) {
 		if err := ctx.Err(); err != nil {
-			return failWrites(out, g[0], err), err
+			return fail(err)
 		}
 		if len(g) == 1 && wire.WriteVarItemSize(len(items[g[0]].Data)) > maxReq {
 			err := c.writeArea(ctx, items[g[0]].Addr, items[g[0]].Data, pduSize, rateLimit, first)
 			first = false
 			if err != nil && !isRefusal(err) {
-				return failWrites(out, g[0], err), err
+				return fail(err)
 			}
-			out[g[0]] = err
+			out[g[0]], settled[g[0]] = err, true
 			continue
 		}
 		if rateLimit > 0 && !first {
 			if err := c.ratePause(ctx, rateLimit); err != nil {
-				return failWrites(out, g[0], err), err
+				return fail(err)
 			}
 		}
 		first = false
 		codes, err := c.writeGroup(ctx, items, g)
 		if err != nil {
-			return failWrites(out, g[0], err), err
+			return fail(err)
 		}
 		var unknown error
 		for k, i := range g {
-			out[i] = writeCodeError(codes[k])
+			out[i], settled[i] = writeCodeError(codes[k]), true
 			if unknown == nil && errors.Is(out[i], ErrOutcomeUnknown) {
 				unknown = out[i]
 			}
 		}
 		if unknown != nil { // the other items of the request keep what the PLC said of them
-			return failWrites(out, g[len(g)-1]+1, unknown), unknown
+			return fail(unknown)
 		}
 	}
 	return out, nil
@@ -283,6 +299,10 @@ func planWriteGroups(items []WriteItem, pduSize int) [][]int {
 		}
 		need := wire.WriteVarItemSize(len(it.Data))
 		if need > maxReq {
+			if len(cur) > 0 { // the items are written in their order
+				groups = append(groups, cur)
+				cur, size = nil, 0
+			}
 			groups = append(groups, []int{i})
 			continue
 		}
@@ -360,14 +380,4 @@ func protocolFailure(err error) error { return fmt.Errorf("%w: %w", err, ErrProt
 func isRefusal(err error) bool {
 	s7, ok := errors.AsType[*wire.S7Error](err)
 	return ok && (s7.Class != 0 || s7.Code != 0)
-}
-
-// failWrites sets err on every item from index from on that has no outcome yet.
-func failWrites(out []error, from int, err error) []error {
-	for i := from; i < len(out); i++ {
-		if out[i] == nil {
-			out[i] = err
-		}
-	}
-	return out
 }

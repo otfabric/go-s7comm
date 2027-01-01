@@ -338,7 +338,10 @@ func (s *Session) fragmentSize() int {
 // A request whose ctx ends is on its way all the same, and there is nothing
 // that calls it back. Its reply is dropped when it comes, and the next request
 // waits for that. When it could not even be written, the session ends.
-func (s *Session) request(ctx context.Context, f wire.Function, version byte, build func(uint16) []byte) ([]byte, wire.ReturnValue, error) {
+//
+// checks are made when the turn has come, for what may have changed until then. The
+// first error is that of request, and nothing is sent.
+func (s *Session) request(ctx context.Context, f wire.Function, version byte, build func(uint16) []byte, checks ...func() error) ([]byte, wire.ReturnValue, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
@@ -348,6 +351,12 @@ func (s *Session) request(ctx context.Context, f wire.Function, version byte, bu
 		return nil, 0, s.Err()
 	case <-ctx.Done():
 		return nil, 0, ctx.Err()
+	}
+	for _, still := range checks {
+		if err := still(); err != nil {
+			<-s.turn
+			return nil, 0, err
+		}
 	}
 	x := &exchange{function: f, sequence: s.next(), reply: make(chan wire.Response, 1)}
 	s.mu.Lock()
@@ -564,13 +573,17 @@ func (s *Session) Close() error {
 		limit := time.AfterFunc(s.closeTimeout, func() { _ = s.transport.Close() })
 		defer limit.Stop()
 		if s.id != 0 && s.Err() == nil {
-			s.in.PassNoMore() // the turn would come after a reply that nobody wants
-			// The number is the first one of the counter for requests that
-			// change something, as S7CommPlusDriver counts.
-			_, _, err := s.request(context.Background(), wire.FuncDeleteObject, wire.Version2, func(seq uint16) []byte {
-				return wire.DeleteSession(seq, s.id, 1)
-			})
-			s.log.Debug("s7commplus: session deleted", "error", err)
+			if s.in.PassNoMore() {
+				// A reply is passed over, and the turn would come only after it.
+				s.end(ErrClosed)
+			} else {
+				// The number is the first one of the counter for requests that
+				// change something, as S7CommPlusDriver counts.
+				_, _, err := s.request(context.Background(), wire.FuncDeleteObject, wire.Version2, func(seq uint16) []byte {
+					return wire.DeleteSession(seq, s.id, 1)
+				})
+				s.log.Debug("s7commplus: session deleted", "error", err)
+			}
 		}
 		if s.tls != nil {
 			_ = s.tls.Close()
