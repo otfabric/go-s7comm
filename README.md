@@ -23,7 +23,7 @@ The library provides:
 - S7commPlus over TLS for S7-1200 and S7-1500, in a [module of its own](#s7commplus): experimental, read only, and never tested with a real CPU
 - An in-memory S7 server for tests (`server`): Setup Communication, Read Var and Write Var on DBs, inputs, outputs and markers, Read Var of timers and counters (writes refused with `0x03`) and of the S7-400's DBREAD items, with the codes Siemens defines for them
 
-**Docs:** [API.md](API.md) (public API) · [ERRORS.md](ERRORS.md) (error and result semantics) · [OBSERVABILITY.md](OBSERVABILITY.md) (logging) · [ARCHITECTURE.md](ARCHITECTURE.md) (layers, concurrency) · [TESTING.md](TESTING.md) (test tiers) · [INTEROPERABILITY.md](INTEROPERABILITY.md) (peers, results) · [Feature status](docs/FEATURE-STATUS.md) · [Data types](docs/DATA-TYPES.md) · [Test without a PLC](docs/guides/test-without-a-plc.md) · [LIMITATIONS.md](LIMITATIONS.md) · [Roadmap](docs/ROADMAP.md) · [RELEASE.md](RELEASE.md) (changelog)
+**Docs:** [API.md](API.md) (public API) · [ERRORS.md](ERRORS.md) (error and result semantics) · [OBSERVABILITY.md](OBSERVABILITY.md) (logging) · [ARCHITECTURE.md](ARCHITECTURE.md) (layers, concurrency) · [TESTING.md](TESTING.md) (test tiers) · [INTEROPERABILITY.md](INTEROPERABILITY.md) (peers, results) · [Feature status](docs/FEATURE-STATUS.md) · [Data types](docs/DATA-TYPES.md) · [Test without a PLC](docs/guides/test-without-a-plc.md) · [LIMITATIONS.md](LIMITATIONS.md) · [Plan for tests with controllers](docs/CONTROLLER-VALIDATION.md) (proposed) · [Roadmap](docs/ROADMAP.md) · [RELEASE.md](RELEASE.md) (changelog)
 
 ## Table of contents
 

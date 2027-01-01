@@ -410,9 +410,10 @@ func TestRevision(t *testing.T) {
 	}
 }
 
-// A revision that only changes who may write has another marker, with the same layout. So
-// a program from before finds that its marker is gone, also for the values that nobody
-// restricted, and there is no code until somebody renewed it.
+// A revision that only changes who may write has another marker, with the same layout. So,
+// once that is in the controller, a program from before finds that its marker is gone,
+// also for the values that nobody restricted, and there is no code until somebody
+// renewed it.
 func TestPolicy(t *testing.T) {
 	const (
 		setpoint = `<Member Name="Setpoint" Datatype="Real" />`

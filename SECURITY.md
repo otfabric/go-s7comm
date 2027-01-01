@@ -98,6 +98,7 @@ An application that must keep a durable record before a client's write changes m
 Package `typed` writes only values that were listed when the code was generated, to a data block that carries the marker of that layout and its restrictions, and only after the function of the `Writer` permitted that one write ([API.md](API.md#writes-from-generated-code)). These checks are against accidents:
 
 - The marker is no signature. Everybody can compute it, and who can write to the data block can write the marker.
+- A new restriction in the project stops an older program only when the new marker is in the controller. A download can keep the old one: stop older programs first, and compare ([how](docs/adr/0004-writes-from-generated-code.md#commissioning)).
 - S7comm has no authentication here. Who reaches the controller can write to it without this library. Keep the network closed.
 - After an unknown outcome only the `Writer` that sent the write refuses the value. A new one, or a restart, forgets it.
 - The function of the `Writer` is the place for your rules: who, when, and between which limits. A function that always returns nil has none.
