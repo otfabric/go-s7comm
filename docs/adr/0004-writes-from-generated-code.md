@@ -69,6 +69,8 @@ So the project has to carry its own evidence, in bytes that can be read.
 
    **The policy is what the project says about who may write to the data block.** A project can forbid writes to a value and leave every offset as it was. Without the policy in the marker a program from before would find its marker and write. So every restriction of points 5 to 7 is in it, with the member, structure, array, type or data block that has it; the language of the block; and what the reader did not understand. One restriction that comes, goes or moves stops every program that was built before, also for the values that nobody restricted. A default that is written out, a comment, and the name of a type change nothing.
 
+   *Clarified 2027-01-01:* it stops them when the new marker is **in the controller**, and not when it is in the project. A download can keep the old one: see [When a download keeps the old marker](#when-a-download-keeps-the-old-marker).
+
    The digest of the policy is SHA-256 over this text, in hexadecimal. Strings are quoted as Go's `%q` does, names and values of restrictions are in lower case, and each line ends with a line feed:
 
    - `s7-write-policy/1`;
@@ -83,7 +85,7 @@ So the project has to carry its own evidence, in bytes that can be read.
 11. **Another format gets another version.** Code that knows a version refuses every other one. A change of a digest format is a new version too, because it is in the hash. Version 1 had the layout only. It was in no release, and its markers are refused.
 12. **Why the last member.** A change that makes the block longer or shorter moves the marker, so old code no longer finds it, even when nobody renewed it. The block also gets an even length by it, and so one that `Block.Check` can compare.
 13. **Nothing here writes the marker.** The generator refuses it in the list, the runtime refuses a value that touches it, and there is no function that repairs one. It is put there with the project.
-14. **What is compared is the value at run time, not the start value.** The generator sees the start value in the project; the runtime reads what the data block holds now. The two can differ: the block was not loaded, it was loaded and kept its old values, the PLC program or an operator changed it. Every one of these refuses the write, and none is repaired. In the project the marker should have `ExternalWritable` off, and no program should write it.
+14. **What is compared is the value at run time, not the start value.** The generator sees the start value in the project; the runtime reads what the data block holds now. The two can differ: the block was not loaded, it was loaded and kept its old values, the PLC program or an operator changed it. Every one of these refuses the write, and none is repaired. *Clarified 2027-01-01:* this is about code made from the project as it is now. Code from before finds the marker that it was made with when the block kept its old values, and writes: [below](#when-a-download-keeps-the-old-marker). In the project the marker should have `ExternalWritable` off, and no program should write it.
 
 ### Before every write
 
@@ -144,6 +146,7 @@ So the project has to carry its own evidence, in bytes that can be read.
 
 - **A change between the check and the write.** The marker is read in one request and the value is written in another. S7comm has no request that does both, so a download or a program that changes the block in between is not seen. The marker is read last to make that time short. It cannot be made zero.
 - **A change with the old marker in it.** Somebody changes the order of two members of one length, or forbids writes to a value, does not renew the marker, and loads the block. New code cannot be made from that project (9). A program that was built before finds its marker and the right length, and writes: to the wrong place, or to the value that is now forbidden. Only the people who load the project can prevent it: the marker is renewed with every change of the block, and the check of point 9 belongs in the release of the PLC project.
+- **A download that keeps the old marker** (clarified 2027-01-01). The marker was renewed in the project, and the controller still has the old one: [below](#when-a-download-keeps-the-old-marker).
 - **A repeated write after an unknown outcome** by a new `Writer`, after a restart, or past the `Writer` (19).
 - **A safety block that the export calls `DB`.** Point 6 rests on what Siemens documents, and on one public export that has `F_DB`.
 - **A decision that is not in the project.** The marker has what the project says. It does not have `gen.Options.Writable`: a program that was built with a longer list still writes what was in it. Whether a block can be reached with OPC UA or the web server (`DBAccessibleFromOPCUA`, `DBAccessibleFromWebserver`) is not taken for a restriction.
@@ -151,13 +154,46 @@ So the project has to carry its own evidence, in bytes that can be read.
 - **Intent.** No part of this is authentication. S7comm has none, and whoever reaches the controller can write without this library.
 - **A value that fits its type and harms the process.** The project has no limits for values. The function of point 15 and the PLC program are the places for them.
 
+### When a download keeps the old marker
+
+*Clarification of 2027-01-01 to points 8 and 14. No decision changes with it, and neither does what the library permits or refuses.*
+
+The marker is a start value in the project and an actual value in the controller. Entering a new one changes start values only. Siemens describes what a download does then:
+
+| Download | Siemens says |
+|---|---|
+| In RUN, the structure of the block is the same | The actual values of all tags stay. A changed start value acts from the next change from STOP to RUN ([Editing data blocks in online mode](https://docs.tia.siemens.cloud/r/en-us/v21/programming-data-blocks/online-and-diagnostic-functions-for-data-blocks/editing-data-blocks-in-online-mode), V21) |
+| In STOP | Tags that are not retentive get the new start values with the next start. Retentive ones keep their actual values (the same page). For the S7-1200 and S7-1500, another page says that they keep them only when *Software (changes only)* was loaded and the structure is the same; on the S7-1500 also after a change within the memory reserve ([Introduction to downloading blocks](https://docs.tia.siemens.cloud/r/en-us/v20/compiling-and-downloading-plc-programs/downloading-blocks-for-s7-1200/1500-s7-1200-s7-1500/introduction-to-downloading-blocks-s7-1200-s7-1500), V20) |
+| In RUN, the structure is another one | All tags get their start values, except when a memory reserve of the block takes the change (the first page) |
+
+Neither page says whether a changed restriction counts as a change of the structure. If it does not, **the old marker staying in the controller is what these pages describe for a download in RUN, also in a block that is not retentive, and for a retentive block in STOP as well.** None of this was tried with a CPU here.
+
+Then code from the new project is refused, which is right. **But a program that was built before finds its marker and the right length, and writes, also the value that the project has restricted since.** `TestWriteLimitationControllerKeptItsMarker` shows it against our own server. It shows the same when two members of one type have changed places, which would be a write to the wrong value. Whether a controller can be in that state is not known: the first page says that all tags get their start values when the structure changes in RUN, and for STOP the two pages do not say the same about retentive tags.
+
+What to do is in [Commissioning](#commissioning), points 1, 3 and 4.
+
 ## Commissioning
 
 Before a program writes to a controller, somebody who is responsible for it does this, and does it again after each change of a data block or of who may write to it:
 
-1. Enter the marker in TIA Portal, generate the code from an XML export of that same project, and load it.
-2. Check with the generated code that the marker in the controller is the right one (`typed.Block.CheckMarker`), and that known values are where they should be. That reads only.
-3. Decide which interlocks in the PLC program limit each value that can be written.
+1. Stop every program that was built from the project before and can write. *(Added 2027-01-01.)*
+2. Enter the marker in TIA Portal, generate the code from an XML export of that same project, and load the project.
+3. Check that the marker **in the controller** is the one of the new project: with the new code (`typed.Block.CheckMarker`), or with the two commands below. Check also that known values are where they should be. That reads only.
+4. When it is the old one, the download kept the actual values. *(Added 2027-01-01.)* See to it that the data block gets its start values, and do point 3 again. For tags that are not retentive, the next change from STOP to RUN does that, says Siemens; for retentive ones it describes a rebuild of all blocks and *Download and reset PLC program*, **which sets all tags to their start values, and on an S7-1200 or S7-1500 puts the CPU into STOP**. Somebody who knows the process decides when and how.
+5. Start programs that can write only after point 3 has succeeded. One that was built before is refused from then on, and has to be built again.
+6. Decide which interlocks in the PLC program limit each value that can be written.
+
+With [s7commctl](https://github.com/otfabric/s7commctl) and nothing but the export, for a data block `Drive` that is DB20 with 102 bytes:
+
+```sh
+# the marker of the project
+s7commctl generate marker ./export --manifest plant.json --block Drive
+
+# the marker in the controller: the last 20 bytes, so the offset is the length less 20
+s7commctl read --ip 192.0.2.10 --rack 0 --slot 1 --db 20 --offset 82 --size 20 --type dword
+```
+
+All five values have to be equal. The second command prints them in hexadecimal too, in brackets. It shows the marker at the moment of the read: after each later download, look again.
 
 ## Verification
 
@@ -168,13 +204,13 @@ Before a program writes to a controller, somebody who is responsible for it does
 - Restrictions at every level: block, structure, type, element, and the use of a type.
 - Some 65 places of an XML export where a restriction can be, every container among them: each gives an attribute or an issue of the right data block or type, or an error.
 - Something that is not understood in a type of a type, in a structure and in an array, with a data block that has the name of the outer type.
-- Some 20 revisions of a project that change a restriction and no offset: each has another marker, and there is no code before it is renewed. A program from before is refused by a server with the new marker.
+- Some 20 revisions of a project that change a restriction and no offset: each has another marker, and there is no code before it is renewed. A program from before is refused by a server with the new marker. *Added 2027-01-01:* one that still has the old marker takes its write (`TestWriteLimitationControllerKeptItsMarker`): a limit, and no protection.
 - The digest of the policy, and the marker, were worked out by another program from the description in point 8.
 - A controller that does not tell the length, with the right marker: refused.
 - A data block that is a safety block, one of another language, and one that says nothing, also as a source file: refused.
 - An answer that is lost: `unknown`, one Write Var job, and no other from that `Writer` until `Resolve`. Another `Writer` writes: a test shows it, so that a change of it does not go unseen.
 
-**No claim that this is ready for production is made before it was tried with real controllers under control:** at least an S7-300 or S7-400 and an S7-1200 or S7-1500, on a bench, with an answer to these: does the CPU tell the length, does a download keep or replace the marker, which code refuses a protected block. No such test is planned yet, and nobody does it on a plant that runs.
+**No claim that this is ready for production is made before it was tried with real controllers under control:** at least an S7-300 or S7-400 and an S7-1200 or S7-1500, on a bench, with an answer to these: does the CPU tell the length, does a download keep or replace the marker, which code refuses a protected block. No such test is planned yet, and nobody does it on a plant that runs. *Update, 2027-01-01: a [plan](../CONTROLLER-VALIDATION.md) is proposed, and not approved.*
 
 ## Alternatives
 

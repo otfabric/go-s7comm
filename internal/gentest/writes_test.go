@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
+	"regexp"
 	"testing"
 
 	"github.com/otfabric/go-s7comm/client"
@@ -215,6 +217,105 @@ func TestRestrictionRevision(t *testing.T) {
 	// Reads do not need the marker.
 	if _, err := writes.DriveRamp.Read(t.Context(), c); err != nil {
 		t.Error(err)
+	}
+}
+
+// A LIMIT, and nothing that is prevented: LIMITATIONS.md and ADR 0004 say so.
+//
+// Here everybody did what the documents ask for. The project was changed, somebody
+// entered the new marker in it, and new code can be made from it. But the download kept
+// the actual values of the data block, so the controller still has the marker from
+// before. Siemens documents that a download in RUN does so for every value when the
+// structure is the same, and one in STOP for retentive values. The bytes of the
+// server stand for such a controller: no CPU took part, and nothing here shows what one
+// does.
+//
+// New code is refused then. A program from before finds its marker and the right length,
+// and writes: the value that the project has restricted since, or to the place where
+// another value is now.
+func TestWriteLimitationControllerKeptItsMarker(t *testing.T) {
+	const dir, setpoint = "../../gen/testdata/writes/", `<Member Name="Setpoint" Datatype="Real" `
+	replace := func(b []byte, pairs ...string) []byte {
+		t.Helper()
+		for i := 0; i < len(pairs); i += 2 {
+			if bytes.Count(b, []byte(pairs[i])) != 1 {
+				t.Fatalf("there is not one %q", pairs[i])
+			}
+			b = bytes.Replace(b, []byte(pairs[i]), []byte(pairs[i+1]), 1)
+		}
+		return b
+	}
+	for name, change := range map[string]struct {
+		drive, manifest []string
+	}{
+		"a new restriction": {drive: []string{setpoint, setpoint + `ExternalWritable="false" `}},
+		// Whether a CPU can keep its values when two members change places is not known.
+		"two values changed places": {
+			drive:    []string{`Name="Setpoint"`, `Name="X"`, `Name="Ramp"`, `Name="Setpoint"`, `Name="X"`, `Name="Ramp"`},
+			manifest: []string{`"Setpoint": "0.0"`, `"X": "0.0"`, `"Ramp": "4.0"`, `"Setpoint": "4.0"`, `"X": "0.0"`, `"Ramp": "0.0"`},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := func(name string, pairs ...string) project.Input {
+				b, err := os.ReadFile(dir + name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return project.Input{Name: name, Data: replace(b, pairs...)}
+			}
+			types, drive := file("types.udt"), file("Drive.xml", change.drive...)
+			m, err := project.ReadManifest(file("manifest.json", change.manifest...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := project.Read(types, drive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			words, err := gen.Marker(p, m, "Drive")
+			if err != nil || words == driveMarker {
+				t.Fatalf("the marker of the project did not change: %x, %v", words, err)
+			}
+			// A person enters the new marker in the project.
+			for i, w := range words {
+				if w != driveMarker[i] {
+					drive.Data = replace(drive.Data, fmt.Sprintf("16#%08X", driveMarker[i]), fmt.Sprintf("16#%08X", w))
+				}
+			}
+			if p, err = project.Read(types, drive); err != nil {
+				t.Fatal(err)
+			}
+			code, err := gen.Generate(p, m, gen.Options{Writable: []string{"Drive.Enable"}})
+			if err != nil {
+				t.Fatalf("no new code, so the project is not in order: %v", err)
+			}
+
+			// The download kept the actual values, the marker among them.
+			image := DriveImage()
+			srv, c := serveDrive(t, server.Config{}, bytes.Clone(image))
+
+			// New code refuses, and CheckMarker of new code is how a person sees it.
+			l, err := p.Layout("Drive", m)
+			policy := regexp.MustCompile(`Policy: +"([0-9a-f]{64})"`).FindSubmatch(code.Source)
+			if err != nil || policy == nil {
+				t.Fatalf("no digests: %v", err)
+			}
+			next := writes.Drive.Block()
+			next.Digest, next.Policy = l.Digest, string(policy[1])
+			if err := next.CheckMarker(t.Context(), c); !errors.Is(err, typed.ErrMarker) {
+				t.Errorf("new code takes the marker from before: %v", err)
+			}
+
+			// The program from before writes.
+			wr := typed.NewWriter(c, func(context.Context, typed.Operation) error { return nil })
+			if o, err := writes.DriveSetpointWritable.Write(t.Context(), wr, 1); o != typed.OutcomeAcknowledged || err != nil {
+				t.Errorf("this limit is gone: change what the documents say. %s, %v", o, err)
+			}
+			copy(image, []byte{0x3F, 0x80, 0, 0})
+			if got, err := srv.Read(server.AreaDB, 20, 0, len(image)); err != nil || !bytes.Equal(got, image) {
+				t.Errorf("%x, %v", got, err)
+			}
+		})
 	}
 }
 

@@ -34,6 +34,8 @@ go-ads has this for TwinCAT ([its ADR 0021](https://github.com/otfabric/go-ads/b
    | Tells the length of a data block, which ADR 0004 (point 16) needs for a write | yes: seven data blocks recorded | not known: off | not known: off |
    | Refuses a write to a `READ_ONLY` data block with 0x03 | recorded for a timer and a counter, not for a data block: the same code | not known: the same code | recorded for an S7-1200; not known for an S7-1500: the same code |
 
+   *Clarified 2027-01-01:* the second row is an exception to "nothing by likeness", and not an example of it. `0x03` for a write to a `READ_ONLY` **data block** is recorded for one S7-1200 (V4.2) only. Each simulated controller gives it, because it has to refuse the write with some code, and no other one is recorded. For the S7-300, the S7-400 and the S7-1500 it is an assumption: that the write is refused there, and with which code, is not known ([LIMITATIONS.md](../../LIMITATIONS.md)). What the simulated controller does stays as it is.
+
    Clarified 2026-12-31 while building 3.3: the table has a third row, for (13).
 
    | | S7-300 | S7-400 | S7-1200, S7-1500 |
