@@ -7,7 +7,13 @@ The tags of this module are `plus/vX.Y.Z`. It has its own version, independent o
 **Date:** 2027-01-02
 **Previous release:** v0.1.1
 
-A CPU that refuses to give a single type is browsed and read now. The API is the same. The module is still experimental, not ready for production and never tested with a real CPU.
+A CPU that refuses to give a single type is browsed and read now. The API is the same.
+
+S7commPlus is a read-only Go client for modern Siemens PLCs, tested against reference implementations and recorded protocol traffic. We welcome community contributions to extend our hardware and firmware compatibility coverage.
+
+**The label "experimental" is gone.** It said that the module was not tested with a physical CPU, which is still so, and it sounded like an unfinished module. [Compatibility](README.md#compatibility) says it in its place, for each CPU and each function: hardware verified, recorded traffic verified, simulator verified, not yet verified or unsupported. Nothing is hardware verified yet.
+
+**It reads only, in this version.** That is where it began, and no limit of the protocol. Login with your own password and writes of process values are [planned](../docs/ROADMAP.md#m2-s7commplus), each after a decision of its own.
 
 ### Fixed
 
@@ -27,6 +33,7 @@ A CPU that refuses to give a single type is browsed and read now. The API is the
 
 ### Documentation
 
+- The compatibility matrix. The command `plus-report` has the new wording too: it still says that it is not for a controller in production.
 - What is known of whole arrays, with the sources: one recorded, others reported, and one server that refuses them. `Read` asks for them as before.
 - The Java server of monindo as a second simulator, and what it does not show: it names HarpoS7 and s7commplus-python as sources, and no CPU was tried with it.
 

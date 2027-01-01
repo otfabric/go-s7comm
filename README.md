@@ -20,7 +20,7 @@ The library provides:
 - SZL-based identification and diagnostics helpers
 - Block listing, block metadata retrieval, and block upload
 - Low-level wire parsing/encoding packages for protocol internals
-- S7commPlus over TLS for S7-1200 and S7-1500, in a [module of its own](#s7commplus): experimental, read only, and never tested with a real CPU
+- S7commPlus over TLS for S7-1200 and S7-1500, in a [module of its own](#s7commplus): read only, with a [compatibility matrix](plus/README.md#compatibility)
 - An in-memory S7 server for tests (`server`): Setup Communication, Read Var and Write Var on DBs, inputs, outputs and markers, Read Var of timers and counters (writes refused with `0x03`) and of the S7-400's DBREAD items, with the codes Siemens defines for them
 
 **Docs:** [API.md](API.md) (public API) · [ERRORS.md](ERRORS.md) (error and result semantics) · [OBSERVABILITY.md](OBSERVABILITY.md) (logging) · [ARCHITECTURE.md](ARCHITECTURE.md) (layers, concurrency) · [TESTING.md](TESTING.md) (test tiers) · [INTEROPERABILITY.md](INTEROPERABILITY.md) (peers, results) · [Feature status](docs/FEATURE-STATUS.md) · [Data types](docs/DATA-TYPES.md) · [Test without a PLC](docs/guides/test-without-a-plc.md) · [LIMITATIONS.md](LIMITATIONS.md) · [Plan for tests with controllers](docs/CONTROLLER-VALIDATION.md) (proposed) · [Roadmap](docs/ROADMAP.md) · [RELEASE.md](RELEASE.md) (changelog)
@@ -98,7 +98,7 @@ go-s7comm/
 ├── gen/               Offline generator: Go types and typed names from a project
 ├── typed/             What generated code reads and writes values with
 ├── twin/              Experimental: a simulated controller made from a project, for tests
-├── plus/              Module of its own, experimental: S7commPlus sessions over TLS, browsing, reads by name, access level
+├── plus/              Module of its own: S7commPlus sessions over TLS, browsing, reads by name, access level
 │   └── examples/      project: read by the names of a TIA Portal project (a module that is not released)
 ├── interop/           Build-tagged (`-tags=interop`) Snap7 black-box tests
 ├── internal/capture/  Reader for the recorded captures (tests only)
@@ -334,13 +334,15 @@ It is experimental, and a simulator and no PLC runtime: it runs no PLC program a
 
 ## S7commPlus
 
+S7commPlus is a read-only Go client for modern Siemens PLCs, tested against reference implementations and recorded protocol traffic. We welcome community contributions to extend our hardware and firmware compatibility coverage.
+
 [Module plus](plus/README.md) opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus with TLS. It browses data blocks and tags, and reads values of data blocks by name:
 
 ```sh
 go get github.com/otfabric/go-s7comm/plus
 ```
 
-**It is experimental, and not ready for production:** it was never tested with a real CPU, only with recorded replies and a simulator. It has a version of its own ([notes](plus/RELEASE.md)), and nothing of the classic packages uses it. It writes nothing, does not log in, and falls back to nothing. [Every feature with its evidence](docs/FEATURE-STATUS.md#module-plus-s7commplus). If you have a CPU to test it with, [please report what happened](plus/README.md#reports-from-a-controller).
+**[Compatibility](plus/README.md#compatibility)** has what was verified, and how, for each CPU and function. No physical CPU has been tested by this project yet. The module has a version of its own ([notes](plus/RELEASE.md)), and nothing of the classic packages uses it. It writes nothing, does not log in, and falls back to nothing. [Every feature with its evidence](docs/FEATURE-STATUS.md#module-plus-s7commplus). If you have a CPU to test it with, [please report what happened](plus/README.md#reports-from-a-controller).
 
 ## Development
 

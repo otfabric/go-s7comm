@@ -5,7 +5,7 @@
 It is written for an engineer who has a laboratory with Siemens controllers and does not know this repository. It covers two protocols, which are never mixed:
 
 - **Classic S7comm**, which addresses bytes: the root module and the command `s7commctl`.
-- **S7commPlus over TLS**, which addresses names: the module [`plus`](../plus/README.md). It is experimental and only reads.
+- **S7commPlus over TLS**, which addresses names: the module [`plus`](../plus/README.md). It only reads.
 
 Facts about Siemens products have a link to Siemens. Where we have no such source, it says **to be determined**.
 
