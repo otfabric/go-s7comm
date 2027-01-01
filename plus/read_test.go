@@ -105,7 +105,7 @@ type plant struct {
 	names  map[byte]string   // of the data blocks, by number
 	kinds  map[byte]uint32   // their types
 	types  map[uint32][]decl // by id
-	values map[string]string // the PValue, by block and path such as "1.9.0", or an error behind a "!"
+	values map[string]string // the PValue, by block or area and path such as "1.9.0" and "area82.9", or an error behind a "!"
 	level  string            // the reply to a request for the access level, or empty to refuse it
 	log    []string          // the requests: the items of a read, the id of an Explore, or "level"
 	// together makes the CPU refuse a type or a block by its id. It then gives the
@@ -194,7 +194,7 @@ func (p *plant) payload(r request) string {
 	values, errs, value := "", "", "00"
 	for i, item := range items {
 		v, ok := p.values[item]
-		if n, isType := strings.CutSuffix(item, ".1"); !ok && isType && !strings.Contains(n, ".") {
+		if n, isType := strings.CutSuffix(item, ".1"); !ok && isType && !strings.ContainsAny(n, ".a") {
 			number, _ := strconv.Atoi(n)
 			v = fmt.Sprintf("0012%08x", p.kinds[byte(number)])
 		} else if !ok {
@@ -241,10 +241,14 @@ func itemsOf(payload []byte) (items []string) {
 		if crc := next(); crc != 0 {
 			panic("a checksum")
 		}
-		item := fmt.Sprint(next() & 0xFFFF)
+		block := next()
+		item, subArea := fmt.Sprint(block&0xFFFF), uint32(2550)
+		if block < 1<<16 {
+			item, subArea = "area"+item, 3736
+		}
 		n := next()
-		if numbers -= n + 3; next() != 2550 {
-			panic("another area")
+		if numbers -= n + 3; next() != subArea {
+			panic("another sub-area")
 		}
 		for range n - 1 {
 			item += fmt.Sprintf(".%d", next())
@@ -435,10 +439,10 @@ func TestVariableErrors(t *testing.T) {
 		"D1.matrix[1,7]":       {ErrName, "the elements 5 to 6 in dimension 2, and not 7"},
 		"D1.matrix[1]":         {ErrName, "2 dimensions, and not 1"},
 		"D1.speed[0]":          {ErrName, "0 dimensions, and not 1"},
-		"D9.speed":             {ErrName, `no data block "D9"`},
-		"d1.speed":             {ErrName, `no data block "d1"`},
-		"FB.speed":             {ErrName, `no data block "FB"`},
-		"Bare.speed":           {ErrName, `no data block "Bare"`},
+		"D9.speed":             {ErrName, `no data block and no area "D9"`},
+		"d1.speed":             {ErrName, `no data block and no area "d1"`},
+		"FB.speed":             {ErrName, `no data block and no area "FB"`},
+		"Bare.speed":           {ErrName, `no data block and no area "Bare"`},
 		"Twice.speed":          {ErrName, "more than one data block"},
 		"D1[1].speed":          {ErrName, "has no elements"},
 		"D1.Speed":             {ErrName, `no member "Speed"`},
@@ -452,9 +456,13 @@ func TestVariableErrors(t *testing.T) {
 		"D1.one":               {ErrUnsupported, "a structure as a whole"},
 		"D1.many":              {ErrUnsupported, "a structure as a whole"},
 		"D1.many[1]":           {ErrUnsupported, "a structure as a whole"},
-		"bit memory":           {ErrUnsupported, "a tag of an area"},
-		`"bit memory".bit`:     {ErrUnsupported, "a tag of an area"},
-		"inputs.bit":           {ErrUnsupported, "a tag of an area"},
+		"bit memory":           {ErrUnsupported, "an area as a whole"},
+		"bit memory[1].bit":    {ErrName, "an area has no elements"},
+		"bit memory.Bit":       {ErrName, `no member "Bit"`},
+		"inputs.bit":           {nil, "the CPU refused Explore"},
+		"counters.C1":          {ErrUnsupported, "no source says how its value travels"},
+		"timers.T1":            {ErrUnsupported, "no source says how its value travels"},
+		"flags.bit":            {ErrName, `no data block and no area "flags"`},
 		"D1.matrix":            {ErrUnsupported, "an array of 2 dimensions"},
 		"D1.bits":              {ErrUnsupported, "an array of Bool"},
 		"D1.bbits":             {ErrUnsupported, "an array of "},

@@ -35,9 +35,9 @@ const (
 // as you like, from any goroutine and in another session too.
 type Variable struct {
 	name  string
-	block string // its name
-	id    uint32 // of the block
-	kind  uint32 // the type of the block
+	block string // its name, or that of the area
+	id    uint32 // of the block or the area
+	kind  uint32 // the type of it
 	steps []step // none in a Variable that Program.Variable did not make
 	form  form
 }
@@ -86,14 +86,22 @@ func (v *Variable) address() wire.Address {
 	return a
 }
 
-// Variable returns the variable with a name: that of a data block and those of
-// the members, with points between them, and the indices of an element as the
-// program has them:
+// isTag reports whether v is in one of the areas.
+func (v *Variable) isTag() bool { return v.id>>16 == 0 }
+
+// Variable returns the variable with a name: that of a data block or an area, and
+// those of the members, with points between them, and the indices of an element as
+// the program has them:
 //
 //	Motor.speed
 //	Motor.axis[2].position
 //	Motor.matrix[1,-2]
 //	"Data block.1"."a member"
+//	bit memory.alarm
+//
+// The areas have the names in Program.Areas: inputs, outputs and bit memory. The tags
+// of the PLC tag tables are their members. When a data block has the
+// name of an area, the name means the data block.
 //
 // A name with a point or an opening bracket in it has to be in quotation marks,
 // and every other one may be. One with a quotation mark in it cannot be given. The
@@ -107,9 +115,9 @@ func (v *Variable) address() wire.Address {
 // of arrays of them included, and whole arrays of one dimension when their
 // elements have a fixed width of up to four octets and are no Bool. A CPU may refuse
 // such an array as a whole, and the one public server that has arrays of its own does.
-// Then name its elements. Not read are
-// tags of an area, data blocks, structures, DTL and arrays of texts as a whole:
-// name their members and elements.
+// Then name its elements. Not read are data blocks, areas, structures, DTL and arrays
+// of texts as a whole: name their members and elements. Nor are counters and timers:
+// nothing says how their values travel.
 func (p *Program) Variable(name string) (*Variable, error) {
 	v, err := p.variable(name)
 	if err != nil {
@@ -123,21 +131,24 @@ func (p *Program) variable(name string) (*Variable, error) {
 	if err != nil {
 		return nil, err
 	}
-	block, err := p.dataBlock(parts[0].name)
+	in, v, err := p.root(parts[0].name)
 	if err != nil {
 		return nil, err
 	}
+	what := "a data block"
+	if v.isTag() {
+		what = "an area"
+	}
 	if parts[0].index != nil {
-		return nil, fmt.Errorf("%w: a data block has no elements", ErrName)
+		return nil, fmt.Errorf("%w: %s has no elements", ErrName, what)
 	}
 	if len(parts) == 1 {
-		return nil, fmt.Errorf("%w: a data block as a whole; name its members", ErrUnsupported)
+		return nil, fmt.Errorf("%w: %s as a whole; name its members", ErrUnsupported, what)
 	}
 	if len(parts) > maxTypeDepth+1 {
 		return nil, fmt.Errorf("%w: more than %d members in each other", ErrLimit, maxTypeDepth)
 	}
-	v := &Variable{name: name, block: block.Name, id: block.ID, kind: block.Type.ID}
-	in := block.Type
+	v.name = name
 	for i, part := range parts[1:] {
 		if in == nil {
 			return nil, fmt.Errorf("%w: %q has no members", ErrName, parts[i].name)
@@ -160,29 +171,38 @@ func (p *Program) variable(name string) (*Variable, error) {
 	return v, nil
 }
 
-// dataBlock returns the one data block with a name, whose type is known.
-func (p *Program) dataBlock(name string) (*Block, error) {
+// root returns the type of the one data block or else of the area with a name, and a
+// Variable that has nothing but where that is.
+func (p *Program) root(name string) (*Type, *Variable, error) {
 	var found *Block
 	for i := range p.Blocks {
 		if b := &p.Blocks[i]; b.Name == name && b.ID>>16 == dataBlocks {
 			if found != nil {
-				return nil, fmt.Errorf("%w: more than one data block %q", ErrName, name)
+				return nil, nil, fmt.Errorf("%w: more than one data block %q", ErrName, name)
 			}
 			found = b
 		}
 	}
 	switch {
 	case found != nil && found.Err != nil:
-		return nil, found.Err
+		return nil, nil, found.Err
 	case found != nil && found.Type != nil:
-		return found, nil
+		return found.Type, &Variable{block: found.Name, id: found.ID, kind: found.Type.ID}, nil
 	}
 	for _, a := range p.Areas {
-		if a.Name == name {
-			return nil, fmt.Errorf("%w: a tag of an area", ErrUnsupported)
+		if a.Name != name {
+			continue
+		}
+		switch {
+		case a.ID == areaCounters || a.ID == areaTimers:
+			return nil, nil, fmt.Errorf("%w: a tag of the %s: no source says how its value travels", ErrUnsupported, a.Name)
+		case a.Err != nil:
+			return nil, nil, a.Err
+		case a.Type != nil:
+			return a.Type, &Variable{block: a.Name, id: a.ID, kind: a.Type.ID}, nil
 		}
 	}
-	return nil, fmt.Errorf("%w: the CPU listed no data block %q", ErrName, name)
+	return nil, nil, fmt.Errorf("%w: the CPU listed no data block and no area %q", ErrName, name)
 }
 
 // step returns the member of t that part names, and the type of what is in it.
@@ -355,7 +375,8 @@ func Value[T any](r Result) (T, error) {
 //
 // After the values, Read asks the CPU for the names and types of these
 // variables again, and compares them with what Browse found. That takes two
-// more requests for each data block and one for each type. A value whose
+// more requests for each data block and one for each type. An area has a type and
+// nothing else that could be another one, so it takes one. A value whose
 // description is not the same any more, is not there or is not understood, is
 // dropped, with ErrStale. A CPU that refuses one block or one type is asked for all of
 // them in one reply, as Browse does: once in a call for each of the two, and then by its
@@ -528,8 +549,10 @@ func refusedItem(value wire.ReturnValue) error {
 func (r *reader) confirm(ctx context.Context, v *Variable) error {
 	block := r.blocks[v.id]
 	if block == nil {
-		block = &blockNow{}
-		block.name, block.kind, block.err = r.describeBlock(ctx, v.id)
+		block = &blockNow{name: v.block, kind: v.kind} // those of an area are always the same
+		if !v.isTag() {
+			block.name, block.kind, block.err = r.describeBlock(ctx, v.id)
+		}
 		r.blocks[v.id] = block
 	}
 	switch {

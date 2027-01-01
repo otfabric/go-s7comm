@@ -7,15 +7,32 @@ import (
 	"fmt"
 )
 
-// Address says where a value of a data block is. No offset is in it: a CPU
-// finds the value by the numbers that its types give.
+// Address says where a value is: in a data block, or in one of the areas. No offset
+// is in it: a CPU finds the value by the numbers that its types give.
 type Address struct {
-	// Block is the id of the data block.
+	// Block is the id of the data block or of the area.
 	Block uint32
 	// Path has the number of the member in the type of the block, that of the
 	// member in it, and so on. After an array comes the position of the element,
 	// and after an element that is a structure a 1.
 	Path []uint32
+}
+
+// The areas, from the inputs to the timers, and the sub-area that has their values.
+// That of a data block is refused for them: four public clients have this one, and the
+// README has the reports of CPUs that answered it.
+const (
+	firstArea   = 80
+	lastArea    = 84
+	idAreaValue = 3736
+)
+
+// subArea is the part of a block or of an area that has its values.
+func (a Address) subArea() uint32 {
+	if a.Block >= firstArea && a.Block <= lastArea {
+		return idAreaValue
+	}
+	return idActualValue
 }
 
 // numbers is the count of numbers in an address: the checksum, the block, how
@@ -26,7 +43,7 @@ func (a Address) append(b []byte) []byte {
 	b = append(b, 0) // no checksum of the symbol, so the CPU compares none
 	b = appendVLQ(b, a.Block)
 	b = appendVLQ(b, uint32(1+len(a.Path)))
-	b = appendVLQ(b, idActualValue)
+	b = appendVLQ(b, a.subArea())
 	for _, n := range a.Path {
 		b = appendVLQ(b, n)
 	}

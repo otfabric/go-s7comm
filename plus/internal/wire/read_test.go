@@ -41,6 +41,22 @@ func TestReadValues(t *testing.T) {
 	}
 }
 
+// A tag has another sub-area than a value of a data block: 3736 in place of 2550. The
+// blocks beside the areas are no areas.
+func TestReadValuesOfAreas(t *testing.T) {
+	addresses := []Address{
+		{Block: 80, Path: []uint32{9}}, {Block: 82, Path: []uint32{300}}, {Block: 84, Path: []uint32{9, 1}},
+		{Block: 79, Path: []uint32{9}}, {Block: 85, Path: []uint32{9}},
+	}
+	got := ReadValues(6, 0x3B3, 3, addresses...)
+	want := unhex(t, "31 0000 054c 0000 0006 000003b3 34 00000000 05 1a"+
+		"00 50 02 9d18 09"+"00 52 02 9d18 822c"+"00 54 03 9d18 09 01"+"00 4f 02 9376 09"+"00 55 02 9376 09"+
+		"000004e8 8969 0012 00000000 896a 0013 00 896b 0004 00 00 03 00000000")
+	if !bytes.Equal(got, want) {
+		t.Errorf("\n got %x\nwant %x", got, want)
+	}
+}
+
 // describe writes the outcome of each item.
 func describe(items []Item) string {
 	var all []string
