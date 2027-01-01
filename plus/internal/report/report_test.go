@@ -33,6 +33,7 @@ type fake struct {
 	browse, ended error
 	device        string
 	browsed       func() // while it browses
+	closing       func() // while it closes
 	closed        bool
 }
 
@@ -48,8 +49,14 @@ func (f *fake) Browse(context.Context) (*plus.Program, error) {
 	}
 	return f.program, f.browse
 }
-func (f *fake) Err() error   { return f.ended }
-func (f *fake) Close() error { f.closed = true; return nil }
+func (f *fake) Err() error { return f.ended }
+func (f *fake) Close() error {
+	if f.closing != nil {
+		f.closing()
+	}
+	f.closed = true
+	return nil
+}
 
 func called(t *testing.T, dial dialer, args ...string) (code int, out, notes string) {
 	t.Helper()
@@ -173,6 +180,17 @@ func TestEndedEarly(t *testing.T) {
 		if code != ExitFailed || !f.closed {
 			t.Errorf("%s: %d, closed %t", name, code, f.closed)
 		}
+	}
+}
+
+// The lists are complete, and the command is interrupted while Close waits for the CPU.
+func TestEndedWhileClosing(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	f := &fake{program: new(plus.Program), closing: cancel}
+	var out, notes bytes.Buffer
+	code := run(ctx, []string{"-address", "192.0.2.10", "-pin", pin}, &out, &notes, func(context.Context, string, plus.Config) (session, error) { return f, nil })
+	if want := "not complete, the command was ended early: context canceled\nclosed, error: none\n"; code != ExitFailed || !f.closed || !strings.HasSuffix(out.String(), want) {
+		t.Errorf("%d, closed %t\n%s", code, f.closed, &out)
 	}
 }
 

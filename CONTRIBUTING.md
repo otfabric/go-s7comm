@@ -38,10 +38,11 @@ Only the maintainer starts one, on a commit of `main` whose checks have passed, 
 | Module | Notes | Command |
 |---|---|---|
 | go-s7comm | [RELEASE.md](RELEASE.md) | `gh workflow run release.yml --ref main -f module=go-s7comm -f bump=minor`, or another bump |
-| [plus](plus/README.md) | [plus/RELEASE.md](plus/RELEASE.md) | `gh workflow run release.yml --ref main -f module=plus -f bump=minor` |
+| [plus](plus/README.md) | [plus/RELEASE.md](plus/RELEASE.md) | `gh workflow run release.yml --ref main -f module=plus -f bump=patch`, or `minor` |
 
 - **Give the module every time.** Without `-f module=plus` the run releases go-s7comm, and a tag cannot be taken back. The title of the run has the module and the bump: look at it, and cancel the run when it is the wrong one.
-- `plus` takes `minor` only. Any other bump stops before a tag, until `release.yml` allows it: [the comment there](.github/workflows/release.yml) says when.
+- **Give the bump too.** Without it the run takes `patch`. For a version v0 that is right only when the exported API is the same, and the run stops before a tag when it is not.
+- `plus` takes `patch` and `minor`. `major` stops before a tag: [the comment in `release.yml`](.github/workflows/release.yml) says why.
 - GitHub calls the newest release "latest". So after a release of `plus` that name is on `plus` for a moment, until the job `Latest stays with go-s7comm` gives it back. If that job fails, run it again with "Re-run failed jobs": it changes nothing else.
 
 ## Security

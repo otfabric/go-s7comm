@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version bump type. Module plus takes minor only, see the job
+        description: Version bump type. Module plus takes patch and minor, not major, see the job
         required: true
         type: choice
         options:
@@ -34,13 +34,12 @@ jobs:
   release:
     uses: otfabric/.github/.github/workflows/go-package-release.yml@v3.10.0
     with:
-      # Module plus takes "minor" only, until plus/v0.1.0 is there. Without a tag, "patch",
-      # which is the default, would publish plus/v0.0.1, and "major" plus/v1.0.0; a tag
-      # cannot be taken back. Any other bump becomes a word that the shared workflow
-      # refuses when it determines the version, before it tags anything.
-      # After v0.1.0 "patch" is right for a fix: allow it here then. "major" says that the
-      # module is ready for production, which needs tests with real controllers first (ADR 0002).
-      bump: ${{ inputs.module == 'plus' && inputs.bump != 'minor' && 'not for plus' || inputs.bump }}
+      # Module plus takes "patch", which is the default, and "minor". "major" would publish
+      # plus/v1.0.0, and a tag cannot be taken back. It says that the module is ready for
+      # production, which needs tests with real controllers first (ADR 0002). So any other
+      # bump becomes a word that the shared workflow refuses when it determines the version,
+      # before it tags anything.
+      bump: ${{ inputs.module == 'plus' && inputs.bump != 'patch' && inputs.bump != 'minor' && 'not for plus' || inputs.bump }}
       module-dir: ${{ inputs.module == 'plus' && 'plus' || '.' }}
       release-name-prefix: ${{ inputs.module == 'plus' && 'go-s7comm/plus' || 'go-s7comm' }}
       update-major-tag: false

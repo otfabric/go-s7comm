@@ -115,16 +115,18 @@ func run(ctx context.Context, args []string, out, notes io.Writer, dial dialer) 
 		return ExitFailed
 	}
 	complete := describe(ctx, out, s)
-	// Browse can give what it has beside the error of a context, with the session still open.
+	ended, closed := s.Err(), s.Close()
+	// Browse can give what it has beside the error of a context, with the session still open,
+	// and the context can also end while Close waits for the CPU.
 	if err := ctx.Err(); err != nil {
 		complete = false
 		_, _ = fmt.Fprintf(out, "not complete, the command was ended early: %s\n", text(err))
 	}
-	if err := s.Err(); err != nil {
+	if ended != nil {
 		complete = false
-		_, _ = fmt.Fprintf(out, "the session ended early: %s\n", text(err))
+		_, _ = fmt.Fprintf(out, "the session ended early: %s\n", text(ended))
 	}
-	_, _ = fmt.Fprintf(out, "closed, error: %s\n", text(s.Close()))
+	_, _ = fmt.Fprintf(out, "closed, error: %s\n", text(closed))
 	if !complete {
 		return ExitFailed
 	}
