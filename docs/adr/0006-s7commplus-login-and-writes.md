@@ -244,7 +244,7 @@ func (s *Session) Login(ctx context.Context, c Credentials) (Access, error)
 ## Questions for the maintainer
 
 1. **Writes first, and the login waits for conditions 1 to 3 of ACCESS.md?** Proposal: yes. I would ask for a recorded login by arrangement now, since it takes longest.
-2. **The checksum in every write, although its second step is not recorded?** Proposal: yes, together with the check before, and for members of structures and elements too.
+2. **Names, a check before each write and the checksum, in place of the marker that ADR 0004 makes mandatory for classic writes?** The second step of the checksum is not recorded. Proposal: yes, for members of structures and elements too. ADR 0004 stays as it is for classic writes. [What the marker does that this does not](#does-this-replace-the-marker-of-adr-0004).
 3. **Is it enough that the program states the language of each data block, with the export as the documented source,** or must the library read the export itself as ADR 0004 does? Proposal: enough. The library cannot see where the word comes from, and says so.
 4. **The older form of the login at all?** Proposal: yes, later, and only when it is asked for by name, with a checked certificate.
 5. **May the adapters in s7comm-interop write to listed values now,** and have a test password and Java 25 when slice 7 starts? Proposal: yes to both.
