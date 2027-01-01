@@ -79,7 +79,7 @@ type observer struct {
 	most    int // that wait
 	waiting []Event
 	number  uint64        // of the last event
-	had     uint64        // the last one that fn returned from
+	had     uint64        // up to here fn has returned from each event, or it was dropped
 	more    chan struct{} // closed when had grows; nil when nobody waits
 	dropped uint64
 	calling bool   // deliver runs
@@ -128,24 +128,28 @@ func (t *Twin) deliver() {
 		}
 	}()
 	id := t.self()
-	for last := uint64(0); ; {
-		e, ok := t.nextEvent(id, last)
+	for {
+		e, ok := t.nextEvent(id)
 		if !ok {
 			done = true
 			return
 		}
-		last = e.Number
 		t.tell(e)
 	}
 }
 
-// nextEvent takes the next event, after Options.Events returned from the last one.
-func (t *Twin) nextEvent(id, last uint64) (Event, bool) {
+// nextEvent takes the next event, after Options.Events returned from the last one. All before it
+// are over then, also those that were dropped: Flush waits for none of them.
+func (t *Twin) nextEvent(id uint64) (Event, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	o := &t.observer
 	o.id = id
-	if o.had = max(o.had, last); o.more != nil {
+	o.had = o.number
+	if len(o.waiting) > 0 {
+		o.had = o.waiting[0].Number - 1
+	}
+	if o.more != nil {
 		close(o.more)
 		o.more = nil
 	}

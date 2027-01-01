@@ -420,10 +420,12 @@ func TestDoAndClose(t *testing.T) {
 func TestFlushFromAStep(t *testing.T) {
 	for _, call := range []string{"Advance", "Do"} {
 		var tw *twin.Twin
+		free := make(chan struct{}) // the first Advance is over, and does not take the step of the second one
 		tw, _ = moved(t, db("D", "a : Int;"), twin.Options{Events: func(e twin.Event) {
 			if e.Number > 1 {
 				return
 			}
+			<-free
 			flush := func(*twin.Step) error { return tw.Flush(context.Background()) }
 			var err error
 			if call == "Do" {
@@ -441,6 +443,7 @@ func TestFlushFromAStep(t *testing.T) {
 		if err := once(t, tw, func(*twin.Step) error { return tw.Flush(context.Background()) }); !errors.Is(err, twin.ErrBusy) {
 			t.Errorf("with no event: %v", err)
 		}
+		close(free)
 		within(t, "Flush", func() {
 			if err := tw.Flush(t.Context()); err != nil {
 				t.Error(err)

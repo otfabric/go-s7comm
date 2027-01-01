@@ -396,9 +396,10 @@ func (t *Twin) Report() Report {
 // [Twin.SimulateRestart] do at once what they always do, and the clock stands after them too.
 // [Twin.Every] and [Twin.SetFault] add what begins with Start.
 //
-// A request that comes while Start runs is one of before or one of after, and no half of
-// both. A machine that stalls between the time zero and the return of Start, or after it, takes
-// that time from the scenario: nothing here can prevent it.
+// Whether a fault happens to a request is decided when the request arrives. One that arrived
+// before Start has no fault, and can still get values of after it. A machine that stalls between
+// the time zero and the return of Start, or after it, takes that time from the scenario: nothing
+// here can prevent it.
 //
 // A twin starts once. Of several calls, also at the same time, one returns nil. The others
 // return [ErrStarted] and change nothing: their moment is not the time zero. A simulated restart
@@ -427,8 +428,12 @@ func (t *Twin) Start() error {
 func (t *Twin) zeroLocked() {
 	t.now, t.standing = 0, true
 	t.againLocked()
-	for e := t.edgeLocked(); e.f != nil && e.at == 0; e = t.edgeLocked() {
-		t.crossLocked(e) // none of these is a restart: see Fault.check
+	for _, state := range []bool{true, false} { // the order of ADR 0005, point 9: none of these is a restart or another project, see Fault.check
+		for _, f := range t.faults {
+			if (f.Kind == FaultStopState) == state && f.phase == phaseBefore && f.From == 0 && !f.done {
+				t.openLocked(f)
+			}
+		}
 	}
 	t.standing, t.began = false, t.wall()
 	t.wakeLocked()

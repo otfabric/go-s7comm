@@ -924,7 +924,7 @@ Start lets the clock of a twin with Options.WaitForStart run. When it returns ni
 
 Before Start [Twin.Now](#func-twin-now) is zero. Do, [Twin.SetCPUState](#func-twin-setcpustate), [Twin.ChangeProject](#func-twin-changeproject) and [Twin.SimulateRestart](#func-twin-simulaterestart) do at once what they always do, and the clock stands after them too. [Twin.Every](#func-twin-every) and [Twin.SetFault](#func-twin-setfault) add what begins with Start.
 
-A request that comes while Start runs is one of before or one of after, and no half of both. A machine that stalls between the time zero and the return of Start, or after it, takes that time from the scenario: nothing here can prevent it.
+Whether a fault happens to a request is decided when the request arrives. One that arrived before Start has no fault, and can still get values of after it. A machine that stalls between the time zero and the return of Start, or after it, takes that time from the scenario: nothing here can prevent it.
 
 A twin starts once. Of several calls, also at the same time, one returns nil. The others return ErrStarted and change nothing: their moment is not the time zero. A simulated restart after Start begins again at zero and does not wait for another Start. Without Options.WaitForStart the error matches ErrOptions, since the clock has run since [New](#func-new). After [Twin.Close](#func-twin-close) it is ErrClosed in every twin. Start waits for nothing, so it has no context. The functions of Do and Options.Events may call it, and so may a hook of Options.Server.
 

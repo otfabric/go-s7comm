@@ -468,7 +468,9 @@ func (t *Twin) beginFaultLocked(f *fault) {
 		t.changeLocked(next)
 	default:
 		f.begun = true
-		t.showLocked()
+		if f.Kind == FaultStopState && !t.shown || f.Kind == FaultUnreachable && !t.gone { // no other one changes what is shown, and showLocked looks at all faults
+			t.showLocked()
+		}
 	}
 }
 

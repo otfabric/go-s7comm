@@ -666,6 +666,112 @@ func TestFlushWaitsForItsEvents(t *testing.T) {
 	})
 }
 
+// Flush does not wait for an event that came after it, also when the last one that it waits for
+// was dropped or gave its place to a later failure. Otherwise a function of Options.Events that
+// waits for the caller of Flush would wait for ever.
+func TestFlushAfterADroppedEvent(t *testing.T) {
+	p, m := read(t, db("D", "a : Int;")), numbered(project.FamilyS71500, "D")
+	for name, c := range map[string]struct {
+		before, after []string // what happens before Flush and after it; the number 1 is that of New
+		until         uint64   // the last event that Flush waits for
+		want          []uint64
+	}{
+		"replaced by a failure":             {[]string{"one"}, []string{"one"}, 2, []uint64{1}},
+		"replaced, and another one is left": {[]string{"one", "two"}, []string{"two"}, 3, []uint64{1, 2}},
+		"replaced in front of another one":  {[]string{"one", "two"}, []string{"one"}, 3, []uint64{1, 3}},
+		"dropped":                           {[]string{"state", "state"}, []string{"one"}, 3, []uint64{1, 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release, flushed := make(chan struct{}), make(chan struct{})
+				var got []uint64 // that Options.Events returned from
+				tw := must(t, p, m, twin.Options{Simulated: true, CPUState: true, Limits: twin.Limits{Events: 1}, Events: func(e twin.Event) {
+					<-release
+					if e.Number > c.until {
+						<-flushed
+					}
+					got = append(got, e.Number)
+				}})
+				synctest.Wait()
+				tasks, state := map[string]*twin.Task{}, model.CPUStateRun
+				happen := func(what []string) {
+					for _, w := range what {
+						var err error
+						switch k := tasks[w]; {
+						case w == "state":
+							state = model.CPUStateRun + model.CPUStateStop - state
+							err = tw.SetCPUState(state)
+						case k == nil:
+							tasks[w] = every(t, tw, w, time.Hour, func(*twin.Step) error { return errors.New("no") })
+						default:
+							err = k.Start()
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						_ = tw.Advance(t.Context(), time.Hour)
+					}
+				}
+				happen(c.before)
+				done := make(chan error, 1)
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					defer cancel()
+					done <- tw.Flush(ctx)
+				}()
+				synctest.Wait()
+				happen(c.after)
+				synctest.Wait()
+				if len(done) > 0 {
+					t.Error("Flush did not wait")
+				}
+				close(release)
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+				synctest.Wait()
+				if !slices.Equal(got, c.want) {
+					t.Errorf("Flush returned after %d, want %d", got, c.want)
+				}
+				close(flushed)
+				shut(t, tw)
+			})
+		})
+	}
+}
+
+// A failure takes the place of an earlier failure of its task, and of nothing else of it.
+func TestAFailureReplacesOnlyAFailure(t *testing.T) {
+	p, m := read(t, db("D", "a : Int;")), numbered(project.FamilyS71500, "D")
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var got []string
+		tw := must(t, p, m, twin.Options{CPUState: true, Limits: twin.Limits{Events: 1}, Events: func(e twin.Event) {
+			<-release
+			got = append(got, fmt.Sprintf("%d %s", e.Number, e.Kind))
+		}})
+		late := false
+		every(t, tw, "k", time.Second, func(*twin.Step) error {
+			if late {
+				return errors.New("no")
+			}
+			late = true
+			time.Sleep(3500 * time.Millisecond)
+			return nil
+		})
+		time.Sleep(time.Minute)
+		close(release)
+		if err := tw.Flush(t.Context()); err != nil {
+			t.Error(err)
+		}
+		same(t, "events", got, []string{"1 BehaviourAssumed", "2 StepsMissed", "3 TaskFailed"})
+		if n := tw.EventsDropped(); n != 0 {
+			t.Errorf("%d dropped", n)
+		}
+		shut(t, tw)
+	})
+}
+
 // A step that calls Close with a context that ends goes on, and is one that others wait for
 // again. Its error names the others, and not the step itself.
 func TestCloseFromAStepThatGoesOn(t *testing.T) {

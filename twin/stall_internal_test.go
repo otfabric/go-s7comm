@@ -4,6 +4,7 @@ package twin
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -13,17 +14,19 @@ import (
 )
 
 // stalling is the clock of a machine that can stand still: then an hour passes before each
-// look at the clock. So no test here depends on the speed of the machine that runs it.
+// look at the clock, of all goroutines or of one. All of them see the time that has passed. So no
+// test here depends on the speed of the machine that runs it, or on who looks first.
 type stalling struct {
 	mu    sync.Mutex
 	stood time.Duration
 	on    bool
+	only  uint64 // the goroutine for which time passes, or 0 for all
 }
 
 func (c *stalling) now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.on {
+	if c.on && (c.only == 0 || c.only == goroutine()) {
 		c.stood += time.Hour
 	}
 	return time.Now().Add(c.stood)
@@ -162,7 +165,7 @@ func TestTheClockStartsWhenAllIsInPlace(t *testing.T) {
 			}
 			t.Run(how+", "+slow, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					stall := &stalling{on: how == "New"}
+					stall := &stalling{on: how == "New", only: goroutine()}
 					var tw *Twin
 					clock := func() time.Time { // with Twin.mu held once there is a twin
 						now := stall.now()
@@ -225,5 +228,54 @@ func TestTheClockStartsWhenAllIsInPlace(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// What begins at the time zero takes time with the number of faults, and not with its square:
+// Twin.mu is held meanwhile, and a restart in Advance counts each fault once in Limits.Steps.
+// This compares two numbers of faults on one machine, so its speed does not matter.
+func TestTimeZeroWithManyFaults(t *testing.T) {
+	p, m := movesProject(t)
+	const few, times = 500, 16
+	for name, f := range map[string]Fault{
+		"for a request": {Kind: FaultRestart, Times: 1},
+		"silence":       {Kind: FaultSilence},
+		"stop":          {Kind: FaultStopState},
+		"unreachable":   {Kind: FaultUnreachable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tw, err := New(p, m, Options{Simulated: true, CPUState: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			took := func(n int) time.Duration {
+				tw.mu.Lock()
+				defer tw.mu.Unlock()
+				tw.faults = nil
+				for range n {
+					tw.faults = append(tw.faults, &fault{Fault: f, byCount: !f.Kind.ofRequest() && f.counted()})
+				}
+				tw.showLocked()
+				start := time.Now()
+				tw.zeroLocked()
+				took := time.Since(start)
+				for _, f := range tw.faults {
+					if f.phase != phaseIn || f.begun == f.byCount {
+						t.Fatalf("%+v", f)
+					}
+				}
+				return took
+			}
+			small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+			for range 20 { // the fastest of each, and both under the same load
+				small, large = min(small, took(few)), min(large, took(few*times))
+			}
+			if large > 5*times*small { // times, and with a scan for each fault the square of it
+				t.Errorf("%d faults take %v, and %d take %v", few, small, few*times, large)
+			}
+			if err := tw.Close(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
