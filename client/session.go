@@ -27,8 +27,8 @@ type Reconnect struct {
 // connection is noticed, between two calls.
 //
 // A Session repeats nothing. After a lost connection the error of the operation
-// says what is known about it: ErrOutcomeUnknown (a write that was sent, whose
-// answer was not read) or ErrNotSent. What to do then is the application's
+// says what is known about it: ErrOutcomeUnknown (a write that was sent, and no
+// answer says what became of it) or ErrNotSent. What to do then is the application's
 // decision; reading the values back is the usual way to find out.
 //
 // The new connection need not reach the same PLC (see Client.Connect). An

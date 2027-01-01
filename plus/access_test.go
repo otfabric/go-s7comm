@@ -189,7 +189,11 @@ func checkLogin(t *testing.T, err error, login bool, reason error) {
 func TestBrowseWithoutAccess(t *testing.T) {
 	for name, level := range levels {
 		t.Run(name, func(t *testing.T) {
-			asked := []string{"00000003", "90050000", "90060000", "90030000", "90020000", "90010000", "level"}
+			rest := []string{"90060000", "90030000", "90020000", "90010000"}
+			asked := append([]string{"00000003", "90050000", "level", "00000219"}, rest...)
+			if level.login { // the refusal is the answer
+				asked = append([]string{"00000003", "90050000", "level"}, rest...)
+			}
 			for what, list := range map[string]string{"refused": refused, "empty": programOf(""), "empty with empty areas": programOf("")} {
 				p := &plant{level: level.reply}
 				requests := asked
@@ -197,6 +201,7 @@ func TestBrowseWithoutAccess(t *testing.T) {
 				case "refused":
 					requests = []string{asked[0], "level"}
 				case "empty with empty areas":
+					requests = append([]string{"00000003", "90050000"}, append(slices.Clone(rest), "level")...)
 					p.types = map[uint32][]decl{}
 					for _, a := range areas {
 						p.types[a.kind] = nil
@@ -262,8 +267,14 @@ func TestBrowseWithSomeAccess(t *testing.T) {
 			t.Errorf("%08x: %+v", id, program)
 		}
 		checkLogin(t, program.Areas[0].Err, false, nil)
-		if slices.Contains(p.requests(), "level") {
-			t.Error("asked for the level without a reason")
+		// The type of the block comes first. When that is refused, the level says that
+		// the CPU is not to be asked for all types together.
+		want := []string{"00000003", "1.1", "92000001", "90050000", "90060000", "90030000", "90020000", "90010000"}
+		if id != typeOfBlock {
+			want = slices.Insert(want, 3, "level")
+		}
+		if log := p.requests(); !slices.Equal(log, want) {
+			t.Errorf("%08x: requests: %q", id, log)
 		}
 	}
 }
@@ -279,8 +290,12 @@ func TestBrowseLimitationHiddenBlocks(t *testing.T) {
 			t.Fatalf("%s: %+v, %v", name, program, err)
 		}
 		checkLogin(t, program.Areas[0].Err, false, nil)
-		if slices.Contains(p.requests(), "level") {
-			t.Errorf("%s: asked for the level without a reason", name)
+		want := []string{"00000003", "90050000", "level", "00000219", "90060000", "90030000", "90020000", "90010000"}
+		if level.login {
+			want = slices.Delete(want, 3, 4)
+		}
+		if log := p.requests(); !slices.Equal(log, want) {
+			t.Errorf("%s: requests: %q", name, log)
 		}
 	}
 }
@@ -577,6 +592,8 @@ func TestWithoutAccessInterrupted(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				returned := make(chan struct{})
+				release := sync.OnceFunc(func() { close(returned) })
+				defer release() // also when the test fails before
 				s := opened(t, slow(), func(c *cpu) {
 					for {
 						r, err := c.read()
@@ -633,7 +650,7 @@ func TestWithoutAccessInterrupted(t *testing.T) {
 						t.Error(results[0].Err)
 					}
 				}
-				close(returned)
+				release()
 				if !errors.Is(err, want) || !isRefusal(err) || errors.Is(err, ErrAuthenticationRequired) {
 					t.Errorf("%v; want %v and the refusal", err, want)
 				}

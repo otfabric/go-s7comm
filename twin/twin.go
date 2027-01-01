@@ -380,9 +380,11 @@ func (t *Twin) Report() Report {
 	return Report{slices.Clone(r.Omitted), slices.Clone(r.Limited), slices.Clone(r.Unused), slices.Clone(r.Assumed), slices.Clone(r.Missing)}
 }
 
-// Start lets the clock of a twin with Options.WaitForStart run. When it returns nil, that moment
-// is the time zero. The event [ClockStarted] is the first one of it. Its time is zero, and so
-// is that of every fault that begins there:
+// Start lets the clock of a twin with Options.WaitForStart run. When it returns nil, the time
+// zero was in this call: the moment inside Start at which the clock begins to run, after the
+// faults from 0s are in place. It is not exactly the one at which Start returns. The event
+// [ClockStarted] is the first one of it. Its time is zero, and so is that of every fault that
+// begins there:
 //
 //   - a fault without From, or with From zero, is there for each request that comes after Start
 //     returned. From, Until and After count from here: requests before it count for no fault.

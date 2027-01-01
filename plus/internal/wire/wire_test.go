@@ -5,6 +5,7 @@ package wire
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math"
@@ -96,9 +97,9 @@ func TestReaderEventBetweenFragments(t *testing.T) {
 	stream := unhex(t, "7202 0002 0102"+"72fe 0003 aabbcc"+"72fe 0000"+"7202 0001 03"+"7202 0000"+"72fe 0001 dd")
 	r := NewReader(iotest.OneByteReader(bytes.NewReader(stream)), 100)
 	want := []Message{
-		{VersionEvent, []byte{0xAA, 0xBB, 0xCC}},
-		{Version2, []byte{1, 2, 3}},
-		{VersionEvent, []byte{0xDD}},
+		{Version: VersionEvent, Data: []byte{0xAA, 0xBB, 0xCC}},
+		{Version: Version2, Data: []byte{1, 2, 3}},
+		{Version: VersionEvent, Data: []byte{0xDD}},
 	}
 	for i, w := range want {
 		m, err := r.Next()
@@ -108,6 +109,132 @@ func TestReaderEventBetweenFragments(t *testing.T) {
 	}
 	if _, err := r.Next(); !errors.Is(err, io.EOF) {
 		t.Fatalf("at the end: %v", err)
+	}
+}
+
+// fragments is a stream of one message of length octets in large fragments. It counts
+// what was read of it.
+type fragments struct {
+	length, read int
+	frame        []byte
+}
+
+func (f *fragments) Read(b []byte) (int, error) {
+	if len(f.frame) == 0 {
+		n := min(f.length, 0xFFFF)
+		f.length -= n
+		f.frame = append([]byte{protocolID, Version2, byte(n >> 8), byte(n)}, make([]byte, n)...)
+	}
+	n := copy(b, f.frame)
+	f.frame = f.frame[n:]
+	f.read += n
+	return n, nil
+}
+
+// Passing over has an end: a message that is larger than MaxPassed is an error, however
+// much of it there is, and so is every one over the limit after PassNoMore.
+func TestReaderPassesNoFurther(t *testing.T) {
+	in := &fragments{length: MaxPassed}
+	r, found := NewReader(in, 40), 0
+	r.SetLimit(40, func() { found++ })
+	if m, err := r.Next(); err != nil || !m.Cut || found != 1 || in.length != 0 {
+		t.Errorf("a message of MaxPassed octets: cut %v, %v; told %d times", m.Cut, err, found)
+	}
+	in.length = 1 << 40
+	in.read = 0
+	if _, err := r.Next(); !errors.Is(err, ErrLimit) || found != 2 || in.read > MaxPassed+headerSize*(MaxPassed/0xFFFF+2) {
+		t.Errorf("a message without an end: %v after %d octets; told %d times", err, in.read, found)
+	}
+
+	in = &fragments{length: 1000}
+	r = NewReader(in, 40)
+	r.SetLimit(40, func() {})
+	if m, err := r.Next(); err != nil || !m.Cut || r.PassNoMore() {
+		t.Errorf("after a message that was passed over: cut %v, %v, or it is still passed over", m.Cut, err)
+	}
+
+	in = &fragments{length: 1 << 40}
+	r = NewReader(in, 40)
+	r.SetLimit(40, func() { // while it is passed over
+		if !r.PassNoMore() {
+			t.Error("it is not passing over a message")
+		}
+	})
+	if _, err := r.Next(); !errors.Is(err, ErrLimit) || in.read > headerSize+keptOfCut {
+		t.Errorf("after PassNoMore: %v after %d octets", err, in.read)
+	}
+	r = NewReader(&fragments{length: 40}, 40)
+	r.SetLimit(40, func() {})
+	if r.PassNoMore() {
+		t.Error("it is passing over a message that did not begin")
+	}
+	if m, err := r.Next(); err != nil || m.Cut || len(m.Data) != 40 {
+		t.Errorf("a message within the limit after PassNoMore: %v", err)
+	}
+}
+
+// A message over the limit that is to be passed over is no error. The messages before and
+// behind it, and an event inside it, come as they are.
+func TestReaderPassesOver(t *testing.T) {
+	head := strings.Repeat("ab", 90)
+	for name, tt := range map[string]struct {
+		stream string
+		want   int // octets that are kept of it
+	}{
+		"one fragment":         {"7202 005a " + head + "7202 0000", keptOfCut},
+		"small ones":           {strings.Repeat("7202 0005 ababababab", 18) + "7202 0000", 40},
+		"with an event inside": {"7202 001e " + head[:60] + "7202 001e " + head[:60] + "72fe 0001 dd 7202 001e " + head[:60] + "7202 0000", keptOfCut},
+	} {
+		for _, slow := range []bool{false, true} {
+			var in io.Reader = bytes.NewReader(unhex(t, "7202 0001 01 7202 0000"+tt.stream+"7202 0028"+head[:80]+"7202 0000"+"7202 005a "+head+"7202 0000"))
+			if slow {
+				in = iotest.OneByteReader(in)
+			}
+			r := NewReader(in, 40)
+			r.SetLimit(40, func() {})
+			var got []Message
+			for range 3 {
+				m, err := r.Next()
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if m.Version == VersionEvent {
+					if m.Cut || len(m.Data) != 1 {
+						t.Errorf("%s: event %+v", name, m)
+					}
+					if m, err = r.Next(); err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+				}
+				got = append(got, m)
+			}
+			if got[0].Cut || len(got[0].Data) != 1 || !got[1].Cut || len(got[1].Data) < min(tt.want, keptOfCut) || len(got[1].Data) > keptOfCut || got[2].Cut || len(got[2].Data) != 40 {
+				t.Errorf("%s: %+v", name, got)
+			}
+			if strings.Trim(hex.EncodeToString(got[1].Data), "ab") != "" {
+				t.Errorf("%s: %x", name, got[1].Data)
+			}
+			r.SetLimit(40, nil)
+			if _, err := r.Next(); !errors.Is(err, ErrLimit) {
+				t.Errorf("%s: then %v", name, err)
+			}
+		}
+	}
+	for name, tt := range map[string]struct {
+		in   string
+		want error
+	}{
+		"ends in the part that is kept":    {"7202 005a 0102", io.ErrUnexpectedEOF},
+		"ends in the part that is dropped": {"7202 005a " + head[:170], io.ErrUnexpectedEOF},
+		"ends before its trailer":          {"7202 005a " + head, io.ErrUnexpectedEOF},
+		"another version inside":           {"7202 005a " + head + "7201 0001 01", ErrMalformed},
+		"something else inside":            {"7202 005a " + head + "0000 0000", ErrMalformed},
+	} {
+		r := NewReader(bytes.NewReader(unhex(t, tt.in)), 40)
+		r.SetLimit(40, func() {})
+		if _, err := r.Next(); !errors.Is(err, tt.want) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -474,17 +601,22 @@ func FuzzReader(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in []byte) {
 		const limit = 1000
 		whole, single := NewReader(bytes.NewReader(in), limit), NewReader(iotest.OneByteReader(bytes.NewReader(in)), limit)
+		pass := len(in)%2 == 0
+		if pass {
+			whole.SetLimit(limit, func() {})
+			single.SetLimit(limit, func() {})
+		}
 		total := 0
 		for {
 			a, errA := whole.Next()
 			b, errB := single.Next()
-			if (errA == nil) != (errB == nil) || errA == nil && (a.Version != b.Version || !bytes.Equal(a.Data, b.Data)) {
+			if (errA == nil) != (errB == nil) || errA == nil && (a.Version != b.Version || a.Cut != b.Cut || !bytes.Equal(a.Data, b.Data)) {
 				t.Fatalf("read at once: %v, %v; octet by octet: %v, %v", a, errA, b, errB)
 			}
 			if errA != nil {
 				return
 			}
-			if len(a.Data) == 0 || len(a.Data) > limit {
+			if len(a.Data) == 0 || len(a.Data) > limit || a.Cut && (!pass || len(a.Data) > keptOfCut) {
 				t.Fatalf("message of %d octets", len(a.Data))
 			}
 			if total += len(a.Data); total > len(in) {

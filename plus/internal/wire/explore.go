@@ -14,6 +14,8 @@ import (
 const (
 	// ProgramID is the object whose children are the blocks of the program.
 	ProgramID = 3
+	// TypesID is the object whose children are the types of the program.
+	TypesID = 537
 	// AttrName is the attribute with the name of an object.
 	AttrName = 233
 	// AttrNumber is the attribute with the number of a block.
@@ -33,6 +35,8 @@ const (
 	// maxItems bounds the objects, the members and the names in one reply,
 	// each by itself.
 	maxItems = 1 << 16
+	// maxTypeItems is that for the members and the names of all types together.
+	maxTypeItems = 1 << 19
 	// maxName bounds the name of an object, in octets.
 	maxName = 1024
 	// arrayRanks is the number of dimensions that a member has room for.
@@ -145,7 +149,17 @@ type Dimension struct {
 // No object id that a source names begins with the octet that begins an
 // object, which tells the two apart.
 func DecodeExplore(payload []byte) ([]Object, error) {
-	e := explored{tree: tree{c: &cursor{b: payload}}}
+	return decodeExplore(payload, maxItems)
+}
+
+// DecodeTypes is DecodeExplore for the reply with all types. It takes as many members
+// as a whole program may have.
+func DecodeTypes(payload []byte) ([]Object, error) {
+	return decodeExplore(payload, maxTypeItems)
+}
+
+func decodeExplore(payload []byte, listed int) ([]Object, error) {
+	e := explored{tree: tree{c: &cursor{b: payload}}, listed: listed}
 	c := e.c
 	c.vu64()
 	if c.left() > 0 && c.b[c.off] != elemObject {
@@ -184,6 +198,7 @@ type explored struct {
 	objects        []Object
 	open           []int // the objects that are open, as indices of objects
 	members, names int
+	listed         int // the limit for each of the two, when it is above maxItems
 }
 
 func (e *explored) object() {
@@ -292,8 +307,8 @@ func (e *explored) blocks(prefix uint64, n *int, read func(*cursor)) {
 			in.bytes(prefix)
 		}
 		for in.err == nil && in.left() > 0 {
-			if *n == maxItems {
-				in.fail(ErrLimit, "more than %d elements in the lists", maxItems)
+			if limit := max(e.listed, maxItems); *n == limit {
+				in.fail(ErrLimit, "more than %d elements in the lists", limit)
 				break
 			}
 			*n++
@@ -459,6 +474,9 @@ func (m *Member) setDimensions(c *cursor, count uint32, dims ...Dimension) {
 // and only when the other one is that size: in characters, or in octets for
 // the elements of an array. For arrays of more than one dimension no recording
 // shows this: they are taken to be like those of one.
+//
+// The Java server of monindo sends the length and 0 for an array of texts. That is
+// refused, and for the lengths whose 0 would fit as the length of a text, too.
 func (m *Member) setLength(layout uint16, lengths [2]uint16) {
 	if m.Type != memberString && m.Type != memberWString {
 		return
@@ -468,8 +486,9 @@ func (m *Member) setLength(layout uint16, lengths [2]uint16) {
 	if m.Type == memberWString {
 		longest = maxWString
 	}
-	switch layout {
-	case layoutText, layoutArray, layoutMatrix:
+	switch {
+	case layout != layoutText && lengths[1] == 0:
+	case layout == layoutText, layout == layoutArray, layout == layoutMatrix:
 		size := uint32(low) + 2
 		if m.Type == memberWString && layout != layoutText {
 			size *= 2

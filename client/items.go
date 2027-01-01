@@ -263,8 +263,8 @@ const (
 	WriteStatusWritten WriteStatus = "written"
 	// WriteStatusRefused: the PLC refused the item, or the request it was in.
 	WriteStatusRefused WriteStatus = "refused"
-	// WriteStatusUnknown: the request was sent and no answer that matches it was
-	// read. The PLC may have written the item. Err matches ErrOutcomeUnknown.
+	// WriteStatusUnknown: the request was sent, and no answer came or one that
+	// cannot be used. The PLC may have written the item. Err matches ErrOutcomeUnknown.
 	WriteStatusUnknown WriteStatus = "unknown"
 	// WriteStatusNotSent: the call ended before the item was sent. Err matches
 	// ErrNotSent.
@@ -296,7 +296,8 @@ type WriteResult struct {
 // not stop the others; neither does a request refused as a whole. After a
 // failure of the transport, the end of ctx or an answer that does not match its
 // request nothing more is sent: the call returns that error, the items of the
-// request in flight are unknown, and those after it not-sent. Nothing is
+// request in flight are unknown, and those after it not-sent. When that answer has a
+// clear code for some of its items, these are written or refused. Nothing is
 // written twice. An invalid item returns a *ValidationError and sends nothing.
 func (c *Client) WriteItems(ctx context.Context, items []ItemWrite) ([]WriteResult, error) {
 	for i, w := range items {
@@ -365,19 +366,21 @@ func (c *Client) WriteItems(ctx context.Context, items []ItemWrite) ([]WriteResu
 		}
 		sent = true
 		codes, err := c.exchangeItemWrites(ctx, req)
-		unknown := errors.Is(err, ErrOutcomeUnknown)
-		if err != nil && !unknown && !isRefusal(err) {
+		if err != nil && !errors.Is(err, ErrOutcomeUnknown) && !isRefusal(err) {
 			return notSent(err)
 		}
+		var unknown error
 		for k, p := range parts {
-			r := &out[p.item]
+			r, code, itemErr := &out[p.item], byte(0), err // of the whole request
+			if err == nil {
+				code, itemErr = codes[k], writeCodeError(codes[k])
+			}
 			switch {
-			case unknown:
-				r.Status, r.Err = WriteStatusUnknown, err
-			case err != nil:
-				r.Status, r.Err = WriteStatusRefused, err
-			case codes[k] != wire.RetCodeSuccess:
-				r.Status, r.ReturnCode, r.Err = WriteStatusRefused, codes[k], wire.ReturnCodeError(codes[k])
+			case errors.Is(itemErr, ErrOutcomeUnknown):
+				r.Status, r.Err = WriteStatusUnknown, itemErr
+				unknown = itemErr
+			case itemErr != nil:
+				r.Status, r.ReturnCode, r.Err = WriteStatusRefused, code, itemErr
 			default:
 				r.Confirmed += len(req[k].Value)
 				if p.first+p.count == items[p.item].Item.Count {
@@ -385,8 +388,8 @@ func (c *Client) WriteItems(ctx context.Context, items []ItemWrite) ([]WriteResu
 				}
 			}
 		}
-		if unknown {
-			return notSent(err)
+		if unknown != nil {
+			return notSent(unknown)
 		}
 	}
 	return out, nil
@@ -394,7 +397,7 @@ func (c *Client) WriteItems(ctx context.Context, items []ItemWrite) ([]WriteResu
 
 // exchangeItemWrites sends one Write Var request and returns its item return
 // codes. Every error after the request was sent, other than a refusal, matches
-// ErrOutcomeUnknown: an answer that does not match says nothing about the write.
+// ErrOutcomeUnknown.
 func (c *Client) exchangeItemWrites(ctx context.Context, items []wire.WriteVarTypedItem) ([]byte, error) {
 	ref := c.nextPDURef()
 	req, err := wire.EncodeWriteVarTypedRequest(ref, items)
@@ -403,17 +406,7 @@ func (c *Client) exchangeItemWrites(ctx context.Context, items []wire.WriteVarTy
 	}
 	param, data, err := c.sendReceive(ctx, req, ref)
 	if err != nil {
-		if errors.Is(err, ErrProtocolFailure) && !errors.Is(err, ErrOutcomeUnknown) {
-			err = fmt.Errorf("%w: %w", err, ErrOutcomeUnknown)
-		}
 		return nil, err
 	}
-	codes, err := wire.ParseWriteVarResponseCodes(param, data)
-	if err == nil && len(codes) != len(items) {
-		err = fmt.Errorf("answer holds %d item codes for %d", len(codes), len(items))
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", protocolFailure(err), ErrOutcomeUnknown)
-	}
-	return codes, nil
+	return writeItemCodes(param, data, len(items))
 }

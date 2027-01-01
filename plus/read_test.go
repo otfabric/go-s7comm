@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +75,15 @@ func (d decl) encode() string {
 
 // typeOfDecls is the reply with a type.
 func typeOfDecls(id uint32, decls ...decl) string {
+	return "00 00000219 05 " + typeObject(id, decls...) + "00000000"
+}
+
+// allTypes is the reply with the container of all types, and types in it.
+func allTypes(types string) string {
+	return "00 00000219 05 a1 00000219 8416 00 00 " + types + "a2 00000000"
+}
+
+func typeObject(id uint32, decls ...decl) string {
 	lists := [2]string{"ab", "ac"}
 	blocks := [2]string{"01000000", ""}
 	for i, d := range decls {
@@ -85,20 +96,23 @@ func typeOfDecls(id uint32, decls ...decl) string {
 			}
 		}
 	}
-	return fmt.Sprintf("00 00000219 05 a1 %08x 837f 20 00", id) + lists[0] + "0000" + lists[1] + "0000 a2 00000000"
+	return fmt.Sprintf("a1 %08x 837f 20 00", id) + lists[0] + "0000" + lists[1] + "0000 a2 "
 }
 
 // plant is a CPU with a program and with values.
 type plant struct {
-	mu      sync.Mutex
-	names   map[byte]string                                // of the data blocks, by number
-	kinds   map[byte]uint32                                // their types
-	types   map[uint32][]decl                              // by id
-	values  map[string]string                              // the PValue, by block and path such as "1.9.0", or an error behind a "!"
-	level   string                                         // the reply to a request for the access level, or empty to refuse it
-	log     []string                                       // the requests: the items of a read, the id of an Explore, or "level"
-	longest int                                            // the octets of the longest request
-	reply   func(items []string) (payload string, ok bool) // in place of the values, when set
+	mu     sync.Mutex
+	names  map[byte]string   // of the data blocks, by number
+	kinds  map[byte]uint32   // their types
+	types  map[uint32][]decl // by id
+	values map[string]string // the PValue, by block and path such as "1.9.0", or an error behind a "!"
+	level  string            // the reply to a request for the access level, or empty to refuse it
+	log    []string          // the requests: the items of a read, the id of an Explore, or "level"
+	// together makes the CPU refuse a type or a block by its id. It then gives the
+	// types only in the container of all types, and the blocks only in the program.
+	together bool
+	longest  int                                            // the octets of the longest request
+	reply    func(items []string) (payload string, ok bool) // in place of the values, when set
 	// answered gets each request, as in log, with the reply that was made for
 	// it, and returns the one to send. It may change p.
 	answered func(request, payload string) string
@@ -145,6 +159,16 @@ func (p *plant) payload(r request) string {
 				}
 			}
 			return programOf(blocks)
+		}
+		if p.together && id != wire.TypesID {
+			return refused
+		}
+		if p.together {
+			all := ""
+			for _, id := range slices.Sorted(maps.Keys(p.types)) {
+				all += typeObject(id, p.types[id]...)
+			}
+			return allTypes(all)
 		}
 		if n := byte(id); id>>16 == dataBlocks && p.names[n] != "" {
 			return "00 00000003 05 " + p.block(n) + "00000000"

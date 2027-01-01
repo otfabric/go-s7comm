@@ -94,10 +94,12 @@ type Session struct {
 	closing sync.Once
 	done    chan struct{}
 
-	mu      sync.Mutex
-	closed  bool  // Close was called
-	err     error // set before done is closed
-	pending *exchange
+	mu       sync.Mutex
+	closed   bool  // Close was called
+	err      error // set before done is closed
+	pending  *exchange
+	ways     [kindsOf]way
+	whyAlone [kindsOf]error // set when all of a kind are too large
 }
 
 // exchange is a request that waits for its reply.
@@ -336,7 +338,10 @@ func (s *Session) fragmentSize() int {
 // A request whose ctx ends is on its way all the same, and there is nothing
 // that calls it back. Its reply is dropped when it comes, and the next request
 // waits for that. When it could not even be written, the session ends.
-func (s *Session) request(ctx context.Context, f wire.Function, version byte, build func(uint16) []byte) ([]byte, wire.ReturnValue, error) {
+//
+// checks are made when the turn has come, for what may have changed until then. The
+// first error is that of request, and nothing is sent.
+func (s *Session) request(ctx context.Context, f wire.Function, version byte, build func(uint16) []byte, checks ...func() error) ([]byte, wire.ReturnValue, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
@@ -346,6 +351,12 @@ func (s *Session) request(ctx context.Context, f wire.Function, version byte, bu
 		return nil, 0, s.Err()
 	case <-ctx.Done():
 		return nil, 0, ctx.Err()
+	}
+	for _, still := range checks {
+		if err := still(); err != nil {
+			<-s.turn
+			return nil, 0, err
+		}
 	}
 	x := &exchange{function: f, sequence: s.next(), reply: make(chan wire.Response, 1)}
 	s.mu.Lock()
@@ -363,9 +374,16 @@ func (s *Session) request(ctx context.Context, f wire.Function, version byte, bu
 		return nil, 0, err // the turn is over with the session, or with the late reply
 	}
 	<-s.turn
+	if reply.Cut {
+		return nil, 0, errCut
+	}
 	value, err := accepted(f, reply)
 	return reply.Payload, value, err
 }
+
+// errCut is the error of a reply that was too large and was passed over. The session
+// goes on.
+var errCut = fmt.Errorf("%w: the reply is too large for this package", ErrLimit)
 
 // errHalfWritten ends a session whose CPU does not read.
 var errHalfWritten = fmt.Errorf("%w by this side: the context of a request ended while the CPU did not take it, "+
@@ -471,7 +489,7 @@ func (s *Session) receive(m wire.Message) error {
 	s.pending = nil
 	abandoned := x != nil && x.abandoned
 	s.mu.Unlock()
-	s.in.SetLimit(maxMessage)
+	s.in.SetLimit(maxMessage, nil)
 	if x == nil || x.sequence != reply.Sequence {
 		return fmt.Errorf("%w: reply to %s, number %d, that nothing waits for", ErrProtocol, reply.Function, reply.Sequence)
 	}
@@ -482,6 +500,7 @@ func (s *Session) receive(m wire.Message) error {
 		<-s.turn
 		return nil
 	}
+	reply.Cut = m.Cut
 	x.reply <- reply
 	return nil
 }
@@ -537,9 +556,11 @@ func (s *Session) Err() error {
 //
 // Close asks the CPU to delete the session, closes the connection and waits
 // until nothing of the session runs any more. It takes at most
-// Config.CloseTimeout. Whether the CPU did delete the session is only logged:
-// the connection is closed in any case. A session that was not deleted may
-// keep its place in the CPU until the CPU notices that the connection is gone.
+// Config.CloseTimeout. It does not wait for the end of a reply that is too large to
+// be used: then it only closes the connection. Whether the CPU did delete the session
+// is only logged: the connection is closed in any case. A session that was not
+// deleted may keep its place in the CPU until the CPU notices that the connection is
+// gone.
 //
 // Close returns nil. It may be called more than once, also when the session
 // has already ended: every call returns after the session is closed.
@@ -552,12 +573,17 @@ func (s *Session) Close() error {
 		limit := time.AfterFunc(s.closeTimeout, func() { _ = s.transport.Close() })
 		defer limit.Stop()
 		if s.id != 0 && s.Err() == nil {
-			// The number is the first one of the counter for requests that
-			// change something, as S7CommPlusDriver counts.
-			_, _, err := s.request(context.Background(), wire.FuncDeleteObject, wire.Version2, func(seq uint16) []byte {
-				return wire.DeleteSession(seq, s.id, 1)
-			})
-			s.log.Debug("s7commplus: session deleted", "error", err)
+			if s.in.PassNoMore() {
+				// A reply is passed over, and the turn would come only after it.
+				s.end(ErrClosed)
+			} else {
+				// The number is the first one of the counter for requests that
+				// change something, as S7CommPlusDriver counts.
+				_, _, err := s.request(context.Background(), wire.FuncDeleteObject, wire.Version2, func(seq uint16) []byte {
+					return wire.DeleteSession(seq, s.id, 1)
+				})
+				s.log.Debug("s7commplus: session deleted", "error", err)
+			}
 		}
 		if s.tls != nil {
 			_ = s.tls.Close()

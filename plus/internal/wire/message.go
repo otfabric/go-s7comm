@@ -67,6 +67,8 @@ type Response struct {
 	Function     Function
 	Sequence     uint16
 	Payload      []byte
+	// Cut is that of the Message: the reply was too large, and Payload is not all of it.
+	Cut bool
 }
 
 // DecodeResponse reads the header of a message from the CPU. Payload is a

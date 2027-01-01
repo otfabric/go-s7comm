@@ -1,5 +1,65 @@
 # go-s7comm Releases
 
+## v0.33.0
+
+**Date:** not released
+**Previous release:** v0.32.0
+
+Minor release: a write whose answer cannot be used now says that its outcome is unknown, in every call that writes. Before, only `WriteItems` said so.
+
+**It also fixes `WriteMulti`, which could report an item as written that it never sent.** This is in every version from v0.18.0 to v0.32.0: if you use `WriteMulti` or `ReadMulti`, read the first two points under Fixed.
+
+The exported API is the same, so gorelease would allow a patch. It is a minor release because errors match more than before and have another text, and because an answer that was taken for a success is now an error. No option restores the previous behaviour. Nothing in this release was validated with a physical Siemens controller.
+
+### Breaking
+
+- **A write whose answer cannot be used matches `ErrOutcomeUnknown`**, besides what it matched before. The PLC may have written all the same. This is for `WriteArea`, `WriteDB`, `WriteBit`, `WriteDBBit` and `WriteMulti`, and for an answer that has another PDU reference or message type, is cut or longer than the PDU, does not parse, or has another number of item return codes than the request has items. The error's text then ends with that of `ErrOutcomeUnknown`. A refusal by the PLC does not match it, in the header of the answer or with an item return code. The session stays open, and nothing is sent again: both as before.
+  - Who notices: a program that branches on `ErrOutcomeUnknown`: it reaches that branch in more cases, and was wrong in them before if it took the others for writes that did not happen. And a program that compares the full text of such an error.
+  - Migration: on `ErrOutcomeUnknown`, read the value back before you write it again. Match with `errors.Is`.
+- **The text of `ErrOutcomeUnknown` is another one.** It was `outcome unknown: the write request was sent, its answer was not read`, which is not true when an answer came. It is `outcome unknown: the write request was sent, and no answer says what became of it`. The part up to "was sent" is the same.
+  - Who notices: log processing or tests that match the full text.
+  - Migration: match with `errors.Is`.
+- **`WriteArea`, `WriteDB`, `WriteBit` and `WriteDBBit` check the number of item return codes.** They send one item. An answer with more codes, all of them success, was a successful write; it is an error now, as in `WriteMulti` and `WriteItems`. An answer that does not parse matches `ErrProtocolFailure` here too.
+  - Who notices: nobody is known to. No recorded CPU and no server in the tests of this repository answers so.
+- **The item return code `0x00` in the answer to a write is an unknown outcome** in every call that writes, `WriteItems` included. It is neither the code for success nor one of the error codes that this library knows. Before, it was an error that said nothing about the outcome, and for `WriteItems` the status `refused`. It is about that item only: the others of the same request are written or refused, as their codes say. The call ends there and sends nothing more. Other codes without a name are refusals, as before.
+  - Who notices: nobody is known to, for the same reason.
+- **Generated writes (`typed`): after an answer with the code `0x00` the value is blocked until `Resolve`.** `Writable.Write` returned `OutcomeRefused`, and the next write of that value was sent. Now it returns `OutcomeUnknown`, and the same `Writer` sends no write of that value any more: each one is `OutcomeNotSent` with `typed.ErrUnresolved`. Every other answer that cannot be used did this before, as did a write without an answer.
+  - Who notices: a program that writes with generated code to a controller that answers so, of which none is known.
+  - Migration: handle `OutcomeUnknown` if you do not yet. Read the value back, decide whether it was written, and call `Writer.Resolve` with the name of the value. Do not call it without looking.
+
+### Fixed
+
+- **`WriteMulti` gave nil, which means written, to items that it had not sent**, v0.18.0 to v0.32.0.
+  - When: an item is too large for one request (more than 452 octets at a PDU size of 480, more than 212 at 240), smaller ones come before it in the call, and the call fails. The large item was written first, ahead of the smaller ones that were collected until then. When it failed, only the items from its place on were marked. Those before it, which were not sent yet, kept nil.
+  - What a program saw: the call returned an error, but that of these items was nil. There was no wrong nil when the call returned no error.
+  - In the same order the opposite could come too: a large item that was written got the error of a smaller one that failed after it.
+  - **With an older version, take no nil of `WriteMulti` for written when the call returned an error.** Read the values back, or use `WriteItems`.
+  - Not affected: `WriteItems`, writes from generated code (`typed`), `WriteArea`, `WriteDB`, `WriteBit` and `WriteDBBit`.
+  - Now every item that has no outcome of its own has the error of the call, one with no data included. The items are also written in their order, so a large one goes after the smaller ones before it. A program that counted on the large one going first has to put it first.
+- **`ReadMulti` could return a nil result with a nil error**, v0.18.0 to v0.32.0, in the same order and for the same reason: an address too large for one answer (more than 462 octets at a PDU size of 480, more than 222 at 240) behind smaller ones, and a transport failure or the end of `ctx` while it was read. A program that used the result without looking stopped with a nil pointer. No result is nil now, and the addresses are read in their order. `ReadItems` is not affected.
+- **The comment of `Twin.Start` said that the time zero is the moment at which it returns.** It is the moment inside `Start` at which the clock begins to run, after the faults from `0s` are in place, as [API.md](API.md#a-start-of-its-own) and [ADR 0005](docs/adr/0005-digital-twin.md) say. What `Start` does is the same.
+- [ADR 0002](docs/adr/0002-s7commplus-profile.md) called the S7commPlus code of monindo's Java server and client their own work. It names HarpoS7 and s7commplus-python as sources, so it is a second simulator and no independent evidence.
+
+### Documentation
+
+- [Commissioning](docs/adr/0004-writes-from-generated-code.md#commissioning) in ADR 0004 names `s7commctl compare marker`, new in s7commctl v0.18.0, as the check after a download. It reads only, and does not replace the check before each write.
+- [ADR 0002](docs/adr/0002-s7commplus-profile.md) records the maintainer's answer to question 5: the harness may run monindo's S7commPlus server, AGPL-3.0, as a container that is not linked and is built where the tests run.
+
+### Tests
+
+- `WriteMulti`, `WriteItems`, `ReadMulti` and `ReadItems` with small and large items in up to 26 orders, and each kind of failure at each request: what they say of each item is compared with what the other end received and confirmed, and the order of the requests with that of the items, which `ReadItems` does not promise.
+- Generated writes against the server of this repository, with 14 answers that cannot be used and 3 refusals in place of its own: the outcome, that nothing more is sent for that value before `Resolve`, and that other values are written.
+- Answers to a write that are damaged at random: what each call says of each item is compared with what the format says.
+- Each call that writes, with 16 answers that cannot be used and 5 refusals, and the same for the second part of a write in several requests: what the error matches, its text, that one request is sent, and that the next write on the session works. The same answers to a read never match `ErrOutcomeUnknown`.
+
+### Dependants
+
+- s7commctl v0.18.0: its tests were run with this version. `write` keeps its exit codes. After an answer that cannot be used it now shows the library's text and "read the value back", instead of a sentence of its own. One of its tests, `TestUnusableWriteAnswer`, compares that sentence and has to change with the update.
+
+Module `plus` has [notes of its own](plus/RELEASE.md).
+
+---
+
 ## v0.32.0
 
 **Date:** 2027-01-01

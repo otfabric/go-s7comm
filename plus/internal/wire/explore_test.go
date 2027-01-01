@@ -158,6 +158,15 @@ func TestDecodeMember(t *testing.T) {
 			Member{Type: 19, Flags: 0xAAC0, Length: 8, Dimensions: []Dimension{{0, 2}}}, ""},
 		{"array of wide texts", member(62, 0xAAC0, "0400 0c00"+twoOffsets+"00000000 02000000"),
 			Member{Type: 62, Flags: 0xAAC0, Length: 4, Dimensions: []Dimension{{0, 2}}}, ""},
+		// What the Java server of monindo sends for String[10], String[2] and WString[4].
+		{"array of texts without a size", member(19, 0xAAC0, "0a00 0000"+twoOffsets+"00000000 02000000"),
+			Member{Type: 19, Flags: 0xAAC0, Dimensions: []Dimension{{0, 2}}}, "declared length"},
+		{"array of texts without a size, 2", member(19, 0xAAC0, "0200 0000"+twoOffsets+"00000000 02000000"),
+			Member{Type: 19, Flags: 0xAAC0, Dimensions: []Dimension{{0, 2}}}, "declared length"},
+		{"array of wide texts without a size", member(62, 0xAAC0, "0400 0000"+twoOffsets+"00000000 02000000"),
+			Member{Type: 62, Flags: 0xAAC0, Dimensions: []Dimension{{0, 2}}}, "declared length"},
+		{"matrix of texts without a size", member(19, 0xBAC0, "0200 0000"+matrix("06000000 ", noBounds, "03000000 02000000 00000000 00000000 00000000 00000000")),
+			Member{Type: 19, Flags: 0xBAC0, Dimensions: []Dimension{{0, 2}, {0, 3}}}, "declared length"},
 		{"array of the longest wide texts", member(62, 0xAAC0, "fe3f 0080"+twoOffsets+"00000000 02000000"),
 			Member{Type: 62, Flags: 0xAAC0, Length: 0x3FFE, Dimensions: []Dimension{{0, 2}}}, ""},
 		{"array of wide texts with a size in characters", member(62, 0xAAC0, "0400 0600"+twoOffsets+"00000000 02000000"),
@@ -363,6 +372,17 @@ func TestDecodeExploreLimits(t *testing.T) {
 		}
 		if _, err := DecodeExplore(bytes.Join([][]byte{start, make(maxItems + 1), end}, nil)); !errors.Is(err, ErrLimit) {
 			t.Errorf("%d %s: %v", maxItems+1, what, err)
+		}
+		// The reply for all types has the same number of objects, and more in them.
+		limit := maxTypeItems
+		if what == "objects" {
+			limit = maxItems
+		}
+		if _, err := DecodeTypes(bytes.Join([][]byte{start, make(limit), end}, nil)); err != nil {
+			t.Errorf("all types, %d %s: %v", limit, what, err)
+		}
+		if objects, err := DecodeTypes(bytes.Join([][]byte{start, make(limit + 1), end}, nil)); objects != nil || !errors.Is(err, ErrLimit) {
+			t.Errorf("all types, %d %s: %v", limit+1, what, err)
 		}
 	}
 }

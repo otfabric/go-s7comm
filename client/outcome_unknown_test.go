@@ -16,11 +16,11 @@ import (
 
 // A write job given up after its request was sent has an unknown outcome:
 // its error matches ErrOutcomeUnknown besides the error that ended the
-// exchange. A read, and a write that sent nothing or whose answer arrived,
-// does not.
+// exchange. A read, and a write that sent nothing or that the PLC refused,
+// does not. outcome_answers_test.go has the answers that cannot be used.
 
-// writeCalls are the calls that send a Write Var job; each returns, for
-// WriteMulti, the items' errors, and the call's error.
+// writeCalls are the calls that send a Write Var job, each in one request; each
+// returns, for WriteMulti and WriteItems, the items' errors, and the call's error.
 var writeCalls = []struct {
 	name string
 	call func(ctx context.Context, c *Client) ([]error, error)
@@ -31,6 +31,9 @@ var writeCalls = []struct {
 	{"WriteArea", func(ctx context.Context, c *Client) ([]error, error) {
 		return nil, c.WriteArea(ctx, model.Address{Area: model.AreaMerkers, Start: 4, Size: 1}, []byte{3})
 	}},
+	{"WriteBit", func(ctx context.Context, c *Client) ([]error, error) {
+		return nil, c.WriteBit(ctx, model.BitAddress{Area: model.AreaOutputs, ByteOffset: 1, BitOffset: 7}, false)
+	}},
 	{"WriteDBBit", func(ctx context.Context, c *Client) ([]error, error) {
 		return nil, c.WriteDBBit(ctx, 1, 0, 3, true)
 	}},
@@ -39,6 +42,17 @@ var writeCalls = []struct {
 			{Addr: model.Address{Area: model.AreaDB, DBNumber: 1}, Data: []byte{1, 2}},
 			{Addr: model.Address{Area: model.AreaMerkers, Start: 4}, Data: []byte{3}},
 		})
+	}},
+	{"WriteItems", func(ctx context.Context, c *Client) ([]error, error) {
+		res, err := c.WriteItems(ctx, []ItemWrite{
+			{model.Item{Area: model.AreaDB, DBNumber: 1, Type: model.TypeInt, Count: 1}, []byte{1, 2}},
+			{model.Item{Area: model.AreaMerkers, Start: 4, Type: model.TypeBit, Count: 1}, []byte{1}},
+		})
+		errs := make([]error, len(res))
+		for i, r := range res {
+			errs[i] = r.Err
+		}
+		return errs, err
 	}},
 }
 
@@ -104,16 +118,6 @@ func TestAWriteGivenUpAfterItWasSentHasAnUnknownOutcome(t *testing.T) {
 				_, err := tc.call(ctx, c)
 				if err == nil || errors.Is(err, ErrOutcomeUnknown) || requests.Load() != 0 {
 					t.Errorf("err = %v with %d requests sent, want an error that does not match ErrOutcomeUnknown and none sent", err, requests.Load())
-				}
-			})
-		})
-		t.Run(tc.name+"/answered", func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				peers := &pipePeers{op: func(ref uint16, req []byte) []byte { return buildWriteVarResponse(ref, 0x0A) }}
-				t.Cleanup(peers.wait)
-				c := pipeClient(t, peers)
-				if _, err := tc.call(context.Background(), c); err == nil || errors.Is(err, ErrOutcomeUnknown) {
-					t.Errorf("err = %v, want the refusal, without ErrOutcomeUnknown", err)
 				}
 			})
 		})

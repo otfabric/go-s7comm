@@ -41,6 +41,8 @@ func (e *CertificateError) Unwrap() []error
 func (e *OpenError) Error() string
 func (e *OpenError) Unwrap() error
 func (e *RefusedError) Error() string
+func (e *endedError) Error() string
+func (e *endedError) Unwrap() []error
 func (e partsError) Error() string
 func (e partsError) Unwrap() []error
 func (n *partName) String() string

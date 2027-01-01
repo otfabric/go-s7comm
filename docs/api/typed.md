@@ -142,8 +142,9 @@ const (
 	// OutcomeRefused: the controller rejected the write.
 	OutcomeRefused Outcome = "refused"
 	// OutcomeUnknown: the write was sent, and nothing says whether it was carried
-	// out. The error matches client.ErrOutcomeUnknown. Do not send it again before
-	// you know: see Writer.Resolve.
+	// out: no answer came, or one that cannot be used. The error matches
+	// client.ErrOutcomeUnknown. The Writer sends no other write of this value before
+	// Writer.Resolve: read the value back first.
 	OutcomeUnknown Outcome = "unknown"
 	// OutcomeNotSent: no write was sent.
 	OutcomeNotSent Outcome = "not-sent"

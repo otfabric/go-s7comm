@@ -79,9 +79,9 @@ When the CPU refuses to say, or answers with something that is no level, there i
 | `Browse`: some types refused, `AccessNone`; others came and are not understood | none | refused: `ErrAuthenticationRequired`, `RefusedError`; the others: `ErrProtocol` or `ErrLimit` | yes |
 | `Browse`: no block and no tag | `ErrEmptyProgram`; with it the first `RefusedError` and the first `ErrProtocol`, if any; `ErrAuthenticationRequired` at `AccessNone` | as above | yes |
 | `Browse`: the list of the blocks refused | `RefusedError`; `ErrAuthenticationRequired` at `AccessNone` | | no |
-| Refused, and `ctx` ended during the request for the level, or the session during it or before the call returned | that of `ctx` or of the session, and the first `RefusedError` | what was found before it | yes, but none without the list of the blocks |
+| Refused, and `ctx` ended during the request for the level, or the session during it or before the call returned | that of `ctx` or of the session, and the first `RefusedError` | what was found before it | yes, when that request was the last one, and none without the list of the blocks. None when types or descriptions were still to come: the level is then asked for before [all types are](#one-type-or-all-of-them) |
 | Any of these at another level, or at one that is not known | as above, without `ErrAuthenticationRequired` | as above, without it | as above |
-| Refused, and something good beside it | none | `RefusedError`. The level is not asked for: `Session.Access` gives it | yes |
+| Refused, and something good beside it | none | `RefusedError`, and nothing about the level: `Session.Access` gives it | yes |
 
 "yes" means that the `Program` or the results come, with the error of the call if there is one. When `ctx` or the session ends earlier than in the table, there is no `Program` and there are no results: the values were not checked yet, and a part of a program would look like the whole.
 
@@ -134,7 +134,25 @@ What a CPU does not list it does not mention either: whether something is hidden
 
 **Look at `Err`** of blocks, areas and members. It says what the CPU refused, or what this module does not understand. The fields that are filled in are as the CPU sent them. Where this module knows that something is missing, there is an `Err` and not just an empty field.
 
-A program takes a request for each data block and each type, one after the other. Give `ctx` a deadline that suits the size. When `ctx` ends, `Browse` returns at once and the session goes on; the next call first waits for the reply that is still under way. The exception is a CPU that does not even take the request: if that is still being written 0.1 s after `ctx` ended, the session ends, because nothing can follow a request that may be half written. The error then matches that of `ctx` and `ErrDisconnected`. `Close` during a `Browse` waits for that reply as well, within `Config.CloseTimeout`. All of this holds for `Read` too. Calls from several goroutines take turns, one request at a time.
+#### One type, or all of them
+
+There are two ways to ask for a type: by its id, or for the object that has all types of the CPU. `Browse` and `Read` ask for one by its id first. **When the CPU refuses that, they ask for all of them in one reply, once in a call, and then by its id for each one that is not in it.**
+
+- **Only a refusal leads there.** After a reply that cannot be read, a lost connection or the end of `ctx` nothing is asked in another way. Once the CPU gave, or tried to give, one type by its id, a refusal is about the type that was asked for, and it is not done in this session any more.
+- **Not after a refusal at `AccessNone`.** The level is asked for between the refusal and the request for all. At that level the refusal is the answer, and stays the error. A session that knows already that the CPU gives the types together begins with that request, without asking for the level: nothing was refused then. When that is refused too, it asks by the ids, and for the level at the end, like a CPU that was never asked for all.
+- **The session remembers only that the CPU gives the types together.** The next call then begins with that request. Or it remembers that they are too large for that, and does not ask for them again; it knows this also when `ctx` ended while that reply came, and a call that waits for its turn meanwhile does not ask either. **That session then gets no types together any more, also not after the download of a smaller program.** Open a new session for that. The types themselves are asked for again in every call, so the [check for a changed program](#when-the-program-of-the-cpu-changes) is what it was. When the CPU refuses it later, the first way is tried again.
+- **Nothing is lost by it.** A CPU may give some types by their ids and refuse others; none is known that does. What it gives by an id comes in any case, also when there is no reply with all types, or one that cannot be read or is too large. Such a reply does not end the session, unless it has [more than 64 MiB](#limits-on-what-a-cpu-can-send).
+- **What comes in neither way has an `Err`** with the refusal and what is wrong with the other reply. A type counts there only when it is directly in that object, and there once. For an area that is not in it, the `Err` says that the CPU lists no type for it, which may be because it has no tags: that is no `ErrProtocol`.
+- **At most two requests in a call on top of one for each type:** for the level and for all types. The reply may have 16 MiB, and 524,288 members and names, which is more than any other. It takes its time, so give `ctx` enough for it: in the measurement below 25,000 octets took 0.2 s with one CPU and 1.4 s with the other. At those speeds 16 MiB take 2 and 15 minutes, and 64 MiB, up to which a reply is read and dropped, 8 minutes and an hour. That is a calculation and no measurement.
+- **A CPU that does not answer the request for all types, or hangs up on it, gives no `Program`.** The call ends with `ctx` or with `ErrDisconnected`, as at every other request. None is known that does.
+
+The reason for this order: the reply for all types grows with the whole program, and `Read` needs the types in every call. A contributor of s7commplus-python [measured](https://github.com/gijzelaerr/s7commplus-python/issues/330) it over TLS: one type took 162 to 3,173 octets, and all of a small program 25,000. Two CPUs, a 1511-1 PN V2.9 and a 1212C V4.7, were asked for 11 and 26 types by their ids. Each of the 37 came, with the members that it has in the reply for all, which had 21 and 62 types: so nothing is reported of the other 46. Firmware V3.x is named there as not yet known. The other order has the better evidence for the request itself: the [recorded replies](#evidence-for-browsing) answer it, and S7CommPlusDriver and s7commplus-python use it to browse. That is why it is there for a CPU that refuses the first one. No such CPU is known: the Java server of monindo, a simulator, is the one thing that is known to refuse it, and it refuses every single type.
+
+`Read` does the same with a data block, whose name it compares: by its id, and when that is refused, in the list of the blocks that `Browse` uses.
+
+#### How long it takes
+
+A program takes a request for each data block and each type, one after the other. Give `ctx` a deadline that suits the size. When `ctx` ends, `Browse` returns at once and the session goes on; the next call first waits for the reply that is still under way. The exception is a CPU that does not even take the request: if that is still being written 0.1 s after `ctx` ended, the session ends, because nothing can follow a request that may be half written. The error then matches that of `ctx` and `ErrDisconnected`. `Close` during a `Browse` waits for that reply as well, within `Config.CloseTimeout`, but not for one that is being dropped because it is too large. All of this holds for `Read` too. Calls from several goroutines take turns, one request at a time.
 
 ### Reading
 
@@ -173,7 +191,7 @@ value, err := plus.Value[float32](results[0]) // each has a value or an error of
 | WChar; WString | `rune`; `string` in UTF-8. A character above U+D7FF is refused, as Siemens allows none |
 | S5Time, Time, LTime, Time_Of_Day, LTime_Of_Day | `time.Duration` |
 | Date, Date_And_Time, LDT | `time.Time`, in UTC: the CPU sends no time zone |
-| Array of one dimension, as a whole | A slice, when the elements take up to four octets each and have a fixed width: Byte, Word, DWord, Int, UInt, SInt, USInt, Real, Char, WChar, Date, S5Time and the types of the system that are like them |
+| Array of one dimension, as a whole | A slice, when the elements take up to four octets each and have a fixed width: Byte, Word, DWord, Int, UInt, SInt, USInt, Real, Char, WChar, Date, S5Time and the types of the system that are like them. A CPU may refuse it: [the evidence](#whole-arrays) is for DWord, Real and Int. Then read its elements by name |
 
 These give `ErrUnsupported`:
 
@@ -187,7 +205,7 @@ These give `ErrUnsupported`:
 
 A variable is asked for by numbers that `Browse` found. After a download, a number may belong to another member. `Read` makes a **best-effort consistency check** against that:
 
-1. After the values, it asks the CPU again for the name and the type of each data block, and for each type on the way to a variable. That is two requests for a block and one for a type, in every `Read`.
+1. After the values, it asks the CPU again for the name and the type of each data block, and for each type on the way to a variable. That is two requests for a block and one for a type, in every `Read`. A CPU that gives the blocks or the types [only together](#one-type-or-all-of-them) is asked for all of them, in one request each, and by its id for what is missing there.
 2. It compares the name of the block and the id of its type; and of each member on the way its name, number, data type, declared length, dimensions, and the id of the type of a structure.
 3. A value whose description differs, is refused or missing, or is not understood, is dropped, with `ErrStale`. Then browse again. When `ctx` or the session ends before the check is over, `Read` fails and gives no values.
 
@@ -224,7 +242,10 @@ There is no function for it: a loop around `Read` in the application is short, a
 | 1 of each of 20 blocks, all of one type | 1 | 41 | 42 |
 | 1 of each of 20 blocks, each with a type of its own | 1 | 60 | 61 |
 | 5 of each of these 20 blocks | 5 | 60 | 65 |
+| 1 of each of 20 blocks, each with a type of its own, from a CPU that gives [blocks and types only together](#one-type-or-all-of-them) | 1 | 22 | 23 |
 | 1 that the CPU refuses, and no other | 1 | 0, and 1 for the access level | 2 |
+
+**From a CPU that gives its types only together, every round takes all types of the program,** whatever is polled: fewer requests, and much longer replies. For such a CPU take a long interval, or do not poll.
 
 The last row is for each round in which no value is good and something is refused: `Read` then asks for the access level again. When several variables are refused as a whole, it also asks for each of them by itself. So stop polling variables that are always refused.
 
@@ -271,11 +292,12 @@ These are different things, and none stands for another:
 | Recording of a whole session over TLS | **none** that we know of |
 | Recorded single replies of CPUs, by the word of the projects that published them | seven for browsing, of one CPU, cut, TLS not known ([provenance](internal/wire/testdata/s7commplus-python/README.md)); nine for reading, of four CPUs, four of them said to be over TLS ([provenance](internal/wire/testdata/s7commplus-lean/README.md#recorded-replies-to-reads)); two with an access level, of two CPUs, both in sessions with a session key ([provenance](ACCESS.md#the-access-level)). They end with four zero octets; that a level without them is accepted too rests on the simulator alone |
 | Interoperability with a simulator: the test server of s7commplus-python | tested; no independent evidence, because of the common origin |
+| Interoperability with a second simulator: [s7comm-java-server](https://github.com/monindo/s7comm-java-server) of monindo, v0.2.2 | tried by hand on 2027-01-01, in no suite of this repository yet; [what came of it](#the-java-server). It shares sources with the first one, and its own documents say that no CPU was tried with it. So it shows nothing about a CPU |
 | What other projects say that they saw on CPUs, without the traffic | used, and named as such |
 | Source code of other implementations, and made-up cases of s7commplus-lean | used, and named as such |
 | Own tests, against a CPU that the tests imitate | tested |
 
-The implementations are not independent of each other. s7commplus-python, s7commplus-go and s7commplus-lean come from one maintainer, and s7commplus-python names S7CommPlusDriver and the Wireshark plugin for S7comm-plus as its references. aleph-us/s7commplus is a port of S7CommPlusDriver. That they agree shows that they read one origin in the same way. It does not show what a CPU does. S7CommPlusDriver and s7commplus-lean say that they reached real CPUs over TLS; this project has only their word for it.
+The implementations are not independent of each other. s7commplus-python, s7commplus-go and s7commplus-lean come from one maintainer, and s7commplus-python names S7CommPlusDriver and the Wireshark plugin for S7comm-plus as its references. aleph-us/s7commplus is a port of S7CommPlusDriver. The Java server and client of monindo (s7comm-java, AGPL-3.0) are code of their own, but name HarpoS7 and s7commplus-python as sources of "some understanding of the S7comm-plus protocol, and some data". s7commplus-python has parts of the same HarpoS7. That they agree shows that they read one origin in the same way. It does not show what a CPU does. S7CommPlusDriver and s7commplus-lean say that they reached real CPUs over TLS; this project has only their word for it.
 
 | Part | Rests on |
 |---|---|
@@ -302,6 +324,8 @@ No row was validated with a real controller. *Recorded*: in the replies of a CPU
 | Blocks of another class, such as other organization blocks | no | one made-up class | listed by name, with `Err`: the class is not known |
 | An area without tags | no | no | S7CommPlusDriver says that its type has no lists then. This is the one place where missing lists are not an `Err` |
 | Type of a data block | no | declared, replayed | sources |
+| Request for one type by its id | no reply to it | yes; the Java server refuses it | reported: 37 of the 83 types of two CPUs over TLS, [as in the reply for all](#one-type-or-all-of-them); none of them refused, the others not asked for. S7CommPlusDriver has it (`GetTypeInformation`) |
+| Request for all types | **yes**: the six recorded replies with types answer it | with replayed types; the Java server answers nothing else | both lines of sources |
 | Scalars: name, type | yes, 25 types in a standard block | declared, 16 types | cases |
 | String, WString with their length | yes | declared as [254] only, replayed | cases |
 | Arrays of one, two and three dimensions, their bounds | yes | **replayed only** | cases |
@@ -320,7 +344,7 @@ No row was validated with a real controller. *Recorded*: in the replies of a CPU
 | Setting: retentive | never set | no | sources |
 | Refusals | no | yes | own tests |
 
-The bounds, types and lengths in the recordings were compared with the TIA Portal sources of the same blocks, as far as those are public. The recordings are the best evidence here, but of replies only: each request rests on the sources and on what the test server accepts. In the recordings all types were asked for at once. This module asks for one at a time, which keeps each reply small. Both lines of sources have that request, and s7commplus-python says that an S7-1500 with V2.9 and an S7-1200 with V4.7 answer it.
+The bounds, types and lengths in the recordings were compared with the TIA Portal sources of the same blocks, as far as those are public. The recordings are the best evidence here, but of replies only: each request rests on the sources and on what the test server accepts. They answer the request for all types, which this module sends only when a CPU [refuses the one for a single type](#one-type-or-all-of-them). `TestTogetherRecordings` gives them as the reply to that, and `TestTogetherLosesNothing` has CPUs of every mixture.
 
 ### Evidence for reading
 
@@ -343,7 +367,7 @@ No row was validated with a real controller. The columns are different kinds of 
 | Date_And_Time | no | no | PLCSIM; ground truth; written as an array of eight USInt (b) | the same form |
 | S5Time, Time, LTime, Date, Time_Of_Day, LTime_Of_Day, LDT, WChar | no | no | PLCSIM; ground truth | the type of the value |
 | The 39 types of the system, `AOM_IDENT` to `DB_DYN` | no | no | the type of the value, for each of them (c); ground truth for seven | the type of the value |
-| Whole array, elements of 1, 2 and 4 octets | `Array[0..99] of DWord` of a CPU 1214C V4.2; 1 and 2 octets only as String and WString, which travel in this form | no | no | yes |
+| [Whole array](#whole-arrays), elements of 1, 2 and 4 octets | `Array[0..99] of DWord` of a CPU 1214C V4.2; 1 and 2 octets only as String and WString, which travel in this form | no: this server does not answer it, and the Java server refuses it | Real and Int, of two CPUs over TLS | yes |
 | Element of an array of one dimension | no | yes | the numbers in TIA Portal, for a CPU 1512C-1 PN V2.9 | yes |
 | Element of an array of more dimensions | no | two dimensions | the numbers in TIA Portal, for one array of Bool with standard access on that CPU | 278 made-up positions of s7commplus-lean |
 | Rows of Bool in it are filled up to eight | the number of an element: no. The room that a matrix takes fits it (d) | one element; the number is from this suite | the same numbers in TIA Portal; elements read and written, for standard access only | yes |
@@ -355,7 +379,38 @@ No row was validated with a real controller. The columns are different kinds of 
 - (c) `tests/test_s7_values.py` of s7commplus-python v0.11.0, `test_system_types_read_on_an_s7_1500`: the type of the value and the octets that an S7-1500 (6ES7 512-1CK01, V2.9) gave for a member of each type. `s7commplus/values.py` calls it a CPU 1512C-1 PN. The types agree with those here, all 39. It is a table that this project made, not a recorded reply.
 - (d) In the recording `types_scalars_and_arrays`, with standard access, `Array[0..2, 0..4] of Bool` begins at 970 and the next member at 974: three octets, one for each row, and one to the next word; 15 bits without a gap would end at 972. In `types_structures`, with optimized access, `Array[0..1, 0..2] of Bool` begins at 210 and the next member at 226: 16 octets, as two rows of eight. An array that is filled up to 16 as a whole would fit this second one too: `Array[0..9] of Bool` before it also takes 16. Both show the room in the memory, not the number in an address. `TestRecordedMatrixOfBool` compares them.
 
-The test server does not count the elements of an array: this suite tells it the numbers, and it answers for no others. So for elements and members it shows that addresses of this form are taken, and not that the numbers are those of a CPU.
+#### Whole arrays
+
+`Read` asks for a whole array with the address of the member, without a number of an element. What is known of that:
+
+- **Recorded.** The reply with `Array[0..99] of DWord` answers this very form: the [issue that it was posted in](https://github.com/gijzelaerr/s7commplus-python/issues/160) has the code that asked for it, `_build_symbolic_read_payload(0x8A0E0003, [0xA], …)`. A CPU 1214C V4.2, without TLS. `tests/test_s7_codec.py`, `TestCapturedDwordArray`, of s7commplus-python v0.11.0 has the octets.
+- **Reported.** ["A whole 1-dim array read by its own LID returns all its elements in one item (REAL, INT and optimized Bool checked)"](https://github.com/gijzelaerr/s7commplus-python/issues/330): a CPU 1511-1 PN V2.9 and a CPU 1212C V4.7 over TLS. The same text says that the largest array that one read gives is not known. An array of Bool is not read here as a whole.
+- **Not in the clients.** S7CommPlusDriver, s7commplus-python and the Java client ask for each element in their functions for names: the catalog of s7commplus-python "has no tag for a whole array" (`s7commplus/catalog.py`).
+- **Refused by the Java server,** with 0x8020AB001992FF01. It is no CPU, and does not say why.
+
+So the form stays, and for the other types with one, two or four octets it is concluded from these. A refusal is the `RefusedError` of that variable. Nothing is read element by element in its place: that would be values of several requests, where one was asked for.
+
+#### Arrays of texts
+
+An array of String or WString gives two numbers for each text. In the recordings these are the declared length and the octets that an element takes: 8 and 10 for `String[8]`, 4 and 12 for `WString[4]`. The Java server sends 10 and 0 for `String[10]`. This module follows the recordings: the member has an `Err` that says so, and its elements are not read. `TestBrowseTextArrays` holds that.
+
+#### The Java server
+
+With v0.2.2 of it, over TLS, on linux/arm64:
+
+| What | Result |
+|---|---|
+| Session, the certificate pinned | pass |
+| Access at the two levels that it has: 0, which is none of the numbers in [the table](#access) and for that server full access, and 4. At level 4 it refuses the list of the blocks | `AccessUnknown` and `AccessNone`; at level 4 `ErrAuthenticationRequired`, and nothing else is asked for |
+| One type or one data block by its id | refused, 0x8020AB001992FFF4; all types, and the list of the blocks, answered |
+| Scalars, elements of arrays of one and two dimensions, members of structures | pass |
+| A whole array | refused |
+| Arrays of texts | refused with an `Err`: [the lengths](#arrays-of-texts) |
+| Tags of areas | listed. They are not read by this module |
+
+It differs from the server of s7commplus-python in more than that: it has Char as a USInt, and the other one as a Byte; S7CommPlusDriver has a USInt. Where the two differ, neither says what a CPU does.
+
+The test server of s7commplus-python does not count the elements of an array: this suite tells it the numbers, and it answers for no others. So for elements and members it shows that addresses of this form are taken, and not that the numbers are those of a CPU.
 
 **Limits of a request.** s7commplus-python says that a CPU 1215C V4.2 refuses more than 50 variables, and keeps requests at 900 octets. S7CommPlusDriver takes 20 until the CPU has told its limit. This module takes 20 and 900.
 
@@ -462,12 +517,12 @@ This module has no function that records. We can say in the issue what fits your
 
 | What | Limit |
 |---|---|
-| Message, all fragments together | 64 KiB; 4 MiB for a reply to `Browse` or `Read`. More ends the session |
+| Message, all fragments together | 64 KiB; 4 MiB for a reply to `Browse` or `Read`; 16 MiB for the one with [all types](#one-type-or-all-of-them). More ends the session, but for a reply with all types or blocks that is asked for after a refusal: that is passed over, without keeping it, up to 64 MiB, and ends the session when it has more |
 | COTP data unit, reassembled | 32 KiB |
 | Objects and structures inside each other | 32 |
-| Objects, members and names in one reply | 65,536 of each |
+| Objects, members and names in one reply | 65,536 of each; 524,288 members and names in the one with all types |
 | Name of an object | 1,024 octets; of a member 255, by its layout |
-| All replies to one `Browse` | 64 MiB |
+| All replies to one `Browse` | 64 MiB, and the one with all types |
 | Types in one `Browse` | 16,384 |
 | Members in one `Browse`, of all types together | 524,288, which take up to 80 MiB, and their names more |
 | Types inside each other | 32. A type that has itself as a member is over it |
@@ -477,6 +532,7 @@ This module has no function that records. We can say in the issue what fits your
 | One request of `Read` | 20 variables, 900 octets |
 | Requests for values that one `Read` sends | 24,576. When a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. So a CPU that refuses 16,384 variables causes 17,204 requests: 820 with 20 variables, and one for each. 24,576 is with addresses so long that only two fit into a request. One more request, for the access level, follows when no value came |
 | Requests of the check in one `Read` | two for each block and one for each type on the way to a variable that gave a value |
+| Requests for all types or all blocks | one of each in a call, and one for the access level before the first of them |
 | Replies, types and members in one `Read` | as for one `Browse` |
 | Opening | `Config.OpenTimeout`, 10 s by default |
 | Closing | `Config.CloseTimeout`, 2 s by default |
@@ -485,9 +541,10 @@ Every length is compared with the octets that are there before it is used. Data 
 
 What happens above a limit of `Browse`:
 
-- **The session ends** when a message is over 4 MiB.
+- **The session ends** when a message is over 4 MiB. A reply with all types that is over 16 MiB does not end it: the rest of it is read and dropped, and the types are asked for by their ids. That waits for the end of the reply, or of `ctx`. After the end of `ctx` the rest is still read, because the next reply comes behind it, and the next call waits for that.
+- **The session ends too** when such a reply has more than 64 MiB, whether a call still waits for it or not, and `Err` says so. Otherwise a reply that never ends would be read for as long as it comes. 64 MiB is also the limit for all replies to one `Browse`: types that take more would be too much for it in any way. `Close` does not wait for the end of such a reply, also when nothing more of it comes: it closes the connection, without asking the CPU to delete the session.
 - **`Browse` fails** with `ErrLimit`, gives no part of the program, and the session goes on: the limits for one `Browse`, types inside each other, and every limit in the list of the blocks but the length of a name.
-- **One item has an `Err`**: a type whose reply has too many members, names or objects, or too many levels in it, and a block with a name that is too long.
+- **One item has an `Err`**: a type whose reply has too many members, names or objects, or too many levels in it, and a block with a name that is too long. When that is the reply with all types, each type has it that the CPU also refuses by its id.
 
 `Browse` does not expand arrays or shared types, so the result grows with the replies and not with what is declared. A program that walks it and expands them should have a limit of its own.
 

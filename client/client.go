@@ -27,17 +27,31 @@ var ErrNotConnected = errors.New("not connected")
 // returns ErrNotConnected until Connect succeeds again.
 var ErrClosed = errors.New("client closed")
 
-// ErrOutcomeUnknown is matched (errors.Is), besides the error that ended
-// the exchange, by the error of a write job (WriteArea, WriteMulti, and the
-// other calls that send Write Var) that the client gave up after its
-// request was sent: its context ended, WithRequestTimeout passed, or the
-// transport failed (the session ends, see Connect). The PLC may have
-// applied the write, or not: the client cannot know. For WriteMulti it is
-// matched by the error of each item of the request in flight. A write
-// refused before anything was sent, or whose answer arrived, does not
-// match it. Since v0.26.0. The items of WriteItems match it also when an
-// answer arrived that does not match its request: it says nothing about them.
-var ErrOutcomeUnknown = errors.New("outcome unknown: the write request was sent, its answer was not read")
+// ErrOutcomeUnknown is matched (errors.Is), besides the error that says what
+// happened, by every error of a write (WriteArea, WriteBit, WriteMulti,
+// WriteItems, and the other calls that send Write Var) after its request was
+// sent, unless the PLC clearly refused it. The PLC may have applied the write,
+// or not: the client cannot know, and sends nothing again. Two things lead to it:
+//
+//   - No answer was read: the context ended, WithRequestTimeout passed, or the
+//     transport failed. The session ends, see Connect.
+//   - An answer came that cannot be used: it has another PDU reference or message
+//     type, is cut or too long, does not parse, or has another number of item
+//     return codes than the request has items. Or it has the code 0x00 for an item,
+//     which is neither success nor an error: that is about this item only, and the
+//     others of the request are written or refused, as their codes say. The error
+//     matches ErrProtocolFailure too, and the session stays open. WriteMulti and
+//     WriteItems send nothing more after it.
+//
+// A write that the PLC refused, in the header of its answer or with an item
+// return code, does not match it, and neither does one that was not sent. For a
+// write in several requests it is about the request in flight: those before it
+// were written. WriteMulti gives the error to the items after that request too,
+// which were not sent; WriteItems tells them apart.
+//
+// Since v0.26.0. Before v0.33.0 only the items of WriteItems matched it when an
+// answer came.
+var ErrOutcomeUnknown = errors.New("outcome unknown: the write request was sent, and no answer says what became of it")
 
 // ErrProtocolFailure marks errors from COTP/S7 decode, parse, or header validation (for ReadStatus classification).
 var ErrProtocolFailure = errors.New("protocol failure")
@@ -877,9 +891,18 @@ func (c *Client) endSession(conn *cotp.Conn, err error) error {
 func (c *Client) giveUp(conn *cotp.Conn, req []byte, err error) error {
 	err = c.endSession(conn, err)
 	if isWriteJob(req) {
-		err = fmt.Errorf("%w: %w", err, ErrOutcomeUnknown)
+		err = outcomeUnknown(err)
 	}
 	return err
+}
+
+// outcomeUnknown adds ErrOutcomeUnknown to err, the error of a write after its
+// request was sent. Only a refusal by the PLC (isRefusal) stays as it is.
+func outcomeUnknown(err error) error {
+	if isRefusal(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", err, ErrOutcomeUnknown)
 }
 
 // isWriteJob reports whether req is a Write Var job: a job whose function
@@ -895,7 +918,10 @@ func isWriteJob(req []byte) bool {
 // session as it is. Once the request has been sent, an exchange that does not
 // read its answer (the context ends, or the transport fails) ends the session
 // (endSession). An answer that arrived and is refused (its length, reference,
-// type or content) leaves the session open: the stream is still aligned.
+// type or content) leaves the session open: the stream is still aligned. For a
+// write job the error of both matches ErrOutcomeUnknown, other than a refusal
+// by the PLC; what a caller finds wrong in the returned sections is for
+// writeItemCodes.
 //
 // The exchange is bounded by WithRequestTimeout, when set, and by ctx; the
 // earlier deadline wins. A call that Close ended returns ErrClosed. A request
@@ -939,7 +965,19 @@ func (c *Client) sendReceive(ctx context.Context, req []byte, expectedPDURef uin
 	if err != nil {
 		return nil, nil, c.giveUp(conn, req, err)
 	}
-	if limit := answerLimit(pduSize, c.opts.maxPDU); len(s7Data) > limit {
+	param, data, err := parseAnswer(req, s7Data, expectedPDURef, answerLimit(pduSize, c.opts.maxPDU))
+	if err != nil && isWriteJob(req) {
+		err = outcomeUnknown(err)
+	}
+	return param, data, err
+}
+
+// parseAnswer checks s7Data, the answer to req, and returns its param/data: at
+// most limit bytes, of the PDU reference when that is non-zero, and of a type
+// that answers req. An error in its header is the PLC's refusal; every other
+// error matches ErrProtocolFailure.
+func parseAnswer(req, s7Data []byte, expectedPDURef uint16, limit int) ([]byte, []byte, error) {
+	if len(s7Data) > limit {
 		return nil, nil, fmt.Errorf("answer of %d bytes exceeds the negotiated PDU size %d: %w", len(s7Data), limit, ErrProtocolFailure)
 	}
 

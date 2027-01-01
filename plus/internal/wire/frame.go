@@ -3,6 +3,7 @@
 package wire
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -37,28 +38,66 @@ var ErrProtectedFrame = errors.New("frame protected with a session key")
 type Message struct {
 	Version byte
 	Data    []byte
+	// Cut is set for a message over the limit that was passed over, see SetLimit. Data
+	// has only the beginning of it.
+	Cut bool
 }
+
+const (
+	// keptOfCut is what is kept of a message that is passed over: more than the header
+	// of a response.
+	keptOfCut = 64
+
+	// MaxPassed is the most octets that a message may have to be passed over. Without
+	// it a message that never ends would be read for as long as it comes.
+	MaxPassed = 64 << 20
+)
 
 // Reader reads messages from a stream.
 type Reader struct {
 	r     io.Reader
 	limit atomic.Int64
+	over  atomic.Pointer[func()] // see SetLimit; nil when a message over the limit is an error
+	stop  atomic.Bool            // see PassNoMore
+	drops atomic.Bool            // a message is being passed over
 
 	// The message whose fragments are arriving; version 0 when there is none.
 	version byte
 	data    []byte
+	cut     bool
+	length  int // of a message that is cut, as far as it came
 }
 
 // NewReader returns a Reader that refuses a message of more than limit octets.
 func NewReader(r io.Reader, limit int) *Reader {
 	in := &Reader{r: r}
-	in.SetLimit(limit)
+	in.SetLimit(limit, nil)
 	return in
 }
 
 // SetLimit changes the limit. It may be called while Next runs, and holds for
 // the fragments that arrive from then on.
-func (r *Reader) SetLimit(limit int) { r.limit.Store(int64(limit)) }
+//
+// With over, a message over the limit is no error, up to MaxPassed octets. Next calls
+// over as soon as it finds out, reads the rest of the message and drops it, and the
+// stream goes on behind it.
+func (r *Reader) SetLimit(limit int, over func()) {
+	r.limit.Store(int64(limit))
+	if over == nil {
+		r.over.Store(nil)
+		return
+	}
+	r.over.Store(&over)
+}
+
+// PassNoMore makes a message over its limit an error from now on, also one that is
+// being passed over, whatever SetLimit says. It may be called while Next runs, and
+// reports whether Next is passing over one: it may wait for more of it, which need not
+// come, and only the end of the stream ends that.
+func (r *Reader) PassNoMore() bool {
+	r.stop.Store(true)
+	return r.drops.Load() // when it is set after this, Next sees stop
+}
 
 // Next returns the next message, or the next system event: one may arrive
 // between two fragments of a message, and the message then follows it.
@@ -88,15 +127,56 @@ func (r *Reader) Next() (Message, error) {
 			if r.version == 0 {
 				return Message{}, fmt.Errorf("%w: end of a message that did not start", ErrMalformed)
 			}
-			m := Message{Version: r.version, Data: r.data}
-			r.version, r.data = 0, nil
+			m := Message{Version: r.version, Data: r.data, Cut: r.cut}
+			r.version, r.data, r.cut = 0, nil, false
+			r.drops.Store(false)
 			return m, nil
 		}
-		if r.data, err = r.fragment(r.data, length); err != nil {
+		r.version = version
+		if over := r.over.Load(); !r.cut && over != nil && length > int(r.limit.Load())-len(r.data) {
+			r.cut, r.length = true, len(r.data)
+			r.drops.Store(true)
+			r.data = bytes.Clone(r.data[:min(len(r.data), keptOfCut)])
+			(*over)()
+		}
+		if r.cut {
+			err = r.drop(length)
+		} else {
+			r.data, err = r.fragment(r.data, length)
+		}
+		if err != nil {
 			return Message{}, err
 		}
-		r.version = version
 	}
+}
+
+// drop reads the next n octets of the stream, and keeps what is still missing of the
+// beginning of the message.
+func (r *Reader) drop(n int) error {
+	if r.stop.Load() {
+		return fmt.Errorf("%w: message that is not waited for any more", ErrLimit)
+	}
+	if r.length += n; r.length > MaxPassed {
+		return fmt.Errorf("%w: message of more than %d octets, and no end of it", ErrLimit, MaxPassed)
+	}
+	if missing := min(n, keptOfCut-len(r.data)); missing > 0 {
+		head := make([]byte, missing)
+		if _, err := io.ReadFull(r.r, head); err != nil {
+			return inside(err)
+		}
+		r.data = append(r.data, head...)
+		n -= missing
+	}
+	_, err := io.CopyN(io.Discard, r.r, int64(n))
+	return inside(err)
+}
+
+// inside is the error of a stream that ended inside a message.
+func inside(err error) error {
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 func (r *Reader) header() (version byte, length int, err error) {
@@ -123,10 +203,7 @@ func (r *Reader) fragment(data []byte, n int) ([]byte, error) {
 		start := len(data)
 		data = append(data, make([]byte, step)...)
 		if _, err := io.ReadFull(r.r, data[start:]); err != nil {
-			if errors.Is(err, io.EOF) {
-				err = io.ErrUnexpectedEOF
-			}
-			return nil, err
+			return nil, inside(err)
 		}
 		n -= step
 	}

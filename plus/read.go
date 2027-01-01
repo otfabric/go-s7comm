@@ -105,7 +105,9 @@ func (v *Variable) address() wire.Address {
 //
 // These are read: every single value of the data types in the README, elements
 // of arrays of them included, and whole arrays of one dimension when their
-// elements have a fixed width of up to four octets and are no Bool. Not read are
+// elements have a fixed width of up to four octets and are no Bool. A CPU may refuse
+// such an array as a whole, and the one public server that has arrays of its own does.
+// Then name its elements. Not read are
 // tags of an area, data blocks, structures, DTL and arrays of texts as a whole:
 // name their members and elements.
 func (p *Program) Variable(name string) (*Variable, error) {
@@ -355,7 +357,9 @@ func Value[T any](r Result) (T, error) {
 // variables again, and compares them with what Browse found. That takes two
 // more requests for each data block and one for each type. A value whose
 // description is not the same any more, is not there or is not understood, is
-// dropped, with ErrStale.
+// dropped, with ErrStale. A CPU that refuses one block or one type is asked for all of
+// them in one reply, as Browse does: once in a call for each of the two, and then by its
+// id for what is not in it.
 //
 // This is a best-effort consistency check, and no atomic guarantee that the
 // program is the same. Read may give the value of another member, with no error,
@@ -525,7 +529,7 @@ func (r *reader) confirm(ctx context.Context, v *Variable) error {
 	block := r.blocks[v.id]
 	if block == nil {
 		block = &blockNow{}
-		block.name, block.kind, block.err = r.describe(ctx, v.id)
+		block.name, block.kind, block.err = r.describeBlock(ctx, v.id)
 		r.blocks[v.id] = block
 	}
 	switch {
@@ -555,20 +559,14 @@ func changed(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrStale, fmt.Sprintf(format, args...))
 }
 
-// describe returns the name and the type of a data block.
-func (r *reader) describe(ctx context.Context, id uint32) (name string, kind uint32, err error) {
-	objects, err := r.explore(ctx, id, wire.AttrName)
-	if err != nil {
+// describeBlock returns the name and the type of a data block.
+func (r *reader) describeBlock(ctx context.Context, id uint32) (name string, kind uint32, err error) {
+	o, problem, err := r.one(ctx, ofBlocks, id)
+	if err = join(err, problem); err != nil {
 		return "", 0, err
 	}
-	if len(objects) == 0 || objects[0].ID != id {
-		return "", 0, changed("no data block 0x%08X in the reply for it", id)
-	}
-	if objects[0].Err != nil {
-		return "", 0, readError(objects[0].Err)
-	}
 	kind, err = r.typeOf(ctx, id)
-	return objects[0].Name, kind, err
+	return o.Name, kind, err
 }
 
 // step returns the member of a type with a name.
