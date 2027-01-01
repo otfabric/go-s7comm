@@ -169,7 +169,7 @@ On the clock of the wall the scenario begins with `twin.New`. A client that need
 
 Before `Start` clients read and write, and get the start values. No signal, no step of a task and no fault comes, also none `"from": "0s"`, and no request counts for `"after"`. `Start` changes no value. It returns an error when the clock runs already, so a test cannot take a later moment for zero. The program is `ExampleTwin_Start` in [example_start_test.go](../../twin/example_start_test.go), and [API.md](../../API.md#a-start-of-its-own) says what each call does before and after.
 
-A test that can move the clock itself does not need this: with `Simulated` nothing happens before the first `Advance`.
+A test that can move the clock itself does not need this: with `Simulated` no signal and no step of a task comes before the first `Advance`. Faults are another matter. One without `"from"`, or from `"0s"`, is there as soon as `twin.New` returns, and counts the requests of a client that only connects and reads. With `unreachable` the client cannot even connect. Give such a fault a time above zero, or set it with `SetFault` when the client is there.
 
 ## A simulated restart
 

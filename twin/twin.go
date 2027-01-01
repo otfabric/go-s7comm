@@ -96,15 +96,15 @@ type Options struct {
 	// WaitForStart lets the clock stand at zero until [Twin.Start]. Clients can connect, read
 	// and write before that, and no step of a task, no signal and no fault comes. It is for
 	// real time: with Simulated, [New] returns [ErrOptions], since the clock stands there until
-	// the first Advance.
+	// the first Advance. Faults from zero are there from New on then, and count requests.
 	WaitForStart bool
 	// Budget is how long a step can take in real time; 0 is [DefaultBudget]. In simulated
 	// time the context of Advance bounds it.
 	Budget time.Duration
 	// Events gets what happens in the twin, one event at a time and in order, on a
 	// goroutine of its own. The twin never waits for it: when it is slow, Limits.Events
-	// events wait, and more are dropped and counted ([Twin.EventsDropped]). It may call
-	// every method of the twin. A panic in it ends that call only.
+	// events wait, and more are dropped and counted ([Twin.EventsDropped]), but never the last
+	// [TaskFailed] of a task. It may call every method of the twin. A panic in it ends that call only.
 	Events func(Event)
 	Limits Limits
 }
@@ -148,7 +148,7 @@ type Limits struct {
 	// Steps bounds the steps that are due in one call of [Twin.Advance]; 10,000,000. Each
 	// signal of a scenario counts as one in each cycle.
 	Steps  int
-	Events int // that wait for Options.Events; 1024
+	Events int // that wait for Options.Events; 1024. One TaskFailed of each task can wait over it
 
 	Faults     int // that are set, whether they are there now or not; 1000
 	FaultNames int // in Symbols of all faults together; 1000
@@ -356,8 +356,7 @@ func newTwin(p *project.Project, m *project.Manifest, o Options, clock func() ti
 		return nil, errors.Join(err, s.Close())
 	}
 	if !t.waited {
-		t.standing, t.began = false, t.wall()
-		t.againLocked()
+		t.zeroLocked()
 	}
 	if !t.simulated {
 		t.active += 2
@@ -382,10 +381,12 @@ func (t *Twin) Report() Report {
 }
 
 // Start lets the clock of a twin with Options.WaitForStart run. When it returns nil, that moment
-// is the time zero, and the event [ClockStarted] is the first one of it:
+// is the time zero. The event [ClockStarted] is the first one of it. Its time is zero, and so
+// is that of every fault that begins there:
 //
 //   - a fault without From, or with From zero, is there for each request that comes after Start
-//     returned. From, Until and After count from here: requests before it count for no fault;
+//     returned. From, Until and After count from here: requests before it count for no fault.
+//     They are in place before the clock runs, in the order of ADR 0005: the CPU state first;
 //   - the signals and the tasks have their first step now. Start does not wait for it. A call of
 //     [Twin.Do] after Start runs after the steps that are due at zero;
 //   - no value changes. What a client or Do wrote before is still there, until a signal or a step
@@ -395,29 +396,47 @@ func (t *Twin) Report() Report {
 // [Twin.SimulateRestart] do at once what they always do, and the clock stands after them too.
 // [Twin.Every] and [Twin.SetFault] add what begins with Start.
 //
+// Whether a fault happens to a request is decided when the request arrives. One that arrived
+// before Start has no fault, and can still get values of after it. A machine that stalls between
+// the time zero and the return of Start, or after it, takes that time from the scenario: nothing
+// here can prevent it.
+//
 // A twin starts once. Of several calls, also at the same time, one returns nil. The others
 // return [ErrStarted] and change nothing: their moment is not the time zero. A simulated restart
 // after Start begins again at zero and does not wait for another Start. Without
-// Options.WaitForStart the error matches [ErrOptions], since the clock has run since [New], and
-// after [Twin.Close] it is [ErrClosed]. Start waits for nothing, so it has no context. The
+// Options.WaitForStart the error matches [ErrOptions], since the clock has run since [New]. After
+// [Twin.Close] it is [ErrClosed] in every twin. Start waits for nothing, so it has no context. The
 // functions of Do and Options.Events may call it, and so may a hook of Options.Server.
 func (t *Twin) Start() error {
-	if !t.waited {
-		return fmt.Errorf("%w: only a twin with Options.WaitForStart waits for Start", ErrOptions)
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch {
 	case t.closed:
 		return ErrClosed
+	case !t.waited:
+		return fmt.Errorf("%w: only a twin with Options.WaitForStart waits for Start", ErrOptions)
 	case !t.standing:
 		return fmt.Errorf("%w: its clock is at %v", ErrStarted, t.nowLocked())
 	}
-	t.standing, t.began = false, t.wall()
 	t.happenedLocked(Event{Kind: ClockStarted, Text: "the clock runs from zero on"})
-	t.againLocked()
-	t.wakeLocked()
+	t.zeroLocked()
 	return nil
+}
+
+// zeroLocked is the time zero. The clock stands there until all that begins at zero is in place,
+// and runs from then on, so what that takes is no time of the scenario.
+func (t *Twin) zeroLocked() {
+	t.now, t.standing = 0, true
+	t.againLocked()
+	for _, state := range []bool{true, false} { // the order of ADR 0005, point 9: none of these is a restart or another project, see Fault.check
+		for _, f := range t.faults {
+			if (f.Kind == FaultStopState) == state && f.phase == phaseBefore && f.From == 0 && !f.done {
+				t.openLocked(f)
+			}
+		}
+	}
+	t.standing, t.began = false, t.wall()
+	t.wakeLocked()
 }
 
 // Now returns the time since [New], or since the last simulated restart: where [Twin.Advance]

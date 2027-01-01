@@ -434,16 +434,11 @@ func (t *Twin) placeLocked(f *fault) {
 	}
 }
 
-// againLocked puts the faults where they are at the time zero. It does not look at the clock: a
-// machine that stalls here makes them late, and none of them is lost.
+// againLocked puts the faults before the time zero, but for those that go on.
 func (t *Twin) againLocked() {
 	for _, f := range t.faults {
-		switch {
-		case f.begun: // it goes on
-		case t.standing || f.From > 0:
+		if !f.begun {
 			f.phase = phaseBefore
-		default:
-			t.openLocked(f)
 		}
 	}
 }
@@ -473,7 +468,9 @@ func (t *Twin) beginFaultLocked(f *fault) {
 		t.changeLocked(next)
 	default:
 		f.begun = true
-		t.showLocked()
+		if f.Kind == FaultStopState && !t.shown || f.Kind == FaultUnreachable && !t.gone { // no other one changes what is shown, and showLocked looks at all faults
+			t.showLocked()
+		}
 	}
 }
 
