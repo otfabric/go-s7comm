@@ -7,7 +7,9 @@
 
 Minor release: a write whose answer cannot be used now says that its outcome is unknown, in every call that writes. Before, only `WriteItems` said so.
 
-**It also fixes `WriteMulti`, which could report an item as written that it never sent.** This is in every version from v0.18.0 to v0.32.0: if you use `WriteMulti` or `ReadMulti`, read the first two points under Fixed.
+> **Affected versions: v0.18.0 to v0.32.0.** In these, `WriteMulti` could report an item as written that it never sent, and `ReadMulti` could return a nil result without an error. If you use either, update, and read the first two points under Fixed.
+
+**Do not repeat a write automatically after an unknown outcome.** Reading the value back shows what it is now, not whether the write was carried out: the program in the PLC or another client may have changed it since, and it may have had that value before. What to do next is a decision of the application or of a person.
 
 The exported API is the same, so gorelease would allow a patch. It is a minor release because errors match more than before and have another text, and because an answer that was taken for a success is now an error. No option restores the previous behaviour. Nothing in this release was validated with a physical Siemens controller.
 
@@ -15,7 +17,7 @@ The exported API is the same, so gorelease would allow a patch. It is a minor re
 
 - **A write whose answer cannot be used matches `ErrOutcomeUnknown`**, besides what it matched before. The PLC may have written all the same. This is for `WriteArea`, `WriteDB`, `WriteBit`, `WriteDBBit` and `WriteMulti`, and for an answer that has another PDU reference or message type, is cut or longer than the PDU, does not parse, or has another number of item return codes than the request has items. The error's text then ends with that of `ErrOutcomeUnknown`. A refusal by the PLC does not match it, in the header of the answer or with an item return code. The session stays open, and nothing is sent again: both as before.
   - Who notices: a program that branches on `ErrOutcomeUnknown`: it reaches that branch in more cases, and was wrong in them before if it took the others for writes that did not happen. And a program that compares the full text of such an error.
-  - Migration: on `ErrOutcomeUnknown`, read the value back before you write it again. Match with `errors.Is`.
+  - Migration: on `ErrOutcomeUnknown`, do not send the write again automatically. Read the value back to see what it is now, which does not prove what became of the write, and decide from there. Match with `errors.Is`.
 - **The text of `ErrOutcomeUnknown` is another one.** It was `outcome unknown: the write request was sent, its answer was not read`, which is not true when an answer came. It is `outcome unknown: the write request was sent, and no answer says what became of it`. The part up to "was sent" is the same.
   - Who notices: log processing or tests that match the full text.
   - Migration: match with `errors.Is`.
@@ -25,7 +27,7 @@ The exported API is the same, so gorelease would allow a patch. It is a minor re
   - Who notices: nobody is known to, for the same reason.
 - **Generated writes (`typed`): after an answer with the code `0x00` the value is blocked until `Resolve`.** `Writable.Write` returned `OutcomeRefused`, and the next write of that value was sent. Now it returns `OutcomeUnknown`, and the same `Writer` sends no write of that value any more: each one is `OutcomeNotSent` with `typed.ErrUnresolved`. Every other answer that cannot be used did this before, as did a write without an answer.
   - Who notices: a program that writes with generated code to a controller that answers so, of which none is known.
-  - Migration: handle `OutcomeUnknown` if you do not yet. Read the value back, decide whether it was written, and call `Writer.Resolve` with the name of the value. Do not call it without looking.
+  - Migration: handle `OutcomeUnknown` if you do not yet. Read the value back, decide what to do with what you find, and call `Writer.Resolve` with the name of the value. Do not call it without looking, and not from a loop that writes again.
 
 ### Fixed
 
@@ -33,9 +35,9 @@ The exported API is the same, so gorelease would allow a patch. It is a minor re
   - When: an item is too large for one request (more than 452 octets at a PDU size of 480, more than 212 at 240), smaller ones come before it in the call, and the call fails. The large item was written first, ahead of the smaller ones that were collected until then. When it failed, only the items from its place on were marked. Those before it, which were not sent yet, kept nil.
   - What a program saw: the call returned an error, but that of these items was nil. There was no wrong nil when the call returned no error.
   - In the same order the opposite could come too: a large item that was written got the error of a smaller one that failed after it.
-  - **With an older version, take no nil of `WriteMulti` for written when the call returned an error.** Read the values back, or use `WriteItems`.
+  - **With an older version, take no nil of `WriteMulti` for written when the call returned an error.** Read the values back to see what they are now. To avoid it, put the large items first in the call, or write each of them with a call of its own. From v0.28.0 on you can also use `WriteItems`.
   - Not affected: `WriteItems`, writes from generated code (`typed`), `WriteArea`, `WriteDB`, `WriteBit` and `WriteDBBit`.
-  - Now every item that has no outcome of its own has the error of the call, one with no data included. The items are also written in their order, so a large one goes after the smaller ones before it. A program that counted on the large one going first has to put it first.
+  - Now every item that has no outcome of its own has the error of the call, one with no data included. The items are also written in their order, so a large one goes after the smaller ones before it. A program that counted on the large one going first has to put it first. The order is that of the requests and of the items in them. It does not make the call atomic: the PLC may carry out a part of it only, and its program may run in between.
 - **`ReadMulti` could return a nil result with a nil error**, v0.18.0 to v0.32.0, in the same order and for the same reason: an address too large for one answer (more than 462 octets at a PDU size of 480, more than 222 at 240) behind smaller ones, and a transport failure or the end of `ctx` while it was read. A program that used the result without looking stopped with a nil pointer. No result is nil now, and the addresses are read in their order. `ReadItems` is not affected.
 - **The comment of `Twin.Start` said that the time zero is the moment at which it returns.** It is the moment inside `Start` at which the clock begins to run, after the faults from `0s` are in place, as [API.md](API.md#a-start-of-its-own) and [ADR 0005](docs/adr/0005-digital-twin.md) say. What `Start` does is the same.
 - [ADR 0002](docs/adr/0002-s7commplus-profile.md) called the S7commPlus code of monindo's Java server and client their own work. It names HarpoS7 and s7commplus-python as sources, so it is a second simulator and no independent evidence.
