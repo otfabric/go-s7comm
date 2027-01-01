@@ -19,7 +19,14 @@
 //	outcome, err := plc.DriveSetpointWritable.Write(ctx, w, 25.5)
 //
 // Every write compares the length of the data block and the marker first, and what is
-// not known refuses. That shows that the layout fits. It is your
+// not known refuses. That shows that the data block carries the marker of the project
+// that the code was made from. It does not show that this is still the project of the
+// controller: a download can keep the actual values of a data block, and the marker is
+// one of them. Then a program from before a change goes on writing, also a value that
+// the project has restricted since. So stop the older programs before a download, and
+// call Block.CheckMarker of the new code before anything writes again.
+//
+// It is your
 // function that says whether a write may be made, and the program of the PLC with its
 // interlocks that keeps the process safe. Nothing here is a safety function.
 //

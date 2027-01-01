@@ -323,7 +323,9 @@ func (b Block) eligible(ctx context.Context, c *client.Client) error {
 //
 //   - No error: the data block carries the marker of this layout and of the restrictions
 //     that the project had when the code was generated. It is there because
-//     somebody loaded it, and it does not say which controller this is.
+//     somebody loaded it, and it does not say which controller this is, nor that no
+//     newer project was loaded: a download can keep the marker from before. With
+//     code of the newer project, CheckMarker finds that out.
 //   - ErrMarker: it carries none, one of another layout, one of the same layout
 //     with other restrictions, or one of another version.
 //   - ErrUnverified: it could not be read. The error also matches that of the client.

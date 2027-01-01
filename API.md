@@ -1323,7 +1323,9 @@ func (b typed.Block) CheckMarker(ctx context.Context, c *client.Client) error //
 LayoutMarker : Array[0..4] of DWord;
 ```
 
-`gen.Marker` returns its five start values, and `gen.ErrNotWritable` has them when those in the project are not right. A person enters them in TIA Portal, and again after each change of the data block or of who may write to it. They stand for the layout and for the restrictions of the project on writes to it: a value that nobody may write any more changes the marker as a value in another place does, and stops the programs that were built before. Take them from the export in XML that the code is made from. Nothing in this module writes them.
+`gen.Marker` returns its five start values, and `gen.ErrNotWritable` has them when those in the project are not right. A person enters them in TIA Portal, and again after each change of the data block or of who may write to it. They stand for the layout and for the restrictions of the project on writes to it: a value that nobody may write any more changes the marker as a value in another place does, and stops the programs that were built before, **once it is in the controller**. Take them from the export in XML that the code is made from. Nothing in this module writes them.
+
+**A download can leave the old marker in the controller**, as Siemens describes it: in RUN when the structure is the same, and for retentive tags in STOP. Then a program from before still writes, also a value that the project has restricted since. Stop those programs before the download, and look at the marker in the controller afterwards, with `CheckMarker` of the new code, or with `s7commctl generate marker` and `s7commctl read`: [Commissioning](docs/adr/0004-writes-from-generated-code.md#commissioning) has the steps and the commands.
 
 **Each write** does this, in this order, and stops with `not-sent` at the first thing that fails:
 

@@ -136,7 +136,7 @@ The server's SZL and block answers: given the CPU's values, all 530 recorded ans
 
 DBREAD and the server's timers and counters have no interop peer: neither Snap7 nor python-snap7 implements DBREAD, s7comm-interop's fixtures have no timer or counter areas, and Snap7's server maps timer addresses differently (`Start >> 1`) and accepts the writes a real CPU refuses. Their evidence is the recorded traffic above.
 
-No independent peer and no recorded traffic covers these; they are tested only against the fake server, if at all: timers and counters through the client, `Discover`, `ProbeRackSlots`, `CompareRead`, `ProbeReadableRanges`, multi-PDU read chunking. s7comm-interop lists them as deferred or client-side (`docs/go-s7comm-coverage.md`).
+No independent peer and no recorded traffic covers these; they are tested only against the fake server, if at all: timers and counters through the client, `Discover`, `ProbeRackSlots`, `CompareRead`, `ProbeReadableRanges`, writes of more than one PDU. Reads of more than one PDU are in no fixture; `TestSnapInteropGenerated` has some, such as a data block of 1,168 bytes with a PDU of 480. s7comm-interop lists them as deferred or client-side (`docs/go-s7comm-coverage.md`).
 
 ## S7commPlus (module plus)
 

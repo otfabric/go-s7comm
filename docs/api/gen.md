@@ -20,6 +20,8 @@ It works offline, and the same sources and options give the same code, byte for 
 
 Every name can be read and not written. Options.Writable lists the values that get a second name, to write with. Each needs offsets that are verified, no restriction in the project on it or on anything it lies in, the word of an export in XML that its data block is no part of a safety program, and a marker of the layout and its restrictions at the end of its data block, whose start values come from Marker. What does not have all of this is an error. That a value is there says nothing about whether a write is permitted or safe: see package typed.
 
+A new marker in the project stops no program that was built before. One in the controller does, and a download can keep the old one there: Siemens describes that for a download in RUN when the structure is the same, and for retentive values in STOP. So stop the older programs before the download, and compare the marker in the controller with the one of the project before anything writes again: see typed.Block.CheckMarker, and Commissioning in ADR 0004.
+
 The code says how the offsets of a data block are known, and carries the digest of its mapping. It cannot say what a controller runs.
 
 This package is experimental: its API and the code that it writes may change in a minor release.
@@ -66,7 +68,7 @@ ErrNotWritable: a value in Options.Writable cannot be written, or a data block h
 func Marker(p *project.Project, m *project.Manifest, block string) ([marker.Words]uint32, error)
 ```
 
-Marker returns the start values for the member LayoutMarker of a data block. A person enters them in TIA Portal, and again after each change of the data block: they stand for its layout, with the member itself, and for every restriction of who may write to it. They do not stand for its start values. Take them from the same export that the code is made from: a source file does not have all restrictions.
+Marker returns the start values for the member LayoutMarker of a data block. A person enters them in TIA Portal, and again after each change of the data block: they stand for its layout, with the member itself, and for every restriction of who may write to it. They stop a program that was built before only when they are in the controller, and a download can keep the ones from before: read them back, see typed.Block.CheckMarker. They do not stand for the start values of the data block. Take them from the same export that the code is made from: a source file does not have all restrictions.
 
 The error matches ErrNotWritable when the layout is not a verified one with a number, or when the data block does not end with such a member.
 

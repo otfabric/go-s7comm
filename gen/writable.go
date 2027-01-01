@@ -29,8 +29,11 @@ const MarkerName = marker.Name
 // Marker returns the start values for the member LayoutMarker of a data block. A
 // person enters them in TIA Portal, and again after each change of the data block:
 // they stand for its layout, with the member itself, and for every restriction of who
-// may write to it. They do not stand for its start values. Take them from the same
-// export that the code is made from: a source file does not have all restrictions.
+// may write to it. They stop a program that was built before only when they are in the
+// controller, and a download can keep the ones from before: read them back, see
+// typed.Block.CheckMarker. They do not stand for the start values of the data
+// block. Take them from the same export that the code is made from: a source file does
+// not have all restrictions.
 //
 // The error matches ErrNotWritable when the layout is not a verified one with a
 // number, or when the data block does not end with such a member.

@@ -25,6 +25,12 @@
 // an error. That a value is there says nothing about whether a write is permitted or
 // safe: see package typed.
 //
+// A new marker in the project stops no program that was built before. One in the
+// controller does, and a download can keep the old one there: Siemens describes that for
+// a download in RUN when the structure is the same, and for retentive values in STOP. So stop the older programs before the download, and compare the marker in the
+// controller with the one of the project before anything writes again: see
+// typed.Block.CheckMarker, and Commissioning in ADR 0004.
+//
 // The code says how the offsets of a data
 // block are known, and carries the digest of its mapping. It cannot say what a
 // controller runs.

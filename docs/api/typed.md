@@ -18,7 +18,9 @@ A ReadOnly has no way to write. A Writable is there only for the values that som
 	w := typed.NewWriter(c, authorize) // your function, called for each write
 	outcome, err := plc.DriveSetpointWritable.Write(ctx, w, 25.5)
 
-Every write compares the length of the data block and the marker first, and what is not known refuses. That shows that the layout fits. It is your function that says whether a write may be made, and the program of the PLC with its interlocks that keeps the process safe. Nothing here is a safety function.
+Every write compares the length of the data block and the marker first, and what is not known refuses. That shows that the data block carries the marker of the project that the code was made from. It does not show that this is still the project of the controller: a download can keep the actual values of a data block, and the marker is one of them. Then a program from before a change goes on writing, also a value that the project has restricted since. So stop the older programs before a download, and call Block.CheckMarker of the new code before anything writes again.
+
+It is your function that says whether a write may be made, and the program of the PLC with its interlocks that keeps the process safe. Nothing here is a safety function.
 
 This package is experimental: its API may change in a minor release. Its writes were tried with simulators and not with a controller.
 
@@ -104,7 +106,7 @@ func (b Block) CheckMarker(ctx context.Context, c *client.Client) error
 
 CheckMarker reads the layout marker at the end of the data block and compares it with the one of the project. It changes nothing.
 
-  - No error: the data block carries the marker of this layout and of the restrictions that the project had when the code was generated. It is there because somebody loaded it, and it does not say which controller this is.
+  - No error: the data block carries the marker of this layout and of the restrictions that the project had when the code was generated. It is there because somebody loaded it, and it does not say which controller this is, nor that no newer project was loaded: a download can keep the marker from before. With code of the newer project, CheckMarker finds that out.
   - ErrMarker: it carries none, one of another layout, one of the same layout with other restrictions, or one of another version.
   - ErrUnverified: it could not be read. The error also matches that of the client.
   - ErrMapping: there can be no such data block, or none with a marker. Nothing was sent.
