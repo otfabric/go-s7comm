@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/otfabric/go-s7comm/model"
 	"github.com/otfabric/go-s7comm/wire"
@@ -198,8 +199,10 @@ type WriteItem struct {
 // alone, chunked as WriteArea writes it; one with no data is not sent. It
 // returns one error per item, in order: nil when written, the item's return
 // code as an error (ReturnCodeError) when the PLC refused it. An invalid item
-// returns an error and writes nothing. A transport failure or the end of ctx
-// returns that error, and every item not written yet carries it too.
+// returns an error and writes nothing. A transport failure, the end of ctx or an
+// answer that cannot be used returns that error, and every item not written yet
+// carries it too. When it matches ErrOutcomeUnknown, the items of the request in
+// flight may have been written, and those after it were not sent.
 func (c *Client) WriteMulti(ctx context.Context, items []WriteItem) ([]error, error) {
 	for i, it := range items {
 		if err := validateAddress(it.Addr); err != nil {
@@ -305,17 +308,33 @@ func (c *Client) writeGroup(ctx context.Context, items []WriteItem, g []int, out
 	if err != nil {
 		return err
 	}
-	codes, err := wire.ParseWriteVarResponseCodes(param, data)
+	codes, err := writeItemCodes(param, data, len(g))
 	if err != nil {
-		return protocolFailure(err)
-	}
-	if len(codes) != len(g) {
-		return fmt.Errorf("answer holds %d item codes for %d: %w", len(codes), len(g), ErrProtocolFailure)
+		return err
 	}
 	for k, i := range g {
 		out[i] = wire.ReturnCodeError(codes[k])
 	}
 	return nil
+}
+
+// writeItemCodes returns the item return codes of the answer to a Write Var
+// request with n items. An answer that does not say for each item whether it was
+// written is an error that matches ErrProtocolFailure and ErrOutcomeUnknown:
+// another number of codes, or a code 0x00, which is not in the protocol's list of
+// results (wire.RetCodeSuccess and the faults).
+func writeItemCodes(param, data []byte, n int) ([]byte, error) {
+	codes, err := wire.ParseWriteVarResponseCodes(param, data)
+	if err == nil && len(codes) != n {
+		err = fmt.Errorf("answer holds %d item codes for %d", len(codes), n)
+	}
+	if err == nil && slices.Contains(codes, 0) {
+		err = wire.ReturnCodeError(0)
+	}
+	if err != nil {
+		return nil, outcomeUnknown(protocolFailure(err))
+	}
+	return codes, nil
 }
 
 // protocolFailure wraps an answer that does not parse with ErrProtocolFailure.

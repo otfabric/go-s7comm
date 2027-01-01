@@ -63,7 +63,7 @@ State of 2027-01-01. M1 is closed with v0.28.0, which also has M2.1 to M2.3.
 | M1 | 1.1 to 1.5. The clients of Snap7 and python-snap7 pass against our server with the published images of harness v0.10.0, on amd64 and arm64 | Closed. A client of a third lineage (the last part of 1.4) follows by itself |
 | M2 | 2.1, 2.2, 2.3; 2.4 in s7commctl, released with v0.15.0 on 2026-12-30; 2.5a and 2.5b, with v0.29.0; 2.5c with s7commctl v0.16.0 on 2026-12-31. With v0.30.0: start values as bytes, which M3 uses; the grammar of XML exports from Siemens' schemas; every type of STEP 7 V20 in [one list](DATA-TYPES.md) that the code is tested against. Writes are experimental and were tried with simulators only | A test of writes with real controllers ([plan](CONTROLLER-VALIDATION.md), proposed); SIMATIC SD (2.6) |
 | M2+ | [ADR 0002](adr/0002-s7commplus-profile.md): profile, references and licences, evidence and its gaps, architecture. Slice 1, the session over TLS, slice 2, browsing names and types, slice 3, reads by name, of slice 4 the access level that a CPU advertises, of slice 5 an example of polling, and of slice 6 an [example](../plus/examples/project/README.md) that compares the names of a project with the CPU and reads them, in module [plus](../plus/README.md), without a test on a CPU | The rest of slice 6: generated code for optimized data blocks, with [three conditions](adr/0002-s7commplus-profile.md) for taking it up. Login with a password, of slice 4, is deferred pending sufficient evidence ([what is known](../plus/ACCESS.md)). Subscriptions, of slice 5. It runs beside the classic work and waits for none of it |
-| M3 | [ADR 0005](adr/0005-digital-twin.md), accepted 2026-12-31. Step 3.1: package `twin` makes a simulated controller from a project, with start values, areas and what is recorded of the CPU family. Step 3.2: steps, scenarios and simulated time. Step 3.3: faults, a simulated restart, another project, and the guide [Test without a PLC](guides/test-without-a-plc.md). Released in v0.31.0. Of step 3.4 the command: `s7commctl serve`, in s7commctl v0.17.0 of 2027-01-01. An exact start of a scenario, `Options.WaitForStart` and `Twin.Start`, in v0.32.0. Experimental, and compared with no physical controller | The image `ghcr.io/otfabric/s7commctl`, whose publication is a decision of its own. `s7commctl serve` with the exact start |
+| M3 | [ADR 0005](adr/0005-digital-twin.md), accepted 2026-12-31. Step 3.1: package `twin` makes a simulated controller from a project, with start values, areas and what is recorded of the CPU family. Step 3.2: steps, scenarios and simulated time. Step 3.3: faults, a simulated restart, another project, and the guide [Test without a PLC](guides/test-without-a-plc.md). Released in v0.31.0. Of step 3.4 the command: `s7commctl serve`, in s7commctl v0.17.0 of 2027-01-01. An exact start of a scenario, `Options.WaitForStart` and `Twin.Start`, in v0.32.0. With s7commctl v0.18.0 of 2027-01-01: `serve` with that exact start, and the image `ghcr.io/otfabric/s7commctl`. Experimental, and compared with no physical controller | Nothing of the list [below](#m3-the-twin) |
 | Validation with physical controllers | [A plan](CONTROLLER-VALIDATION.md) for classic S7comm and S7commPlus: proposed, not approved, nothing executed | The decisions at its end, the test project, and the tools that it lists |
 | M4 to M6 | | not started |
 
@@ -138,13 +138,13 @@ A first check was made for this plan: a calculator written after Siemens' pages 
 
 ## M3: the twin
 
-[ADR 0005](adr/0005-digital-twin.md) has the decisions. The text of start values is already turned into bytes, in an internal package, and agrees with 1,050 values of s7-ground-truth; five with `$$` before a hex digit are refused, because S7-1200 and S7-1500 controllers were reported to read them in another way than Siemens documents. Package `twin`, on the public API of `server`, in the way of go-ads ADR 0021. All points below but the image are done:
+[ADR 0005](adr/0005-digital-twin.md) has the decisions. The text of start values is already turned into bytes, in an internal package, and agrees with 1,050 values of s7-ground-truth; five with `$$` before a hex digit are refused, because S7-1200 and S7-1500 controllers were reported to read them in another way than Siemens documents. Package `twin`, on the public API of `server`, in the way of go-ads ADR 0021. All points below are done:
 
 - one store for all areas, with names and types from the project; start values from the export, and a refusal, with the list, where one is not understood, unless the program accepts zeros;
 - behaviour as Go functions that run in steps, where a step applies all it sets or nothing; a scenario in JSON for constants, steps, ramps, counters and noise with a seed; a clock that a test moves, and an order for what is due at one moment;
 - faults by name: refused, late, never, done and the answer lost, connection lost, a restart, another project;
-- `s7commctl serve --project --scenario`, on loopback unless told otherwise, with the clients that may connect named (s7commctl v0.17.0). Its time zero is directly before it listens, and not exactly then;
-- an image `ghcr.io/otfabric/s7commctl` for linux/amd64 and linux/arm64: the binary of the release, no root, no shell, read-only files, a tag that is never moved, the digest in the notes. It is a product for users, and not the image of the harness.
+- `s7commctl serve --project --scenario`, on loopback unless told otherwise, with the clients that may connect named (s7commctl v0.17.0). Since v0.18.0 the clock of a scenario starts when the port is open;
+- an image `ghcr.io/otfabric/s7commctl` for linux/amd64 and linux/arm64: the binary of the release, no root, no shell, read-only files, a tag that is never moved, the digest in the notes (`ghcr.io/otfabric/s7commctl:0.18.0`). It is a product for users, and not the image of the harness.
 
 It is a simulator made from a project, and no PLC runtime: it runs no PLC program, has no firmware, no password that could be mistaken for protection, and does not claim the timing of a CPU.
 
@@ -180,7 +180,7 @@ The maintainer approves a release candidate by its commit. When code changes aft
 
 ## What the maintainer decided
 
-All of it was accepted as proposed on 2026-12-30. Two rows had no proposal and stay open: the AGPL-3.0 server (5), which is not used until it is decided, and the export with offsets (3a), which only the reader for offsets in milestone 2.3 waits for.
+All of it was accepted as proposed on 2026-12-30. Two rows had no proposal. The AGPL-3.0 server (5) was answered on 2027-01-01. The export with offsets (3a) stays open; only the reader for offsets in milestone 2.3 waits for it.
 
 | # | Question | Proposed | Where |
 |---|---|---|---|
@@ -189,7 +189,7 @@ All of it was accepted as proposed on 2026-12-30. Two rows had no proposal and s
 | 3 | The project model: source files first and Openness XML second, four states of a layout, writes only on a verified one | yes | [ADR 0001](adr/0001-project-model.md) |
 | 3a | Can the maintainer, or somebody they know, make an Openness export with `WithReadOnly` that may be redistributed | it is the one fixture that nothing public replaces | [ADR 0001](adr/0001-project-model.md), "Open" |
 | 4 | S7commPlus over TLS only; own code in a nested module; s7commplus-go as a peer | yes | [ADR 0002](adr/0002-s7commplus-profile.md) |
-| 5 | An AGPL-3.0 server as a container in the harness | to decide | [ADR 0002](adr/0002-s7commplus-profile.md), question 5 |
+| 5 | An AGPL-3.0 server as a container in the harness | had none; yes on 2027-01-01, built where the tests run. Whether an image is published is open | [ADR 0002](adr/0002-s7commplus-profile.md), question 5 |
 | 6 | A client role in the harness contract (1.2) | yes | M1, 1.4 |
 
 ## Where this plan differs from the proposal

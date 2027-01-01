@@ -178,12 +178,20 @@ Before a program writes to a controller, somebody who is responsible for it does
 
 1. Stop every program that was built from the project before and can write. *(Added 2027-01-01.)*
 2. Enter the marker in TIA Portal, generate the code from an XML export of that same project, and load the project.
-3. Check that the marker **in the controller** is the one of the new project: with the new code (`typed.Block.CheckMarker`), or with the two commands below. Check also that known values are where they should be. That reads only.
+3. Check that the marker **in the controller** is the one of the new project: with `s7commctl compare marker` (below), or with the new code (`typed.Block.CheckMarker`). Check also that known values are where they should be. That reads only.
 4. When it is the old one, the download kept the actual values. *(Added 2027-01-01.)* See to it that the data block gets its start values, and do point 3 again. For tags that are not retentive, the next change from STOP to RUN does that, says Siemens; for retentive ones it describes a rebuild of all blocks and *Download and reset PLC program*, **which sets all tags to their start values, and on an S7-1200 or S7-1500 puts the CPU into STOP**. Somebody who knows the process decides when and how.
 5. Start programs that can write only after point 3 has succeeded. One that was built before is refused from then on, and has to be built again.
 6. Decide which interlocks in the PLC program limit each value that can be written.
 
-With [s7commctl](https://github.com/otfabric/s7commctl) and nothing but the export, for a data block `Drive` that is DB20 with 102 bytes:
+With [s7commctl](https://github.com/otfabric/s7commctl) v0.18.0 or later and nothing but the export, for a data block `Drive`; give `--block` for each data block that programs write:
+
+```sh
+s7commctl compare marker ./export --manifest plant.json --ip 192.0.2.10 --rack 0 --slot 1 --block Drive
+```
+
+It reads the marker and the length of the data block, compares them with those of the project, and writes nothing. Point 3 has succeeded only when it ends with exit code 0. `mismatch` is another marker or length. `insufficient evidence` says that something could not be read or was not told, for example by a controller that does not tell the length; generated code refuses to write there as well. The result is about the moment of the read: after each later download, run it again. **It does not replace the check that generated code makes before each write**, and it does not show that the older programs are stopped. It was tried with simulated controllers only. *(Added 2027-01-01.)*
+
+To look at the marker by hand, also with an older s7commctl, when `Drive` is DB20 with 102 bytes:
 
 ```sh
 # the marker of the project
@@ -193,7 +201,7 @@ s7commctl generate marker ./export --manifest plant.json --block Drive
 s7commctl read --ip 192.0.2.10 --rack 0 --slot 1 --db 20 --offset 82 --size 20 --type dword
 ```
 
-All five values have to be equal. The second command prints them in hexadecimal too, in brackets. It shows the marker at the moment of the read: after each later download, look again.
+All five values have to be equal. The second command prints them in hexadecimal too, in brackets. This too is about the moment of the read.
 
 ## Verification
 

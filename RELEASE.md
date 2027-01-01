@@ -1,16 +1,44 @@
 # go-s7comm Releases
 
-## v0.32.1
+## v0.33.0
 
 **Date:** not released
 **Previous release:** v0.32.0
 
-Corrections in the documentation. No code of this module changed.
+Minor release: a write whose answer cannot be used now says that its outcome is unknown, in every call that writes. Before, only `WriteItems` said so.
+
+The exported API is the same, so gorelease would allow a patch. It is a minor release because errors match more than before and have another text, and because an answer that was taken for a success is now an error. No option restores the previous behaviour. Nothing in this release was validated with a physical Siemens controller.
+
+### Breaking
+
+- **A write whose answer cannot be used matches `ErrOutcomeUnknown`**, besides what it matched before. The PLC may have written all the same. This is for `WriteArea`, `WriteDB`, `WriteBit`, `WriteDBBit` and `WriteMulti`, and for an answer that has another PDU reference or message type, is cut or longer than the PDU, does not parse, or has another number of item return codes than the request has items. The error's text then ends with that of `ErrOutcomeUnknown`. A refusal by the PLC does not match it, in the header of the answer or with an item return code. The session stays open, and nothing is sent again: both as before.
+  - Who notices: a program that branches on `ErrOutcomeUnknown`: it reaches that branch in more cases, and was wrong in them before if it took the others for writes that did not happen. And a program that compares the full text of such an error.
+  - Migration: on `ErrOutcomeUnknown`, read the value back before you write it again. Match with `errors.Is`.
+- **The text of `ErrOutcomeUnknown` is another one.** It was `outcome unknown: the write request was sent, its answer was not read`, which is not true when an answer came. It is `outcome unknown: the write request was sent, and no answer says what became of it`. The part up to "was sent" is the same.
+  - Who notices: log processing or tests that match the full text.
+  - Migration: match with `errors.Is`.
+- **`WriteArea`, `WriteDB`, `WriteBit` and `WriteDBBit` check the number of item return codes.** They send one item. An answer with more codes, all of them success, was a successful write; it is an error now, as in `WriteMulti` and `WriteItems`. An answer that does not parse matches `ErrProtocolFailure` here too.
+  - Who notices: nobody is known to. No recorded CPU and no server in the tests of this repository answers so.
+- **The item return code `0x00` in the answer to a write is an unknown outcome** in every call that writes, `WriteItems` included. It is neither the code for success nor one of the error codes that this library knows. Before, it was an error that said nothing about the outcome, and for `WriteItems` the status `refused`. The call ends there and sends nothing more, and the other items of that request are unknown too. Other codes without a name are refusals, as before.
+  - Who notices: nobody is known to, for the same reason.
 
 ### Fixed
 
 - **The comment of `Twin.Start` said that the time zero is the moment at which it returns.** It is the moment inside `Start` at which the clock begins to run, after the faults from `0s` are in place, as [API.md](API.md#a-start-of-its-own) and [ADR 0005](docs/adr/0005-digital-twin.md) say. What `Start` does is the same.
 - [ADR 0002](docs/adr/0002-s7commplus-profile.md) called the S7commPlus code of monindo's Java server and client their own work. It names HarpoS7 and s7commplus-python as sources, so it is a second simulator and no independent evidence.
+
+### Documentation
+
+- [Commissioning](docs/adr/0004-writes-from-generated-code.md#commissioning) in ADR 0004 names `s7commctl compare marker`, new in s7commctl v0.18.0, as the check after a download. It reads only, and does not replace the check before each write.
+- [ADR 0002](docs/adr/0002-s7commplus-profile.md) records the maintainer's answer to question 5: the harness may run monindo's S7commPlus server, AGPL-3.0, as a container that is not linked and is built where the tests run.
+
+### Tests
+
+- Each call that writes, with 16 answers that cannot be used and 5 refusals, and the same for the second part of a write in several requests: what the error matches, its text, that one request is sent, and that the next write on the session works. The same answers to a read never match `ErrOutcomeUnknown`.
+
+### Dependants
+
+- s7commctl v0.18.0: its tests were run with this version. `write` keeps its exit codes. After an answer that cannot be used it now shows the library's text and "read the value back", instead of a sentence of its own. One of its tests, `TestUnusableWriteAnswer`, compares that sentence and has to change with the update.
 
 Module `plus` has [notes of its own](plus/RELEASE.md).
 

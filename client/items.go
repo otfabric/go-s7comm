@@ -263,8 +263,8 @@ const (
 	WriteStatusWritten WriteStatus = "written"
 	// WriteStatusRefused: the PLC refused the item, or the request it was in.
 	WriteStatusRefused WriteStatus = "refused"
-	// WriteStatusUnknown: the request was sent and no answer that matches it was
-	// read. The PLC may have written the item. Err matches ErrOutcomeUnknown.
+	// WriteStatusUnknown: the request was sent, and no answer came or one that
+	// cannot be used. The PLC may have written the item. Err matches ErrOutcomeUnknown.
 	WriteStatusUnknown WriteStatus = "unknown"
 	// WriteStatusNotSent: the call ended before the item was sent. Err matches
 	// ErrNotSent.
@@ -394,7 +394,7 @@ func (c *Client) WriteItems(ctx context.Context, items []ItemWrite) ([]WriteResu
 
 // exchangeItemWrites sends one Write Var request and returns its item return
 // codes. Every error after the request was sent, other than a refusal, matches
-// ErrOutcomeUnknown: an answer that does not match says nothing about the write.
+// ErrOutcomeUnknown.
 func (c *Client) exchangeItemWrites(ctx context.Context, items []wire.WriteVarTypedItem) ([]byte, error) {
 	ref := c.nextPDURef()
 	req, err := wire.EncodeWriteVarTypedRequest(ref, items)
@@ -403,17 +403,7 @@ func (c *Client) exchangeItemWrites(ctx context.Context, items []wire.WriteVarTy
 	}
 	param, data, err := c.sendReceive(ctx, req, ref)
 	if err != nil {
-		if errors.Is(err, ErrProtocolFailure) && !errors.Is(err, ErrOutcomeUnknown) {
-			err = fmt.Errorf("%w: %w", err, ErrOutcomeUnknown)
-		}
 		return nil, err
 	}
-	codes, err := wire.ParseWriteVarResponseCodes(param, data)
-	if err == nil && len(codes) != len(items) {
-		err = fmt.Errorf("answer holds %d item codes for %d", len(codes), len(items))
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", protocolFailure(err), ErrOutcomeUnknown)
-	}
-	return codes, nil
+	return writeItemCodes(param, data, len(items))
 }

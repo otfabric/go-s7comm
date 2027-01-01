@@ -263,6 +263,9 @@ func ClassifyReadOutcome(requested, returned int) ReadStatus {
 
 // WriteArea writes data to an S7 memory area. The number of bytes written is len(data); addr.Size is ignored.
 // Large payloads are chunked to fit the negotiated PDU size. Invalid address (negative start, negative DB number for DB area) returns an error.
+// The first chunk that fails ends the call: the chunks before it were written,
+// those after it are not sent, and whether it was written itself is not known when
+// the error matches ErrOutcomeUnknown.
 // On the timer and counter areas Start is the first element's number and data
 // holds two bytes per element; an odd length returns a ValidationError.
 func (c *Client) WriteArea(ctx context.Context, addr model.Address, data []byte) error {
@@ -327,7 +330,11 @@ func (c *Client) writeArea(ctx context.Context, addr model.Address, data []byte,
 		if err != nil {
 			return err
 		}
-		if err := wire.ParseWriteVarResponse(param, respData); err != nil {
+		codes, err := writeItemCodes(param, respData, 1)
+		if err != nil {
+			return err
+		}
+		if err := wire.ReturnCodeError(codes[0]); err != nil {
 			return err
 		}
 		offset += chunkSize

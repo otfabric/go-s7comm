@@ -99,7 +99,11 @@ func (c *Client) WriteBit(ctx context.Context, addr model.BitAddress, value bool
 	if err != nil {
 		return err
 	}
-	return wire.ParseWriteVarResponse(param, respData)
+	codes, err := writeItemCodes(param, respData, 1)
+	if err != nil {
+		return err
+	}
+	return wire.ReturnCodeError(codes[0])
 }
 
 // ReadDBBit reads DBNumber.DBXByteOffset.BitOffset.
