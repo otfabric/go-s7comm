@@ -104,6 +104,8 @@ The grammar of XML exports is generated from Siemens' schemas. `TestGrammarIsRea
 - **The digests** are those of a second program, `permit/testdata/reference.py`, which was written from their description ([permit/testdata](permit/testdata/README.md)). The test reads its results and runs no Python. `TestReference` also fails when the files changed and the program was not run again.
 - **What changes a marker** and a fingerprint, and what does not: `TestMarkerChanges`. `TestTwoMarkers` has both markers, each in the place of the other one.
 - **Nothing can be stated.** `TestNothingToFillIn` and `TestExported` look at the types and functions of the package, and `TestFingerprint` at who is shown a fingerprint.
+- **Files that contradict each other**: `TestContradictionRefused` and `TestOtherTypeRefused`, for `gen` and `permit`; `TestContradictions` and `TestUses` in `project`, and `TestUsesOfExports`, where the 24 lists of real projects are those of their types.
+- **Long lists**: `TestManyValues` counts allocations, and no time, so that the work for one more value does not grow with the data block.
 - **Hostile exports**: `TestHostile`, `FuzzName`, `FuzzExport`. Exports of real projects: `TestPublicExports`.
 
 ## Simulated controller

@@ -1151,7 +1151,7 @@ for _, i := range p.Issues {
 - **Types.** [docs/DATA-TYPES.md](docs/DATA-TYPES.md) has every type of STEP 7 V20: its length, the CPUs that have it, and what is done with it here. A type of the controller such as `IEC_TIMER` is one value of its documented length (`KindSystem`), and stays among the issues, because what is inside is not known.
 - **Constants.** A user constant of a tag table, or a named value (`nvtColor#RED`), with a whole number for its value is put in where an array limit or a string length names it.
 - **`Variables`** takes arrays, structures and types apart, one value at a time, with its start value as text and where that comes from: the block, the declaration, the type, or nowhere. A start value for a whole array or structure is not taken apart: `StartFromUnclear`.
-- **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths whose value is not there, unknown attributes and elements, restrictions that the model has no place for, start values without a variable, a constant as a start value whose value is not there, tags without a usable address, and the functions, function blocks, instance data blocks and organisation blocks that were left out. Look at it before you rely on a project.
+- **`Issues`** has what the model does not explain: types that no source defines, types of the controller, constants as limits or lengths whose value is not there, unknown attributes and elements, restrictions that the model has no place for, start values without a variable, a constant as a start value whose value is not there, tags without a usable address, and the functions, function blocks, instance data blocks and organisation blocks that were left out. When one of those has the name or the number of a data block that was read, or a type that was left out has the name of another one, that is an issue of the data block or type too. So is a use of a type that lists other members than the type has (`ReasonOtherType`): one of the two files is older. Look at it before you rely on a project.
 - **`Canonical`** gives the same bytes for the same sources in any order, with sorted keys and without line numbers, so that a change of a project is a diff that can be read.
 - **What it cannot say.** Start values are text and not decoded. See [LIMITATIONS.md](LIMITATIONS.md#project-files).
 - **Limits:** `MaxBytes`, `MaxParts`, `MaxDepth`, `MaxElements`, `MaxName`, `MaxText`, `MaxBlockBytes` ([SECURITY.md](SECURITY.md#project-files)).
@@ -1316,9 +1316,9 @@ func (b typed.Block) CheckMarker(ctx context.Context, c *client.Client) error //
 
 - a restriction on the value, or on anything it lies in: a structure, an array, a type, the data block. `ExternalWritable := 'False'` on a structure holds for every value in it;
 - no word that the data block is no part of a safety program. An export in XML has it (`ProgrammingLanguage`, which has to be `DB`). **A source file (`.db`) does not, so its data blocks can be read and not written;**
-- something in the data block, or in a type in it, that `project` did not understand (`Project.Issues`);
+- something in the data block, or in a type in it, that `project` did not understand (`Project.Issues`). That is also another object with the same name or number that `project` left out, such as an instance data block, and a use of a type that lists other members than the type has;
 - a whole data block, a structure, an array, a string, a date, a PLC tag;
-- one of the two markers, `LayoutMarker` or `BindingMarker` (see [permit](#permit)).
+- one of the two markers, a direct member `LayoutMarker` or `BindingMarker` (see [permit](#permit)).
 
 **The marker.** A data block with values to write ends with this member, always:
 
@@ -1376,13 +1376,16 @@ p, err := permit.Read(fingerprint, []string{"Mixer.Speed", "Mixer.Valve[1].Open"
 | `Block` | `Name`, `Number`, `Optimized`, `Marker`, and `Members` |
 | `Member` | `Name`, `Kind`, `Type`, `Length`, `Dimensions`, and `Members` of a structure. A type is there once: compare each `Member` once, because types can use each other more often than anybody can count |
 
-A `Permit` has no exported field, and nothing fills one in but `Read`. Its zero value and nil permit nothing. It does not change, and several goroutines can use it.
+A `Permit` has no exported field, and nothing fills one in but `Read`. Its zero value and nil permit nothing. Its methods do not change it, and several goroutines can use it. A package that keeps one that its caller has too has to keep a copy (`own := *p`): Go lets the caller put another `Permit` over it (`*p = *q`).
 
-**What can be listed** is what package `gen` can write, by [the same rules](#writes-from-generated-code) from the same code: one value of type Bool, an integer, a bit string, Real, LReal, Time or LTime, that nothing restricts, in a data block whose `ProgrammingLanguage` is `DB` and of which everything was understood. No argument states any of this. Different from `gen`:
+**What can be listed** is what package `gen` can write, by [the same rules](#writes-from-generated-code) from the same code: one value of type Bool, an integer, a bit string, Real, LReal, Time or LTime, that nothing restricts, in a data block whose `ProgrammingLanguage` is `DB` and of which everything was understood, and which no other file contradicts. No argument states any of this. Different from `gen`:
 
 - data blocks with optimized access too, because nothing here needs an offset;
 - **every file has to be an export in XML,** also those with the types. A source file (`.db`, `.udt`) is refused;
-- another marker, in another member. Neither `BindingMarker` nor `LayoutMarker` can be listed, here and in `gen`.
+- no data block with a `Namespace`, or with a type that has one: what its names are in the controller is not known;
+- another marker, in another member.
+
+Neither `BindingMarker` nor `LayoutMarker` can be listed, here and in `gen`, when it is a direct member of the data block. A member of a structure with such a name is no marker, and a value like others.
 
 **The marker.** A data block with values to write has this direct member, anywhere in it:
 

@@ -19,7 +19,8 @@ The rules are those of ADR 0004, and package gen has the same ones from the same
   - it is a Bool, an integer, a bit string, a Real, LReal, Time or LTime, also as an element of an array or a member of a structure;
   - nothing in the project restricts it, or anything it lies in;
   - the export has ProgrammingLanguage "DB" for the data block. Every other word, and none, can be one of a safety program;
-  - nothing in the data block or in a type of it was not understood;
+  - nothing in the data block or in a type of it was not understood, no other file says something else of it, and each list of the members of a type is that of the type;
+  - neither the data block nor a type of it has a Namespace: what its names are in the controller is not known then;
   - the data block has a number, and says whether its access is optimized;
   - the data block has the member BindingMarker with the right start values.
 
@@ -67,7 +68,9 @@ COUNT is the number of dimensions, 0 for what is no array. LIMITS are LOW..HIGH 
 
 The types have the names that TIA Portal shows, such as Time\_Of\_Day for TOD. The name of a PLC data type, offsets, start values and comments are not in it.
 
-The digest of the policy, s7-write-policy/1, is in ADR 0004, point 8.
+The digest of the policy, s7-write-policy/1, is in ADR 0004, point 8. It has the restrictions and the ProgrammingLanguage.
+
+What is in neither digest changes no marker and no fingerprint: Remanence, Version, SetPoint, UserVisible, UserDeletable and Offset of a member, the title, author, family and version of a data block or type, and of a data block also MemoryReserve, DBAccessibleFromOPCUA, DBAccessibleFromWebserver and the dates. A Namespace is not in them either, and is refused.
 
 The marker is 16#53375001, and then the first 128 bits, as four double words with the highest octet first, of SHA-256 over
 
@@ -250,6 +253,8 @@ type Permit struct {
 ```
 
 Permit says which values of a project may be written. Only Read makes one that permits anything: the zero value and nil permit nothing, and there is no way to fill one in. It does not change, and its methods may be called by several goroutines.
+
+Go lets everybody who has two of them put one over the other (\*a = \*b). So whoever keeps a Permit that somebody else has too has to keep a copy of it (own := \*p), and not the pointer. A copy permits the same.
 
 #### func Read
 

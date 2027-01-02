@@ -88,8 +88,10 @@ Package `permit`:
 
 - **It is offline, and nothing writes with it yet.** It was tried with files only: some written by hand, and the exports of two real projects. No physical controller took part.
 - **It believes the export.** An export is a text that everybody can edit, and nothing in it proves that TIA Portal wrote it. Who wants to get round the rules can write a false one. Nobody gets there by mistake, by a default or by an argument.
-- **It sees what it is given.** What a file says that was left out is not seen. A type that is missing refuses the data blocks that use it. Export all files at one moment: a type from before a change of it is not noticed beside a newer data block.
+- **It sees what it is given.** What a file says that was left out is not seen. A type that is missing refuses the data blocks that use it. A type from before a change is noticed only when the data block lists the members of it, and only by their names, types, dimensions and order. A restriction that came since is not noticed. So export all files at one moment.
 - **No instance data blocks:** only global ones, because package `project` leaves the others out.
+- **An object that was left out can refuse a data block:** one with the same name of whatever kind, one with the same number that can be a data block, and one without a readable name. Give `permit` only the files of one controller.
+- **Nothing with a `Namespace`:** what the names are in the controller is not known.
 - **The fingerprint and the list protect only when they are in the source of the program.** Read from a configuration, or taken from the error, they protect nothing, and the package cannot tell.
 - **The marker is made against accidents.** It is no signature, it identifies no controller, and a download can keep the old one, as for [generated code](#generated-code). So can a person who does not renew it.
 - **A data block with something in it that is not understood is refused as a whole,** also for its other values: one with an `IEC_TIMER`, `TON_TIME`, `IEC_COUNTER` or `Variant`, for example. So is one with a named value type, because the reader knows those from source files only.

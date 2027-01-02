@@ -96,7 +96,14 @@
 // The types have the names that TIA Portal shows, such as Time_Of_Day for TOD. The name of
 // a PLC data type, offsets, start values and comments are not in it.
 //
-// The digest of the policy, s7-write-policy/1, is in ADR 0004, point 8.
+// The digest of the policy, s7-write-policy/1, is in ADR 0004, point 8. It has the
+// restrictions and the ProgrammingLanguage.
+//
+// What is in neither digest changes no marker and no fingerprint: Remanence, Version,
+// SetPoint, UserVisible, UserDeletable and Offset of a member, the title, author, family
+// and version of a data block or type, and of a data block also MemoryReserve,
+// DBAccessibleFromOPCUA, DBAccessibleFromWebserver and the dates. A Namespace is not in
+// them either, and is refused.
 //
 // The marker is 16#53375001, and then the first 128 bits, as four double words with the
 // highest octet first, of SHA-256 over

@@ -27,6 +27,10 @@ var (
 // Permit says which values of a project may be written. Only Read makes one that permits
 // anything: the zero value and nil permit nothing, and there is no way to fill one in. It
 // does not change, and its methods may be called by several goroutines.
+//
+// Go lets everybody who has two of them put one over the other (*a = *b). So whoever keeps
+// a Permit that somebody else has too has to keep a copy of it (own := *p), and not the
+// pointer. A copy permits the same.
 type Permit struct {
 	values []Value        // sorted by name
 	index  map[string]int // by key
