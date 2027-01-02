@@ -39,7 +39,12 @@ type Variable struct {
 	id    uint32 // of the block or the area
 	kind  uint32 // the type of it
 	steps []step // none in a Variable that Program.Variable did not make
-	form  form
+	form  form   // without parts only
+
+	parts []*Variable    // what is read in place of it, or nil for one address
+	shape *shape         // with parts only
+	types map[uint32]int // the structures in it, with the number of their members
+	run   int            // this part and the next ones, so many together, go in one request if they can
 }
 
 // step is a member on the way to a variable.
@@ -57,7 +62,8 @@ func (v *Variable) Name() string { return v.name }
 // array.
 func (v *Variable) DataType() DataType { return v.last().member.DataType }
 
-// Array returns the dimension of a variable that is a whole array.
+// Array returns the dimension of a variable that is a whole array, and the first one
+// when it has more. See Dimensions.
 func (v *Variable) Array() (d Dimension, ok bool) {
 	if s := v.last(); s.isArray() {
 		return s.member.Dimensions[0], true
@@ -111,13 +117,19 @@ func (v *Variable) isTag() bool { return v.id>>16 == 0 }
 // this package does not read it, ErrLimit when it is too large, or the Err of
 // the block or the member when Browse did not understand it.
 //
-// These are read: every single value of the data types in the README, elements
-// of arrays of them included, and whole arrays of one dimension when their
-// elements have a fixed width of up to four octets and are no Bool. A CPU may refuse
-// such an array as a whole, and the one public server that has arrays of its own does.
-// Then name its elements. Not read are data blocks, areas, structures, DTL and arrays
-// of texts as a whole: name their members and elements. Nor are counters and timers:
-// nothing says how their values travel.
+// With one address are read: every single value of the data types in the README,
+// elements of arrays of them included, and whole arrays of one dimension when their
+// elements have a fixed width of up to four octets and are no Bool.
+//
+// Every other array, a structure, a user-defined type and a DTL have no such address
+// that a CPU is known to answer. They are read by their parts, and the value is put
+// together from these. The parts are not of one moment: a DTL that is read while it
+// changes may be a time that never was. It takes a request for each 20 parts, or more
+// when the addresses are long. Variable.Parts has them, and there are 4,096 at most.
+//
+// Not read are data blocks and areas as a whole, pointers and the like, and a structure
+// that has such a member or one with an Err: name its other members. Nor are counters
+// and timers: nothing says how their values travel.
 func (p *Program) Variable(name string) (*Variable, error) {
 	v, err := p.variable(name)
 	if err != nil {
@@ -162,10 +174,12 @@ func (p *Program) variable(name string) (*Variable, error) {
 		}
 		v.steps = append(v.steps, s)
 	}
-	if in != nil {
-		return nil, fmt.Errorf("%w: a structure as a whole; name its members", ErrUnsupported)
+	if s := v.last(); in == nil && (!s.isArray() || s.isWhole()) {
+		v.form, err = s.form()
+	} else {
+		err = v.expand(in)
 	}
-	if v.form, err = v.last().form(); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return v, nil
@@ -211,17 +225,12 @@ func (t *Type) step(part namePart) (step, *Type, error) {
 	if i < 0 {
 		return step{}, nil, fmt.Errorf("%w: no member %q", ErrName, part.name)
 	}
-	m := t.Members[i]
-	if m.Err != nil {
-		return step{}, nil, fmt.Errorf("member %q: %w", part.name, m.Err)
-	}
-	in, s := m.Struct, step{member: m}
-	s.member.Struct, s.member.Dimensions = nil, slices.Clone(m.Dimensions)
-	if in != nil {
-		s.kind = in.ID
+	s, in, err := t.at(i)
+	if err != nil {
+		return step{}, nil, err
 	}
 	if part.index != nil {
-		index, err := position(m, part.index)
+		index, err := position(s.member, part.index)
 		if err != nil {
 			return step{}, nil, fmt.Errorf("%w: %q %w", ErrName, part.name, err)
 		}
@@ -230,8 +239,27 @@ func (t *Type) step(part namePart) (step, *Type, error) {
 	return s, in, nil
 }
 
+// at returns the member of t at a position, and the type of what is in it.
+func (t *Type) at(i int) (step, *Type, error) {
+	m := t.Members[i]
+	if m.Err != nil {
+		return step{}, nil, fmt.Errorf("member %q: %w", m.Name, m.Err)
+	}
+	in, s := m.Struct, step{member: m}
+	s.member.Struct, s.member.Dimensions = nil, slices.Clone(m.Dimensions)
+	if in != nil {
+		s.kind = in.ID
+	}
+	return s, in, nil
+}
+
 // isArray reports whether s is an array, and not one of its elements.
 func (s step) isArray() bool { return len(s.member.Dimensions) > 0 && !s.hasIndex }
+
+// isWhole reports whether s is an array that is asked for with one address.
+func (s step) isWhole() bool {
+	return s.isArray() && len(s.member.Dimensions) == 1 && s.kind == 0 && kinds[s.member.DataType].array != nil
+}
 
 // isBool reports whether t is one of the two types of Bool.
 func isBool(t DataType) bool { return t == 1 || t == 40 }
@@ -261,7 +289,7 @@ func position(m Member, index []int64) (uint32, error) {
 	return uint32(n), nil
 }
 
-// form returns how the value of the last step comes.
+// form returns how the value of the last step comes, which has one address.
 func (s step) form() (form, error) {
 	m := s.member
 	if !s.isArray() {
@@ -271,17 +299,11 @@ func (s step) form() (form, error) {
 		}
 		return f, nil
 	}
-	if len(m.Dimensions) > 1 {
-		return form{}, fmt.Errorf("%w: an array of %d dimensions as a whole; name its elements", ErrUnsupported, len(m.Dimensions))
-	}
 	count := m.Dimensions[0].Count
 	if count > maxValueOctets {
 		return form{}, fmt.Errorf("%w: an array of %d elements; the most is %d octets", ErrLimit, count, maxValueOctets)
 	}
-	f, ok := arrayFormOf(m.DataType, int(count))
-	if !ok {
-		return form{}, fmt.Errorf("%w: an array of %s as a whole; name its elements", ErrUnsupported, m.DataType)
-	}
+	f, _ := arrayFormOf(m.DataType, int(count))
 	if f.size > maxValueOctets {
 		return form{}, fmt.Errorf("%w: an array of %d octets; the most is %d", ErrLimit, f.size, maxValueOctets)
 	}
@@ -340,11 +362,18 @@ func parseName(s string) (parts []namePart, err error) {
 type Result struct {
 	// Value has the Go type that the README gives for the data type: a bool, a
 	// number, a string, a time.Duration or a time.Time, or a slice of one of
-	// them for an array. It is nil when Err is not. See also Value.
+	// them for an array, or a Structure. It is nil when Err is not. See also Value.
 	Value any
 	// Err is a RefusedError when the CPU refused this variable, or matches
-	// ErrValue, ErrStale, ErrProtocol or ErrLimit.
+	// ErrValue, ErrStale, ErrProtocol or ErrLimit. When some parts of a variable have
+	// no value, it has the error of each of them.
 	Err error
+	// Parts is 0 when the value was asked for with one address. Otherwise it is the
+	// number of addresses, and the value is put together from so many parts, which are
+	// not of one moment. That is known before for a variable with Variable.Parts. It is
+	// also so for an array that the CPU refused as a whole: then Read asked for its
+	// elements.
+	Parts int
 }
 
 // Value returns the value of a Result as a T, its error, or an error that
@@ -372,6 +401,17 @@ func Value[T any](r Result) (T, error) {
 // request need not be of one moment: a source says that a CPU works on it for
 // more than one cycle. When a request is refused as a whole, or its reply cannot
 // be read, Read asks for each of its variables by itself.
+//
+// The value of a variable with Variable.Parts is put together from them. When one of
+// them has no value, the variable has none, and its error has that of each part: read
+// the parts themselves to get an outcome for each. A structure that has more or fewer
+// members than Browse found gives ErrStale.
+//
+// A CPU may refuse an array as a whole, and the one public server that has arrays of its
+// own does. Read then asks for its elements in the same call, once, and Result.Parts
+// says so. It does not at AccessNone, where nothing goes around a refusal, nor when
+// there are more elements than the limits allow. The next call asks for the whole again:
+// name the elements to save that.
 //
 // After the values, Read asks the CPU for the names and types of these
 // variables again, and compares them with what Browse found. That takes two
@@ -404,20 +444,57 @@ func Value[T any](r Result) (T, error) {
 //
 // When ctx ends, Read does what is written for Browse.
 func (s *Session) Read(ctx context.Context, variables ...*Variable) ([]Result, error) {
-	results, err := newReader(s, variables).read(ctx)
+	r := newReader(s, variables)
+	parts, err := r.read(ctx)
 	if err != nil {
 		err = s.failed(ctx, "read", err)
+	}
+	if parts == nil {
+		return nil, err
+	}
+	results := make([]Result, len(variables))
+	for i, v := range variables {
+		n := partsOf(v)
+		results[i] = r.whole(v, parts[:n])
+		parts = parts[n:]
 	}
 	return results, err
 }
 
-// reader is one Read.
+// partsOf returns how many addresses v has.
+func partsOf(v *Variable) int {
+	if v == nil || v.parts == nil {
+		return 1
+	}
+	return len(v.parts)
+}
+
+// reader is one Read. It knows variables with one address only: one with parts is
+// there as its parts.
 type reader struct {
 	*browser
 	variables []*Variable
 	results   []Result
 	blocks    map[uint32]*blockNow
 	members   map[*browsed]map[string]int
+}
+
+// whole puts the results of the parts of v into one. A structure that has another
+// number of members now has one that is not in the value, so it is another one.
+func (r *reader) whole(v *Variable, parts []Result) Result {
+	if v == nil || v.parts == nil {
+		return parts[0]
+	}
+	got := v.together(parts)
+	if got.Err != nil {
+		return got
+	}
+	for id, n := range v.types {
+		if now := len(r.types[id].result.Members); now != n {
+			return Result{Parts: got.Parts, Err: changed("a structure has %d members, and not %d", now, n)}
+		}
+	}
+	return got
 }
 
 // blockNow is what the CPU says about a data block after its values were read.
@@ -428,8 +505,19 @@ type blockNow struct {
 }
 
 func newReader(s *Session, variables []*Variable) *reader {
-	return &reader{browser: newBrowser(s), variables: variables, results: make([]Result, len(variables)),
-		blocks: map[uint32]*blockNow{}, members: map[*browsed]map[string]int{}}
+	r := &reader{browser: newBrowser(s), blocks: map[uint32]*blockNow{}, members: map[*browsed]map[string]int{}}
+	for _, v := range variables {
+		if len(r.variables) > maxReadVariables {
+			break // batches refuses them
+		}
+		if v == nil || v.parts == nil {
+			r.variables = append(r.variables, v)
+		} else {
+			r.variables = append(r.variables, v.parts...)
+		}
+	}
+	r.results = make([]Result, len(r.variables))
+	return r
 }
 
 func (r *reader) read(ctx context.Context) ([]Result, error) {
@@ -437,10 +525,15 @@ func (r *reader) read(ctx context.Context) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, batch := range batches {
-		if err := r.values(ctx, batch); err != nil {
-			return nil, err
+	if err := r.allValues(ctx, batches); err != nil {
+		return nil, err
+	}
+	refused, err := r.elements(ctx)
+	if err != nil {
+		if ended := (*endedError)(nil); errors.As(err, &ended) {
+			return r.results, err
 		}
+		return nil, err
 	}
 	for i := range r.results {
 		if r.results[i].Err != nil {
@@ -456,16 +549,92 @@ func (r *reader) read(ctx context.Context) ([]Result, error) {
 			return nil, err
 		}
 	}
+	r.replace(refused)
 	return r.results, r.askLogin(ctx)
 }
 
+func (r *reader) allValues(ctx context.Context, batches [][]int) error {
+	for _, batch := range batches {
+		if err := r.values(ctx, batch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refusedArray is an array that the CPU refused as a whole.
+type refusedArray struct {
+	at    int // its position, and the one of its first element
+	first int
+	array *Variable // with the elements as its parts
+}
+
+// elements asks for the elements of every array that the CPU refused as a whole, and
+// puts them behind the variables. It does so once, in this Read only, and not at
+// AccessNone: there the refusal is the answer.
+func (r *reader) elements(ctx context.Context) (all []refusedArray, err error) {
+	asked := len(r.variables)
+	good := slices.ContainsFunc(r.results, func(r Result) bool { return r.Err == nil })
+	for i := range asked {
+		v, refusal := r.variables[i], r.results[i].Err
+		if v == nil || !v.last().isWhole() || !isRefusal(refusal) {
+			continue
+		}
+		if !good {
+			if needed, err := r.needsLogin(ctx, refusal); err != nil || needed {
+				return nil, err
+			}
+		}
+		array, err := v.byElements(maxReadVariables - len(r.variables))
+		if err != nil {
+			r.results[i].Err = fmt.Errorf("%w; its elements are not asked for: %v", refusal, err)
+			continue
+		}
+		all = append(all, refusedArray{i, len(r.variables), array})
+		r.variables = append(r.variables, array.parts...)
+	}
+	if all == nil {
+		return nil, nil
+	}
+	r.s.log.Debug("s7commplus: whole arrays refused, asking for their elements", "arrays", len(all), "elements", len(r.variables)-asked)
+	r.results = append(r.results, make([]Result, len(r.variables)-asked)...)
+	batches, err := r.batch(asked)
+	if err != nil {
+		return nil, err
+	}
+	return all, r.allValues(ctx, batches)
+}
+
+// replace puts the elements of each refused array in its place. When one of them has no
+// value, the refusal of the whole stays beside that.
+func (r *reader) replace(all []refusedArray) {
+	for _, a := range all {
+		refusal := r.results[a.at].Err
+		got := a.array.together(r.results[a.first : a.first+len(a.array.parts)])
+		if got.Err != nil {
+			got.Err = fmt.Errorf("%w; and by its elements: %w", refusal, got.Err)
+		}
+		r.results[a.at] = got
+	}
+	if all != nil {
+		first := all[0].first
+		r.variables, r.results = r.variables[:first], r.results[:first]
+	}
+}
+
 // batches returns what goes in each request, as positions of the variables.
-func (r *reader) batches() (all [][]int, err error) {
+func (r *reader) batches() ([][]int, error) {
 	if len(r.variables) > maxReadVariables {
 		return nil, fmt.Errorf("%w of %d variables", errTooMuch, maxReadVariables)
 	}
+	return r.batch(0)
+}
+
+// batch is batches for the variables from first on.
+func (r *reader) batch(first int) (all [][]int, err error) {
 	total, request, answer := 0, 0, 0
-	for i, v := range r.variables {
+	for i := first; i < len(r.variables); i++ {
+		v := r.variables[i]
 		if v == nil || len(v.steps) == 0 {
 			r.results[i].Err = fmt.Errorf("%w: a Variable that Program.Variable did not make", ErrName)
 			continue
@@ -475,13 +644,28 @@ func (r *reader) batches() (all [][]int, err error) {
 		}
 		size := v.address().Size()
 		if len(all) == 0 || len(all[len(all)-1]) == maxRequestVariables ||
-			request+size > maxRequestOctets || answer+v.form.size > maxValueOctets {
+			request+size > maxRequestOctets || answer+v.form.size > maxValueOctets || r.divides(i, len(all[len(all)-1]), request) {
 			all, request, answer = append(all, nil), wire.ReadOverhead, 0
 		}
 		last := &all[len(all)-1]
 		*last, request, answer = append(*last, i), request+size, answer+v.form.size
 	}
 	return all, nil
+}
+
+// divides reports whether the parts from i on that belong together would be in two
+// requests, when they are put in one that has other variables and octets, and would fit
+// into one of their own. So the eight numbers of a DTL are asked for at once.
+func (r *reader) divides(i, others, octets int) bool {
+	run := r.variables[i].run
+	if run == 0 || others == 0 {
+		return false
+	}
+	size := 0
+	for _, v := range r.variables[i : i+run] {
+		size += v.address().Size()
+	}
+	return wire.ReadOverhead+size <= maxRequestOctets && (others+run > maxRequestVariables || octets+size > maxRequestOctets)
 }
 
 // values reads the values of one request. When it is refused as a whole, or

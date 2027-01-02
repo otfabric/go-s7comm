@@ -407,12 +407,33 @@ func TestVariableErrors(t *testing.T) {
 		decl{name: "more", id: 25, typ: 2, dims: long(1<<20 + 1)},
 		decl{name: "large", id: 26, typ: 4, dims: long(1<<19 + 1)},
 		decl{name: "huge", id: 27, typ: 5, dims: []Dimension{{0, 1 << 16}, {0, 1 << 15}}},
+		decl{name: "pointers", id: 29, typ: 20, dims: long(2)},
+		decl{name: "bad", id: 30, typ: 17, inner: inner + 1},
+		decl{name: "hole", id: 31, typ: 17, inner: inner + 3},
+		decl{name: "empty", id: 32, typ: 17, inner: typeMemory}, // only an area may have no members
+		decl{name: "none", id: 33, typ: 5, dims: []Dimension{{0, 2}, {0, 2}}},
+		decl{name: "wholes", id: 34, typ: 17, inner: inner + 4, dims: long(3)},
+		decl{name: "edge", id: 35, typ: 7, dims: long(4096)},
+		decl{name: "over", id: 36, typ: 7, dims: long(4097)},
+		decl{name: "odd", id: 37, typ: 67, inner: inner},
 	)
 	p.types[inner] = []decl{{name: "x", id: 1, typ: 5}}
+	p.types[inner+1] = []decl{{name: "x", id: 1, typ: 5}, {name: "deep", id: 2, typ: 17, inner: inner + 2}}
+	p.types[inner+2] = []decl{{name: "x", id: 1, typ: 5}, {name: "p", id: 2, typ: 20}}
+	p.types[inner+3] = []decl{{name: "x", id: 1, typ: 5}, {name: "gone", id: 2, typ: 17, inner: 0x92990001}}
+	p.types[inner+4] = []decl{{name: "x", id: 1, typ: 7, dims: long(2000)}}
 	p.names[2], p.names[3], p.names[4], p.names[5] = "Twice", "Twice", "Lost", "None"
 	p.kinds[2], p.kinds[3], p.kinds[4] = typeOfBlock, typeOfBlock, 0x92990001
-	p.types[0x90030000] = []decl{{name: "bit", id: 1, typ: 5}}
+	p.types[typeMemory] = []decl{{name: "bit", id: 1, typ: 5}}
 	_, program := p.browsed(t)
+	for i := range program.Blocks[0].Type.Members { // what Browse does not give
+		switch m := &program.Blocks[0].Type.Members[i]; m.Name {
+		case "empty":
+			m.Struct = &Type{ID: 5}
+		case "none":
+			m.Dimensions[1].Count = 0
+		}
+	}
 	program.Blocks = append(program.Blocks, Block{Class: ClassFunctionBlock, ID: 0x8A120001, Name: "FB"}, Block{ID: 0x8A0E0010, Name: "Bare"},
 		Block{Class: ClassFunctionBlock, ID: 0x8A120002, Name: "D1"}) // which is no other data block
 	for name, want := range map[string]struct {
@@ -453,9 +474,9 @@ func TestVariableErrors(t *testing.T) {
 		"None.speed":           {ErrNoType, ""},
 		"D1.lost.x":            {nil, `member "lost": the CPU refused Explore`},
 		"D1":                   {ErrUnsupported, "a data block as a whole"},
-		"D1.one":               {ErrUnsupported, "a structure as a whole"},
-		"D1.many":              {ErrUnsupported, "a structure as a whole"},
-		"D1.many[1]":           {ErrUnsupported, "a structure as a whole"},
+		"D1.one":               {nil, ""},
+		"D1.many":              {nil, ""},
+		"D1.many[1]":           {nil, ""},
 		"bit memory":           {ErrUnsupported, "an area as a whole"},
 		"bit memory[1].bit":    {ErrName, "an area has no elements"},
 		"bit memory.Bit":       {ErrName, `no member "Bit"`},
@@ -463,16 +484,27 @@ func TestVariableErrors(t *testing.T) {
 		"counters.C1":          {ErrUnsupported, "no source says how its value travels"},
 		"timers.T1":            {ErrUnsupported, "no source says how its value travels"},
 		"flags.bit":            {ErrName, `no data block and no area "flags"`},
-		"D1.matrix":            {ErrUnsupported, "an array of 2 dimensions"},
-		"D1.bits":              {ErrUnsupported, "an array of Bool"},
-		"D1.bbits":             {ErrUnsupported, "an array of "},
-		"D1.names":             {ErrUnsupported, "an array of String"},
-		"D1.wide":              {ErrUnsupported, "an array of WString"},
-		"D1.moments":           {ErrUnsupported, "an array of Date_And_Time"},
-		"D1.dints":             {ErrUnsupported, "an array of DInt"},
-		"D1.lwords":            {ErrUnsupported, "an array of LWord"},
-		"D1.lreals":            {ErrUnsupported, "an array of LReal"},
+		"D1.matrix":            {nil, ""},
+		"D1.bits":              {nil, ""},
+		"D1.bbits":             {nil, ""},
+		"D1.names":             {nil, ""},
+		"D1.wide":              {nil, ""},
+		"D1.moments":           {nil, ""},
+		"D1.dints":             {nil, ""},
+		"D1.lwords":            {nil, ""},
+		"D1.lreals":            {nil, ""},
 		"D1.pointer":           {ErrUnsupported, "a value of type Pointer"},
+		"D1.pointers":          {ErrUnsupported, "a value of type Pointer"},
+		"D1.bad":               {ErrUnsupported, `member "deep": member "p": reading this variable is not supported: a value of type Pointer`},
+		"D1.bad.deep.x":        {nil, ""},
+		"D1.hole":              {nil, `member "gone": the CPU refused Explore`},
+		"D1.empty":             {ErrUnsupported, "a structure without members"},
+		"D1.none":              {ErrUnsupported, "an array without elements"},
+		"D1.huge":              {ErrLimit, "more than 4096 parts"},
+		"D1.wholes":            {ErrLimit, "more than 4096 parts"},
+		"D1.edge":              {nil, ""},
+		"D1.over":              {ErrLimit, "more than 4096 parts"},
+		"D1.odd":               {ErrUnsupported, "a DTL with other members than a DTL has"},
 		"D1.counter":           {ErrUnsupported, "a value of type Counter"},
 		"D1.more":              {ErrLimit, "an array of 1048577 elements"},
 		"D1.large":             {ErrLimit, "an array of 1048578 octets"},

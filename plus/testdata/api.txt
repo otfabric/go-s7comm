@@ -43,6 +43,8 @@ func (e *OpenError) Unwrap() error
 func (e *RefusedError) Error() string
 func (e *endedError) Error() string
 func (e *endedError) Unwrap() []error
+func (e *missingParts) Error() string
+func (e *missingParts) Unwrap() []error
 func (e partsError) Error() string
 func (e partsError) Unwrap() []error
 func (n *partName) String() string
@@ -56,10 +58,13 @@ func (s *Session) Done() <-chan struct{}
 func (s *Session) Err() error
 func (s *Session) Info() Info
 func (s *Session) Read(ctx context.Context, variables ...*Variable) ([]Result, error)
+func (s Structure) Member(name string) Result
 func (t DataType) String() string
 func (v *Variable) Array() (d Dimension, ok bool)
 func (v *Variable) DataType() DataType
+func (v *Variable) Dimensions() []Dimension
 func (v *Variable) Name() string
+func (v *Variable) Parts() []*Variable
 func Dial(ctx context.Context, address string, cfg Config) (*Session, error)
 func Open(ctx context.Context, conn net.Conn, cfg Config) (*Session, error)
 func Value[T any](r Result) (T, error)
@@ -98,6 +103,9 @@ type DataType uint8
 type Dimension struct
 type Dimension.Count uint32
 type Dimension.Lower int32
+type Field struct
+type Field.Name string
+type Field.Value any
 type Flags uint16
 type Info struct
 type Info.Certificate *x509.Certificate
@@ -127,9 +135,11 @@ type RefusedError.Request string
 type RefusedError.Return uint64
 type Result struct
 type Result.Err error
+type Result.Parts int
 type Result.Value any
 type Session struct
 type Stage string
+type Structure []Field
 type Type struct
 type Type.ID uint32
 type Type.Members []Member

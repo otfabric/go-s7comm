@@ -58,6 +58,7 @@ var truthTypes = map[string]struct {
 	"STRING": {19, 0x02, "array"}, "LREAL": {48, 0x0F, "fixed"}, "ULINT": {49, 0x05, "number"}, "LINT": {50, 0x09, "signed"}, "LWORD": {51, 0x0D, "fixed"},
 	"USINT": {52, 0x02, "fixed"}, "UINT": {53, 0x03, "fixed"}, "UDINT": {54, 0x04, "number"}, "SINT": {55, 0x06, "fixed"},
 	"WCHAR": {61, 0x03, "fixed"}, "WSTRING": {62, 0x03, "wide"}, "LTIME": {64, 0x11, "signed"}, "LTOD": {65, 0x05, "number"}, "LDT": {66, 0x10, "fixed"},
+	"DTL":       {67, 0, "members"},
 	"EVENT_ANY": {129, 0x0C, "fixed"}, "HW_IO": {149, 0x0B, "fixed"}, "OB_ANY": {160, 0x07, "fixed"}, "CONN_R_ID": {171, 0x0C, "fixed"},
 	"OPC_UA_LOCALIZEDTEXTENCODINGMASK": {200, 0x0A, "fixed"}, "OPC_UA_BYTESTRINGACTUALLENGTH": {201, 0x04, "number"}, "DB_ANY": {208, 0x03, "fixed"},
 }
@@ -103,7 +104,7 @@ func truthValue(t *testing.T, typ string, raw json.RawMessage) any {
 		return time.Duration(number())
 	case "DATE":
 		return moment("2006-01-02")
-	case "DATE_AND_TIME", "LDT":
+	case "DATE_AND_TIME", "LDT", "DTL":
 		return moment("2006-01-02T15:04:05")
 	case "CHAR":
 		must(json.Unmarshal(raw, &s))
@@ -137,12 +138,13 @@ func TestReadGroundTruth(t *testing.T) {
 		Value          json.RawMessage
 	}
 	must(json.Unmarshal(raw, &truth))
-	if len(truth) != 213 {
+	if len(truth) != 216 {
 		t.Fatalf("%d values", len(truth))
 	}
 	var decls []decl
 	var names []string
 	values, seen := map[string]string{}, map[string]bool{}
+	p := oneBlock()
 	for i, v := range truth {
 		name, length, _ := strings.Cut(strings.TrimSuffix(v.Datatype, "]"), "[")
 		tt, ok := truthTypes[name]
@@ -167,15 +169,23 @@ func TestReadGroundTruth(t *testing.T) {
 			value = fmt.Sprintf("10%02x", tt.wire) + vlq(uint64(len(octets)/2), false) + v.Raw
 		}
 		id := uint32(i + 100)
-		decls = append(decls, decl{name: fmt.Sprintf("m%d", i), id: id, typ: tt.typ, length: uint16(n)})
+		d := decl{name: fmt.Sprintf("m%d", i), id: id, typ: tt.typ, length: uint16(n)}
+		if tt.form == "members" {
+			d.inner, p.types[typeDTL] = typeDTL, dtl()
+			for k, size := range []int{2, 1, 1, 1, 1, 1, 1, 4} {
+				member := new(big8).set(octets[:size])
+				octets = octets[size:]
+				values[fmt.Sprintf("1.%d.%d", id, k+1)] = []string{fmt.Sprintf("0002%02x", member.unsigned), fmt.Sprintf("0003%04x", member.unsigned), "", "0004" + vlq(member.unsigned, false)}[size-1]
+			}
+		}
+		decls = append(decls, d)
 		names = append(names, fmt.Sprintf("D1.m%d", i))
 		values[fmt.Sprintf("1.%d", id)] = value
 	}
 	if len(seen) != len(truthTypes) {
 		t.Errorf("%d types", len(seen))
 	}
-	p := oneBlock(decls...)
-	p.values = values
+	p.types[typeOfBlock], p.values = decls, values
 	s, program := p.browsed(t)
 	results, err := s.Read(t.Context(), variables(t, program, names...)...)
 	if err != nil {

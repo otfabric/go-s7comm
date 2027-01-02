@@ -901,8 +901,9 @@ func TestReadCost(t *testing.T) {
 	}
 }
 
-// A CPU may refuse a whole array and give its elements. Read says so and asks for
-// nothing in its place.
+// A CPU may refuse a whole array and give its elements. Read asks for these in its
+// place, once, and the result says so. When it refuses one of them, the array has no
+// value, and the error has both refusals.
 func TestReadWholeArrayRefused(t *testing.T) {
 	p := oneBlock(decl{name: "a", id: 9, typ: 5, dims: []Dimension{{0, 3}}})
 	p.values["1.9"] = "!" + vlq(0x8020AB001992FF01, false)
@@ -913,7 +914,22 @@ func TestReadWholeArrayRefused(t *testing.T) {
 	if err != nil || !errors.As(results[0].Err, &refused) || refused.Return != 0x8020AB001992FF01 || results[0].Value != nil || results[1].Value != int16(5) {
 		t.Errorf("%s, %v", outcomes(results), err)
 	}
-	if log := p.requests(); !slices.Equal(log, append([]string{"1.9 1.9.1"}, described...)) {
+	if log := p.requests(); !slices.Equal(log, append([]string{"1.9 1.9.1", "1.9.0 1.9.1 1.9.2"}, described...)) {
 		t.Errorf("%q", log)
+	}
+	if got := outcomes(results); results[0].Parts != 3 || results[1].Parts != 0 || !strings.Contains(got, `and by its elements: 2 of 3 parts have no value, the first: "D1.a[0]": `) {
+		t.Errorf("%d and %d parts, %s", results[0].Parts, results[1].Parts, got)
+	}
+
+	// With all of them there is a value of the same type, in every Read by the same way.
+	p.change(func() { p.values["1.9.0"], p.values["1.9.2"] = "00070004", "0007fffa" })
+	for range 2 {
+		results, err = s.Read(t.Context(), variables(t, program, "D1.a", "D1.a[1]")...)
+		if err != nil || outcomes(results) != "[]int16 [4 5 -6]; int16 5" || results[0].Parts != 3 || results[1].Parts != 0 {
+			t.Errorf("%+v, %v", results, err)
+		}
+		if log := p.requests(); !slices.Equal(log, append([]string{"1.9 1.9.1", "1.9.0 1.9.1 1.9.2"}, described...)) {
+			t.Errorf("%q", log)
+		}
 	}
 }
