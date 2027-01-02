@@ -788,7 +788,7 @@ This module has no function that records. We can say in the issue what fits your
 | Variables in one `Read` | 16,384. Each part of a variable counts as one, and so does each element of an array that the CPU refused as a whole |
 | Parts of one variable | 4,096, with 4 MiB for their names |
 | One value | 1 MiB in a reply. That is also what is asked for with one request |
-| All values of one `Read` | 16 MiB in the results. A date takes 24 octets there on a machine of 64 bits |
+| All values of one `Read` | 16 MiB in the results. A date takes 24 octets there on a machine of 64 bits, and 20 on one of 32 |
 | One request of `Read` | 20 variables or parts, 900 octets |
 | Requests for values that one `Read` sends | 24,577. When a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. So a CPU that refuses 16,384 variables causes 17,204 requests: 820 with 20 variables, and one for each. 24,577 is with addresses so long that only two fit into a request, when elements are asked for after a refusal. One more request, for the access level, follows when no value came |
 | Requests of the check in one `Read` | one for each block, one for the types of each 20 blocks, and one for each type on the way to a variable that gave a value. When the CPU refuses the types of several blocks together, one more for each of them |

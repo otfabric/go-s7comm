@@ -13,6 +13,7 @@ import (
 	"net"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1755,19 +1756,23 @@ func TestSubscriptionGapBehindValue(t *testing.T) {
 }
 
 // What a full queue takes in memory has a limit, whatever the variables are: a Date has 2
-// octets in a notification, and 24 in Go.
+// octets in a notification, and 24 in Go, or 20 where an int has 32 bits.
 func TestSubscriptionQueueMemory(t *testing.T) {
 	const n = 16000
+	each, most := 256+n*24, 43
+	if strconv.IntSize == 32 {
+		each, most = 256+n*20, 52
+	}
 	p := ints(1)
 	p.types[typeOfBlock] = append(p.types[typeOfBlock], decl{name: "dates", id: 1, typ: 9, dims: []Dimension{{0, n}}})
 	_, program := p.browsed(t)
 	v := variables(t, program, "D1.dates")
-	for _, queue := range []int{44, maxQueue} {
-		if _, err := newSubscription(&Session{}, SubscribeConfig{Queue: queue}, v); !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "with up to 384256 octets each, which is more than 16777216 together; the most for these variables is 43") {
+	for _, queue := range []int{most + 1, maxQueue} {
+		if _, err := newSubscription(&Session{}, SubscribeConfig{Queue: queue}, v); !errors.Is(err, ErrLimit) || !strings.HasSuffix(err.Error(), fmt.Sprintf("with up to %d octets each, which is more than 16777216 together; the most for these variables is %d", each, most)) {
 			t.Errorf("%d: %v", queue, err)
 		}
 	}
-	u, err := newSubscription(&Session{}, SubscribeConfig{Queue: 43}, v)
+	u, err := newSubscription(&Session{}, SubscribeConfig{Queue: most}, v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1784,10 +1789,10 @@ func TestSubscriptionQueueMemory(t *testing.T) {
 		b = append(b, make([]byte, 2*n)...)
 		u.receive(wire.Response{Payload: append(b, unhex("00 00000000")...)})
 	}
-	if last := u.queue[42].Changes[0]; last.Err != nil {
+	if last := u.queue[most-1].Changes[0]; last.Err != nil {
 		t.Fatal(last.Err)
 	}
-	if used := memory() - before; len(u.queue) != 43 || u.err != nil || used > maxQueued+1<<20 || used < maxQueued/2 {
+	if used := memory() - before; len(u.queue) != most || u.err != nil || used > maxQueued+1<<20 || used < maxQueued/2 {
 		t.Errorf("%d updates, %v, %d octets", len(u.queue), u.err, used)
 	}
 	runtime.KeepAlive(u)
