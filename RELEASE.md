@@ -5,7 +5,7 @@
 **Date:** not released
 **Previous release:** v0.34.0
 
-A new package, `permit`, decides from an export of TIA Portal which values a program may write by name. It reads files and writes nothing. `gen` refuses writes that it let through when the files of an export contradict each other. Look at the list under Fixed when you generate writes.
+A new package, `permit`, decides from an export of TIA Portal which values a program may write by name. It reads files and writes nothing. `gen` refuses writes that it let through when the files of an export contradict each other, and `typed.Writer` remembers an unknown outcome in one more case. Look at the list under Fixed when you generate writes.
 
 ### Added
 
@@ -24,6 +24,8 @@ Everything here is offline. Nothing in this release was validated with a physica
 - **`gen` made writes for a data block that another file of the export contradicts.** Package `project` leaves out what is no global data block. So an instance data block, an array data block or another object with the same name or number was ignored, also when it was one of a safety program (`F_DB`). The same for a type that was left out and has the name of one in the data block. Such a data block is refused for writes now, with the reason. Affected: v0.29.0 to v0.34.0, `gen.Generate` with `Options.Writable`.
   - Who notices: a program that gives `project.Read` files of two controllers, or old files beside new ones. One export of one controller has no such thing. Functions, function blocks and organisation blocks have numbers of their own, so only their names count.
   - Migration: read the files of one controller, exported at one moment. Reading, and code that only reads, works as before, with the issue in the list.
+- **`typed.Writer` forgot a write when code of the program panicked within it,** after the request had left. Such code is a context of the program's own, in a client with `WithRequestTimeout(0)`. A program that recovered from the panic could then write the value again without `Resolve`. The value is blocked until `Resolve` now, as after every other unknown outcome. `runtime.Goexit` in that place is the same. Affected: v0.29.0 to v0.34.0.
+- **The 10 seconds that an authorization holds stood still while the computer slept.** They go on now, by the clock on the wall. When that clock is set forward by more than 10 seconds just then, the write is not sent, and `Write` can be called again. Affected: v0.34.0.
 - `gen.Generate` with a long `Options.Writable` took a time that grew with the list times the members of the data block. 2,000 values of 32,000 members took 2.3 seconds on one machine, and take 0.3 seconds now.
 
 ### Changed
