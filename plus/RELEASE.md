@@ -7,7 +7,7 @@ The tags of this module are `plus/vX.Y.Z`. It has its own version, independent o
 **Date:** not released
 **Previous release:** v0.1.2
 
-Tags, structures, `DTL` and arrays of any kind are read by name, there is a function for polling, and the CPU can send values when they change. What compiles with v0.1.2 compiles with this version, but for a `plus.Result{v, err}` without the names of its fields ([below](#what-may-look-different)).
+Tags, structures, `DTL` and arrays of any kind are read by name, there is a function for polling, the CPU can send values when they change, and names and types can come from generated code. What compiles with v0.1.2 compiles with this version, but for a `plus.Result{v, err}` without the names of its fields ([below](#what-may-look-different)).
 
 It still only reads. Nothing is hardware verified yet: [Compatibility](README.md#compatibility) has the level of each function.
 
@@ -22,8 +22,11 @@ It still only reads. Nothing is hardware verified yet: [Compatibility](README.md
 - **What is missing is told:** `Update.Missed` counts the notifications that the CPU left out, and `Update.Dropped` the older values that a slow program lost. The queue has a limit, and the newest value of each variable stays in it. `LostError` says how many changes, and how many gaps, were not given when the subscription ended. A full queue takes 16 MiB at most.
 - **`Subscription.Close`** has the CPU delete the subscription, and returns an error when the CPU did not confirm it. Such a subscription counts for the limit of 16 in a session. When another request holds the session for longer than `Config.CloseTimeout`, the deletion is sent after it. `ErrSubscriptionClosed` is what `Next` returns after it.
 
+- **Generated code for the names of a TIA Portal project.** Package `plus/gen` writes a Go file from an export, with a name and a Go type for each data block, member and tag, and package `plus/typed` binds these to what `Browse` found: `typed.Bind`, then `Bound.Read`, `Bound.Poll` and `Bound.Subscribe`, and `From` for a value with its type. Structures and user-defined types are Go structures. `Bind` compares names, data types, limits, lengths and the number of the data block, and every member of a structure; what differs, and what cannot be compared, is an error with both sides. **That the names fit does not show that the CPU runs the project.** What has no name is listed with the reason. [How to use it, and what is not noticed](README.md#by-the-names-of-a-tia-portal-project). Simulator verified, and no CPU was tried: [the evidence](README.md#evidence-for-generated-code).
+
 ### Changed
 
+- **The module needs go-s7comm now,** v0.34.0 or later: `plus/gen` uses its package `project`. Packages `plus` and `plus/typed`, which a program with generated code uses, import nothing of it. The versions stay independent.
 - **`Read` needs fewer requests for more than one data block.** It asks for the types of up to 20 blocks together. One variable of each of 20 blocks takes 42 requests and not 61, or 23 and not 42 when they have one type. The check is the same: every answer comes after the values. When the CPU refuses the types together, each is asked for alone, as before.
 
 ### What to know before you use a subscription
@@ -51,6 +54,8 @@ It still only reads. Nothing is hardware verified yet: [Compatibility](README.md
 - The recorded octets: the request of S7CommPlusDriver but for its credit, the one of TIA Portal but for its kind and mode, the deletion, and the notifications. The 235 notifications of s7commplus-lean.
 - On virtual time, against a CPU that the tests imitate: gaps, a number that goes back, a variable that was not asked for, a count that is too large, floods, a slow program, changed programs, tags, variables that have parts, and every way to end. Two fuzz targets.
 - `make plus-interop` and `make plus-harness`: first values, changes, errors, a changed program and deletion against s7commplus-python; first values and deletion against the Java server, tags included. Every value is compared with what `Read` gave.
+
+- Generated code: every public export in this repository gives code that compiles, with the names and Go types of package `gen` of go-s7comm; hostile names, limits and a fuzz target. `Bind` against a CPU that the tests imitate, made from the project with one difference each. Both servers with the names of kept code, and the recorded types of one data block against its public source.
 
 ## v0.1.2
 

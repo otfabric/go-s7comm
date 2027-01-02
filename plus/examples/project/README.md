@@ -1,5 +1,30 @@
 # Reading by the names of a TIA Portal project
 
+Two programs that compare the names of a TIA Portal project with what a CPU lists over S7commPlus, and read them when they fit. Both only read, and both were tested with a simulator and recorded types, and **not yet with a physical controller**.
+
+| Program | For |
+|---|---|
+| [typed](typed/main.go) | Names that are known when the program is written. They come from [generated code](../../README.md#by-the-names-of-a-tia-portal-project), and the compiler checks them and their Go types. [How to use it](#with-generated-code) |
+| The one in this directory | Names that are given at run time. The rest of this page is about it |
+
+## With generated code
+
+[generate](generate/main.go) writes the code from the files that TIA Portal exports. It connects to nothing:
+
+```sh
+go run ./generate -package plc -out typed/plc/plc.go Types.udt Motor.db Tags.xml
+```
+
+It says what has no name, and why. `-name` takes one data block or tag, and can be repeated; `-rename Motor.bOn=Running` gives another Go name. Then change the names in [typed/main.go](typed/main.go):
+
+```sh
+go run ./typed -address 192.0.2.10 -ca project-ca.pem
+```
+
+What is compared and what is not noticed is in [the README of the module](../../README.md#by-the-names-of-a-tia-portal-project). The kept code here is for [testdata](testdata) and for one public source, and a test compares it with what the generator writes.
+
+## With names at run time
+
 A program to read and copy. It takes an export of TIA Portal, compares the names that you ask for with what a CPU lists over S7commPlus, and reads them when all of them fit.
 
 ```sh
@@ -8,9 +33,7 @@ go run . -address 192.0.2.10 -ca project-ca.pem \
 	Motor.Speed 'Motor.Axis[2].Speed'
 ```
 
-It only reads: module [plus](../../README.md) has nothing that writes a value. Writes need a decision of their own first ([ADR 0002](../../../docs/adr/0002-s7commplus-profile.md)). It was tested with a simulator and recorded types, and **not yet with a physical controller**.
-
-The program is a module of its own that is never released, because it needs both the root module (package `project`) and `plus`, and neither of these needs the other. To use it, copy `bind` from [bind.go](bind.go) and change it.
+The examples are a module of their own that is never released. To use this one, copy `bind` from [bind.go](bind.go) and change it.
 
 ## Why compare
 
@@ -50,7 +73,7 @@ Together this is a best-effort consistency check, and no atomic guarantee.
 
 The program writes texts of the CPU in quotation marks, with line breaks and control characters written out. When a variable has no value, it writes the values that came and ends with an error for each that did not.
 
-The values have the [Go types of `plus`](../../README.md#reading). `plus.Value[T]` gives one, and a wrong `T` is an error at run time and not one of the compiler. A whole array is a slice. There are no Go structures: for data blocks with standard access and classic S7comm, package [`gen`](../../../gen) makes them.
+The values have the [Go types of `plus`](../../README.md#reading). `plus.Value[T]` gives one, and a wrong `T` is an error at run time and not one of the compiler. A whole array is a slice. There are no Go structures: generated code has them.
 
 ## What it rests on
 
@@ -69,5 +92,6 @@ Validation with a real controller: **none**.
 
 ```sh
 make plus-example     # linters, vulnerabilities and tests; part of make plus
-make plus-interop     # also runs this against the test server, with Docker
+make plus-interop     # also runs both programs against the test server, with Docker
+make generate         # writes the kept code again
 ```

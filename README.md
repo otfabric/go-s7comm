@@ -99,7 +99,7 @@ go-s7comm/
 ├── typed/             What generated code reads and writes values with
 ├── permit/            Offline: which values a program may write by name, from an export
 ├── twin/              Experimental: a simulated controller made from a project, for tests
-├── plus/              Module of its own: S7commPlus sessions over TLS, browsing, reads by name, access level
+├── plus/              Module of its own: S7commPlus sessions over TLS, browsing, reads by name, generated code, access level
 │   └── examples/      project: read by the names of a TIA Portal project (a module that is not released)
 ├── interop/           Build-tagged (`-tags=interop`) Snap7 black-box tests
 ├── internal/capture/  Reader for the recorded captures (tests only)

@@ -390,7 +390,44 @@ These are counts, and calculated with a round trip that we assumed; no CPU was m
 
 ### By the names of a TIA Portal project
 
-[examples/project](examples/project/README.md) reads an export of TIA Portal, compares the names that you ask for with what `Browse` found, and reads them when the names, data types, limits and lengths fit. It is code to copy, in a module that is not released. That the names fit does not show that the CPU runs the project. There is no generated code for S7commPlus.
+Package [gen](gen) writes Go code from an export of TIA Portal (`.db`, `.udt`, `.xml`), and package [typed](typed) uses it with a session. Every data block, member and tag has a name with its Go type, so the compiler finds a wrong one. It only reads.
+
+```go
+p, err := project.Read(inputs...) // package project of go-s7comm
+// ...
+code, err := gen.Generate(p, gen.Options{Package: "plc"}) // code.Source is one Go file
+```
+
+```go
+program, err := session.Browse(ctx)
+// ...
+bound, err := typed.Bind(program, plc.MotorSpeed, plc.MotorAxis) // compares the project with the CPU
+if err != nil {
+	return err // every name that does not fit, with both sides
+}
+values, err := bound.Read(ctx, session)
+// ...
+speed, err := plc.MotorSpeed.From(values) // a float32
+axis, err := plc.MotorAxis.From(values)   // a [2]plc.UTAxis
+```
+
+**That the names fit does not show that the CPU runs the project.** `Bind` compares what you ask for, once, with what `Browse` found:
+
+| The project and the CPU | `Bind` |
+|---|---|
+| The CPU does not list the name, or with other capitals | `plus.ErrName` |
+| Another data type, other limits of an array, another length of a text, another number of the data block when the export has one; in a structure or a user-defined type, any member more or less, or one that differs, at any depth | `typed.ErrDiffers`, with both sides |
+| It is not known how a CPU describes it: a hardware type such as `HW_PWM` that comes as its base `UInt`; another length of the texts in an array of more than one dimension; other limits in one of more than three. Or the CPU sent no number of the data block | `typed.ErrNotCompared` |
+| Another user-defined type with the same members, another order of members, start values, comments, the address of a tag, and everything that was not asked for | No error: it is not noticed |
+
+- **Values** have the Go types [above](#reading), but structures and user-defined types are Go structures, and arrays are Go arrays. An array with more than 524,288 values in it, with those of the structures and arrays that are its elements, is a slice. A value is complete or there is an error, and no value in it is zero because it was missing.
+- **`Bound.Read`, `Bound.Poll` and `Bound.Subscribe`** call the methods of `Session` with these names, and all that is written about those holds: exact types, a check of the names after the values, `ErrStale`. Browse and bind again then. What has parts, such as a structure, cannot be subscribed to.
+- **A part** has a name of its own: `typed.Part(plc.MotorAxis, func(a *[2]plc.UTAxis) *float32 { return &a[1].Speed })` is `Motor.Axis[2].Speed`. An index counts from 0 in Go.
+- **What cannot be read or compared is left out with the reason,** in `Code.Omitted` and in a comment at the end of the file: data blocks with know-how protection, of a function block, of a type of the system or of an array; members of a type of the system such as `IEC_TIMER`; named value types; what the export does not have; timers, counters, and tags that are structures, arrays or past the process image.
+- **What is too large to read as a whole, or has a member that is left out,** is a `typed.Group`: `Part` names what is in it. The elements of an array that is a slice have no typed name, and a function for `Part` that takes one panics: `plus.Program.Variable` reads them by their names.
+- **The names** are those that package [gen](../gen) of go-s7comm writes for classic S7comm, and a test compares the two. `Options.Rename` changes one when two would be the same.
+
+[examples/project](examples/project/README.md) has a program with generated code, the command that writes it, and the comparison at run time without generated code. [The evidence](#evidence-for-generated-code).
 
 ### Which CPUs
 
@@ -470,6 +507,7 @@ The two share sources. That both agree with this module is interoperability, and
 | Reading the elements of an array that the CPU refuses as a whole | Simulator verified |
 | Reading tags of the inputs, the outputs and the bit memory | Simulator verified, [with one of the two](#tags-of-the-areas) |
 | Reading counters and timers | Unsupported |
+| Generated code for the names of a project: comparison with the CPU, reads, subscriptions | [Simulator verified](#evidence-for-generated-code): scalars, arrays, structures and tags. The comparison of twelve arrays of one data block: recorded traffic verified |
 | Polling | Simulator verified, by hand |
 | Reading dates, times and the types of the system | Not yet verified: the values are, [the way they travel is not](#evidence-for-reading) |
 | Items that the CPU refuses, beside good ones | Recorded traffic verified |
@@ -616,6 +654,21 @@ No row was validated with a real controller by this project. *Recorded* is by th
 
 What the simulators share with the other projects is said [above](#what-this-rests-on). So what both do is no proof, and where one of them differs from a CPU, no test here would notice.
 
+### Evidence for generated code
+
+| Part | Recorded | Simulators | Own tests |
+|---|---|---|---|
+| Comparison of a project with the types that a CPU sends | twelve arrays of `GT_Array_Opt`, of one CPU 1512C-1 PN, against the public source of that data block, by the word of the project that published both. Three others are not in the recording, or without their type, and `Bind` refuses them | both servers, against files that we wrote | a CPU that the tests imitate, made from the project with one difference each |
+| Values of scalars and texts | as in [reading](#evidence-for-reading) | both servers; Char with one of the two | every type with a value |
+| Values of structures, arrays of them, and two dimensions | none | the Java server; recorded types with values of our own, with s7commplus-python | yes |
+| Values of user-defined types | none | no server declares one; a recorded type with values of our own, replayed by s7commplus-python | yes |
+| Tags | none | the Java server: four | yes |
+| `DTL`, dates, times, types of the system | none | no server declares them in these tests | yes |
+| Subscriptions | as [above](#evidence-for-subscriptions) | the first values, both servers | yes |
+| Code for public exports: it compiles, and has the names of the other generator | | | nine sets of files, 848 names with a value or a group |
+
+The two servers [share sources](#what-this-rests-on). Neither declares a user-defined type: for these there is only what one of them replays from a recording. What a CPU sends for a tag with a user-defined type, a data block that is an array, or a member of a type of the system is not known, so there is no name for these. **No CPU was tried.**
+
 #### Whole arrays
 
 `Read` asks for a whole array with the address of the member, without a number of an element. What is known of that:
@@ -710,7 +763,8 @@ Tests hold these properties. They compare the exported names with their signatur
 | Nothing exported writes a value or takes a password: no function, method, parameter, field or variable | `TestExportedAPI`, with all of it in [api.txt](testdata/api.txt); `TestNoPasswordAndNoWrite` for the names |
 | The certificate is checked unless `InsecureAcceptAnyCertificate` is set. A `Config` that says nothing about it is refused before anything is sent | `TestCertificateCheckIsTheDefault`, `TestCertificateRefused`; `TestWarningWithoutCheck` for the warning in the log |
 | When a session cannot be opened, nothing more is sent and no second connection is made | `TestNothingElseIsTried`, `TestNothingElseIsTriedWithoutAccess`. After a TCP connect that was refused nobody is there to see a second one, so for that it is only `TestPlacesThatSend`: one place connects, in no loop |
-| The module does not import classic S7comm, nor a package other than `net` and `crypto/tls` that connects by itself | `TestDependencies` |
+| Package `plus` does not import classic S7comm, nor a package other than `net` and `crypto/tls` that connects by itself. Package `typed` adds no package of go-s7comm to that, and package `gen` imports `project` only and reaches no network | `TestDependencies` here and in `typed`, `TestOffline` in `gen` |
+| Package `typed` asks a CPU with `Session.Read`, `Session.Poll` and `Session.Subscribe` only. Generated code has names and types, and nothing that writes | `TestPlacesThatTalk` in `typed`, `TestReadOnly` in `gen` |
 
 They find changes of these kinds, and are no proof that no other way exists. They show what this module does, and nothing about what a CPU does with it.
 
