@@ -81,6 +81,7 @@ type wireTap struct {
 type tap struct {
 	writes, all atomic.Int32
 	lose        atomic.Bool // cut the connection after the write was sent
+	asked       func()      // called before each request of a client; set while none is under way
 
 	// another, when it is set, makes another answer of the S7 message that answers a
 	// write. received is what is left of the last frame: only Read uses it.
@@ -116,6 +117,9 @@ func (w wireTap) Write(b []byte) (int, error) {
 	job := len(b) > 17 && b[0] == 3 && b[7] == 0x32 && b[8] == byte(wire.ROSCTRJob) && b[17] == wire.FuncWriteVar
 	if len(b) > 17 && b[0] == 3 && b[7] == 0x32 {
 		w.tap.all.Add(1)
+		if w.tap.asked != nil {
+			w.tap.asked()
+		}
 	}
 	if !job {
 		return w.Conn.Write(b)
@@ -593,6 +597,124 @@ func TestWriteUnknownAtOnce(t *testing.T) {
 	if n := p.tap.writes.Load(); n != 1 || !slices.Equal(got, []typed.Outcome{typed.OutcomeNotSent, typed.OutcomeUnknown}) {
 		t.Errorf("%d writes, %v", n, got)
 	}
+}
+
+// An authorization is for now. One that waited while something happened to its value, or
+// for too long, sends nothing, and the program is asked again with the next Write.
+func TestAuthorizationGetsOld(t *testing.T) {
+	type result struct {
+		outcome typed.Outcome
+		err     error
+	}
+	// queue starts writes that are authorized and then wait for the turn.
+	queue := func(t *testing.T, values ...float32) (*plantSim, *typed.Writer, func(), chan result) {
+		p := sim(t, false)
+		var asked sync.WaitGroup
+		asked.Add(len(values))
+		wr := typed.NewWriter(p.c, func(_ context.Context, op typed.Operation) error {
+			if op.Name == set.Name() {
+				asked.Done()
+			}
+			return nil
+		})
+		release := typed.HoldTurn(wr)
+		results := make(chan result, len(values))
+		for _, v := range values {
+			go func() {
+				o, err := set.Write(context.Background(), wr, v)
+				results <- result{o, err}
+			}()
+		}
+		asked.Wait()
+		time.Sleep(20 * time.Millisecond) // they wait for the turn
+		return p, wr, release, results
+	}
+	old := func(t *testing.T, r result) {
+		t.Helper()
+		if r.outcome != typed.OutcomeNotSent || !errors.Is(r.err, typed.ErrNotAuthorized) || !errors.Is(r.err, typed.ErrAuthorizationExpired) || errors.Is(r.err, client.ErrOutcomeUnknown) {
+			t.Errorf("%s, %v", r.outcome, r.err)
+		}
+	}
+
+	t.Run("another write of the value", func(t *testing.T) {
+		p, _, release, results := queue(t, 1, 2)
+		release()
+		first, second := <-results, <-results
+		if first.outcome != typed.OutcomeAcknowledged {
+			first, second = second, first
+		}
+		if first.outcome != typed.OutcomeAcknowledged || first.err != nil || p.tap.writes.Load() != 1 {
+			t.Errorf("%v, %d writes", first, p.tap.writes.Load())
+		}
+		old(t, second)
+	})
+	t.Run("Resolve", func(t *testing.T) {
+		p, wr, release, results := queue(t, 1)
+		wr.Resolve(set.Name())
+		release()
+		old(t, <-results)
+		if n := p.tap.writes.Load(); n != 0 {
+			t.Errorf("%d writes", n)
+		}
+	})
+	t.Run("Resolve of another value", func(t *testing.T) {
+		_, wr, release, results := queue(t, 1)
+		wr.Resolve(high.Name())
+		release()
+		if r := <-results; r.outcome != typed.OutcomeAcknowledged || r.err != nil {
+			t.Errorf("%v", r)
+		}
+	})
+	t.Run("too long", func(t *testing.T) {
+		p, wr, release, results := queue(t, 1)
+		if got := typed.Age(wr); got != 10*time.Second {
+			t.Errorf("%s, and the documents say 10 seconds", got)
+		}
+		typed.SetAge(wr, -1)
+		release()
+		old(t, <-results)
+		if n := p.tap.writes.Load(); n != 0 {
+			t.Errorf("%d writes", n)
+		}
+	})
+	// The function decides on what was true when it was asked.
+	t.Run("another write while it is asked", func(t *testing.T) {
+		p := sim(t, false)
+		var wr *typed.Writer
+		inside := false
+		wr = typed.NewWriter(p.c, func(ctx context.Context, _ typed.Operation) error {
+			if inside {
+				return nil
+			}
+			inside = true
+			_, err := set.Write(ctx, wr, 2)
+			return err
+		})
+		o, err := set.Write(t.Context(), wr, 1)
+		old(t, result{o, err})
+		if n := p.tap.writes.Load(); n != 1 {
+			t.Errorf("%d writes", n)
+		}
+	})
+	t.Run("Resolve while the block is checked", func(t *testing.T) {
+		p := sim(t, false)
+		wr := typed.NewWriter(p.c, always)
+		p.tap.asked = func() { wr.Resolve(set.Name()) }
+		defer func() { p.tap.asked = nil }()
+		o, err := set.Write(t.Context(), wr, 1)
+		old(t, result{o, err})
+		if n := p.tap.writes.Load(); n != 0 {
+			t.Errorf("%d writes", n)
+		}
+	})
+	t.Run("a refusal is no old answer", func(t *testing.T) {
+		p := sim(t, false)
+		_, err := set.Write(t.Context(), typed.NewWriter(p.c, nil), 1)
+		if errors.Is(err, typed.ErrAuthorizationExpired) {
+			t.Error(err)
+		}
+	})
+	t.Run("the zero Writer", func(*testing.T) { new(typed.Writer).Resolve("Valve.Set") })
 }
 
 // A value that needs two requests is not written: the second can be refused after the
