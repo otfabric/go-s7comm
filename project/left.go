@@ -36,7 +36,7 @@ func sameName(name string) string { return fold(strings.TrimSpace(name)) }
 
 // contradictions reports, for each block and type of the model, one thing that was left out
 // and can be the same. A data block and a type can have one name.
-func (r *reader) contradictions() error {
+func (r *reader) contradictions() {
 	blocks, types, numbers := map[string]leftOut{}, map[string]leftOut{}, map[int]leftOut{}
 	for _, l := range r.left {
 		if l.isType {
@@ -45,31 +45,23 @@ func (r *reader) contradictions() error {
 		}
 		blocks[sameName(l.name)], numbers[l.number] = l, l
 	}
-	named := func(among map[string]leftOut, name string) error {
+	named := func(among map[string]leftOut, name string) {
 		r.in = name
 		if l, ok := among[sameName(name)]; ok {
-			return r.issueAt(l.pos, "", ReasonLeftOut, l.kind+" with this name")
+			r.issueOf(l.pos, ReasonLeftOut, l.kind+" with this name")
+		} else if l, ok := among[""]; ok {
+			r.issueOf(l.pos, ReasonLeftOut, l.kind+" without one name, which can be this one")
 		}
-		if l, ok := among[""]; ok {
-			return r.issueAt(l.pos, "", ReasonLeftOut, l.kind+" without one name, which can be this one")
-		}
-		return nil
 	}
 	for i := range r.p.Types {
-		if err := named(types, r.p.Types[i].Name); err != nil {
-			return err
-		}
+		named(types, r.p.Types[i].Name)
 	}
 	for i := range r.p.NamedTypes {
-		if err := named(types, r.p.NamedTypes[i].Name); err != nil {
-			return err
-		}
+		named(types, r.p.NamedTypes[i].Name)
 	}
 	for i := range r.p.Blocks {
 		b := &r.p.Blocks[i]
-		if err := named(blocks, b.Name); err != nil {
-			return err
-		}
+		named(blocks, b.Name)
 		if b.Number == 0 {
 			continue
 		}
@@ -78,10 +70,7 @@ func (r *reader) contradictions() error {
 			l, ok = numbers[anyNumber]
 		}
 		if ok {
-			if err := r.issueAt(l.pos, "", ReasonNumber, strconv.Itoa(b.Number)+", and "+l.kind+" "+strconv.Quote(cut(l.name))+" can have it too"); err != nil {
-				return err
-			}
+			r.issueOf(l.pos, ReasonNumber, strconv.Itoa(b.Number)+", and "+l.kind+" "+strconv.Quote(cut(l.name))+" can have it too")
 		}
 	}
-	return nil
 }

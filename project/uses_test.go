@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -151,6 +152,63 @@ func listsIn(t *testing.T, text string) (n int) {
 			in = append(in, e.Name.Local)
 		case xml.EndElement:
 			in = in[:len(in)-1]
+		}
+	}
+}
+
+// The paths of members in the issues have a limit, also those of what a use lists: a long
+// name that many members lie in is in each of them.
+func TestUsesWithin(t *testing.T) {
+	member := func(name, typ, in string) string {
+		return `<Member Name="` + name + `" Datatype="` + typ + `">` + in + "</Member>"
+	}
+	listed := func(in string) string {
+		return `<Sections><Section Name="None">` + in + "</Section></Sections>"
+	}
+	const v, u, many = "&quot;V&quot;", "&quot;U&quot;", 40
+	var wrong, right strings.Builder
+	for i := range many {
+		name := "m" + strconv.Itoa(i)
+		wrong.WriteString(member(name, v, listed(member("y", "Int", ""))))
+		right.WriteString(member(name, v, ""))
+	}
+	long := strings.Repeat("x", 1000)
+	types := xmlType("V", member("x", "Int", ""))
+	for name, in := range map[string]project.Input{
+		"a data block":              xmlInput("x.xml", types+xmlBlockWith("B", member(long, "Struct", wrong.String()), "")),
+		"a type":                    xmlInput("x.xml", types+xmlType("U", member(long, "Struct", wrong.String()))),
+		"types in what a use lists": xmlInput("x.xml", types+xmlType("U", right.String())+xmlBlockWith("B", member(long, u, listed(wrong.String())), "")),
+	} {
+		if got := len(read(t, in).Issues); got != many {
+			t.Errorf("%s: %d issues, want %d", name, got, many)
+		}
+		if p, err := project.ReadWithin(len(in.Data), 1<<20, in); p != nil || !errors.Is(err, project.ErrLimit) || !strings.Contains(err.Error(), "bytes of issues") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Whatever is left out counts as a part, so there is a number of parts from which on a
+// source is read, and below it is refused.
+func TestLeftOutWithin(t *testing.T) {
+	for name, in := range map[string]project.Input{
+		"named values that are not understood": text("TYPE Other : Int ( A := ); u : Int; w : Int; END_TYPE"),
+		"a restriction that is no Boolean":     xmlInput("x.xml", xmlBlockWith("B", `<Member Name="a" Datatype="Int" ExternalWritable="maybe" />`, "")),
+	} {
+		if len(read(t, in).Issues) == 0 {
+			t.Errorf("%s: no issue", name)
+		}
+		for most := 0; ; most++ {
+			p, err := project.ReadWithin(1<<20, most, in)
+			if err == nil {
+				if most < 2 {
+					t.Errorf("%s: read with %d parts", name, most)
+				}
+				break
+			}
+			if p != nil || !errors.Is(err, project.ErrLimit) || most > 50 {
+				t.Fatalf("%s: %d parts: %v", name, most, err)
+			}
 		}
 	}
 }

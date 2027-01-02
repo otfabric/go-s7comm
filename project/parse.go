@@ -100,6 +100,12 @@ func (r *reader) issueAt(pos Position, member string, reason Reason, text string
 	return nil
 }
 
+// issueOf adds an issue about the block or type that r.in names, and not about a member. The
+// limit is for the paths of members, so that this one always has a place.
+func (r *reader) issueOf(pos Position, reason Reason, text string) {
+	r.p.Issues = append(r.p.Issues, Issue{Pos: pos, In: r.in, Reason: reason, Text: text})
+}
+
 // part counts something that takes memory in the model.
 func (r *reader) part() error {
 	if r.parts++; r.parts > r.most.parts {
