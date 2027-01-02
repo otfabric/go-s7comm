@@ -178,15 +178,17 @@ Run on 2026-12-31 on linux/arm64 with `make plus-interop`; `interop.yml` repeats
 |---|---|---|
 | session: the device, TLS 1.3, the pinned certificate and another one, the blocks, a second session, four at once | pass | pass |
 | scalars: 19 members, and a name that is not there | pass | **Char** comes as a Byte: `plus.ErrValue`. The other 18 pass |
-| structures: arrays of one and two dimensions, structures in structures | **the whole array** `Plant.Ints` is refused, 0x8020AB001992FF01. Its elements and all else pass | not declared by the server |
+| structures: arrays of one and two dimensions, structures in structures, an array of structures | pass, by element and as a whole. The server refuses the array `Plant.Ints` with one address (0x8020AB001992FF01), and `plus` then reads its four elements: `Result.Parts` is 4 | not declared by the server |
 | text-arrays | **no length**: the server gives 10 and 0. `Browse` shows the array with an `Err` that is `plus.ErrProtocol`, and its two elements are not read | not declared |
-| areas | `Browse` lists the four tags. **They are not read**: `plus.ErrName` | not declared |
+| areas: two tags of the bit memory, one of the inputs and one of the outputs | pass | not declared |
 | access-refused: level 4 | pass: the list of blocks is refused, `plus.ErrAuthenticationRequired` | the level is right, and **the server refuses nothing**: the blocks are listed |
 | type-by-number | pass, with all types at once: the server refuses a type by its id | pass, by its id |
-| recorded-structures | not declared | pass |
+| recorded-structures: seven elements with a value | not declared | pass. One structure has a value for each of its members, and passes as a whole |
 | other-blocks | not declared | pass |
 
-The five in bold are the known differences. The suite holds each one exactly, and [fails](TESTING.md#the-two-servers-of-s7comm-interop) when one changes or goes away. The harness reads the level 0 of its fixtures as full access; `plus` reports the same number, and `plus.AccessUnknown`, because no document says what 0 means.
+The three in bold are the known differences. The suite holds each one exactly, and [fails](TESTING.md#the-two-servers-of-s7comm-interop) when one changes or goes away. The harness reads the level 0 of its fixtures as full access; `plus` reports the same number, and `plus.AccessUnknown`, because no document says what 0 means. The harness has the bare name of a tag, `Alarm`; `plus` has the area before it, `bit memory.Alarm`, and the suite looks for that name.
+
+The fixtures ask for single values, and for one array as a whole. The suite also reads every array and every structure as a whole, and compares it with its single values, each read by its own name. In `structures` these are three arrays, two structures, an array of structures and its two elements, and all single values are the ones that the server declares. The suite holds how each of them was read: by how many parts, and whether the whole was refused first.
 
 Run on 2027-01-02 on linux/arm64; `interop.yml` repeats it on linux/amd64 for every pull request.
 

@@ -42,7 +42,8 @@ func (c *client) note(name string, value any, err error, w want) {
 	c.results = append(c.results, result{place{c.step, name}, outcome{value, err}, w})
 }
 
-// ask does every step in one session, as far as the steps do not say otherwise.
+// ask does every step in one session, as far as the steps do not say otherwise, and then
+// reads the arrays and structures as a whole.
 func ask(ctx context.Context, address string, pin [sha256.Size]byte, f *fixture, s server) []result {
 	c := &client{address: address, pin: pin, fixture: f, server: s, step: -1}
 	c.open(ctx)
@@ -55,6 +56,7 @@ func ask(ctx context.Context, address string, pin [sha256.Size]byte, f *fixture,
 	}
 	if c.session != nil {
 		c.step = len(f.steps)
+		c.wholes(ctx)
 		c.note("the session, at the end", nil, c.session.Err(), want{})
 		c.note("close", nil, c.session.Close(), want{})
 	}
@@ -185,20 +187,7 @@ type found struct {
 // of a text. A member that is not understood is there too, with its error.
 func flat(prefix string, t *plus.Type) (all []found) {
 	for _, m := range t.Members {
-		names := []string{""}
-		for i, d := range m.Dimensions {
-			var longer []string
-			for _, n := range names {
-				for j := range int(d.Count) {
-					longer = append(longer, fmt.Sprintf("%s%s%d", n, map[bool]string{true: "", false: ","}[i == 0], int(d.Lower)+j))
-				}
-			}
-			names = longer
-		}
-		for _, n := range names {
-			if m.Dimensions != nil {
-				n = "[" + n + "]"
-			}
+		for _, n := range indices(m.Dimensions) {
 			n = prefix + m.Name + n
 			if m.Struct != nil {
 				all = append(all, flat(n+".", m.Struct)...)
@@ -242,7 +231,7 @@ func (c *client) members(ctx context.Context, s step) {
 	}
 	for _, a := range p.Areas {
 		if a.Type != nil { // one without tags may be refused
-			all = append(all, flat("", a.Type)...)
+			all = append(all, flat(a.Name+".", a.Type)...)
 		}
 	}
 	got := map[string]outcome{}
@@ -269,21 +258,25 @@ func (c *client) members(ctx context.Context, s step) {
 	}
 }
 
-// read asks for all values in one call.
-func (c *client) read(ctx context.Context, who string, s *plus.Session, p *plus.Program, err error, values []value) {
-	got := make([]outcome, len(values))
+// reading is the outcome for one name, and the number of its parts: those that are known
+// before, and those that were asked for.
+type reading struct {
+	outcome
+	planned, parts int
+}
+
+// get asks for everything with these names in one call.
+func get(ctx context.Context, s *plus.Session, p *plus.Program, names []string) []reading {
+	got := make([]reading, len(names))
 	var all []*plus.Variable
 	var index []int
-	for i, v := range values {
+	for i, n := range names {
+		variable, err := p.Variable(n)
 		if err != nil {
 			got[i].err = err
 			continue
 		}
-		variable, err := p.Variable(v.Name)
-		if err != nil {
-			got[i].err = err
-			continue
-		}
+		got[i].planned = len(variable.Parts())
 		all, index = append(all, variable), append(index, i)
 	}
 	if len(all) > 0 {
@@ -292,11 +285,28 @@ func (c *client) read(ctx context.Context, who string, s *plus.Session, p *plus.
 			if err != nil {
 				got[i].err = err
 			} else {
-				got[i] = outcome{results[j].Value, results[j].Err}
+				got[i].outcome, got[i].parts = outcome{results[j].Value, results[j].Err}, results[j].Parts
 			}
 		}
 	}
+	return got
+}
+
+// read asks for all values in one call.
+func (c *client) read(ctx context.Context, who string, s *plus.Session, p *plus.Program, err error, values []value) {
+	var names []string
+	for _, v := range values {
+		names = append(names, v.Name)
+	}
+	var got []reading
+	if err == nil {
+		got = get(ctx, s, p, names)
+	}
 	for i, v := range values {
+		if err != nil {
+			c.note(who+v.Name, nil, err, v.want)
+			continue
+		}
 		c.note(who+v.Name, got[i].value, got[i].err, v.want)
 	}
 }
