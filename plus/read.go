@@ -535,6 +535,9 @@ func (r *reader) read(ctx context.Context) ([]Result, error) {
 		}
 		return nil, err
 	}
+	if err := r.describeBlocks(ctx); err != nil {
+		return nil, err
+	}
 	for i := range r.results {
 		if r.results[i].Err != nil {
 			continue
@@ -672,7 +675,11 @@ func (r *reader) divides(i, others, octets int) bool {
 // its reply cannot be read, each variable is asked for by itself, so that the
 // one that is the reason does not take the others with it.
 func (r *reader) values(ctx context.Context, batch []int) error {
-	items, err := r.items(ctx, batch)
+	addresses := make([]wire.Address, len(batch))
+	for k, i := range batch {
+		addresses[k] = r.variables[i].address()
+	}
+	items, err := r.items(ctx, addresses)
 	if err != nil {
 		if !r.goesOn(err) {
 			return err
@@ -702,18 +709,14 @@ func (r *reader) values(ctx context.Context, batch []int) error {
 	return nil
 }
 
-func (r *reader) items(ctx context.Context, batch []int) ([]wire.Item, error) {
-	addresses := make([]wire.Address, len(batch))
-	for k, i := range batch {
-		addresses[k] = r.variables[i].address()
-	}
+func (r *reader) items(ctx context.Context, addresses []wire.Address) ([]wire.Item, error) {
 	payload, value, err := r.send(ctx, wire.FuncGetMultiVariables, func(seq uint16, session, integrity uint32) []byte {
 		return wire.ReadValues(seq, session, integrity, addresses...)
 	})
 	if err != nil {
 		return nil, err
 	}
-	items, err := wire.DecodeValues(payload, len(batch))
+	items, err := wire.DecodeValues(payload, len(addresses))
 	if err != nil {
 		return nil, readError(err)
 	}
@@ -728,17 +731,10 @@ func refusedItem(value wire.ReturnValue) error {
 	return &RefusedError{Request: wire.FuncGetMultiVariables.String(), Return: uint64(value)}
 }
 
-// confirm asks the CPU how it describes v now, as far as that was not asked
-// yet. It returns nil when it is as in the Program that v is from.
+// confirm asks the CPU for the types on the way to v, as far as they were not asked
+// for yet. It returns nil when v is described as in the Program that it is from.
 func (r *reader) confirm(ctx context.Context, v *Variable) error {
 	block := r.blocks[v.id]
-	if block == nil {
-		block = &blockNow{name: v.block, kind: v.kind} // those of an area are always the same
-		if !v.isTag() {
-			block.name, block.kind, block.err = r.describeBlock(ctx, v.id)
-		}
-		r.blocks[v.id] = block
-	}
 	switch {
 	case block.err != nil:
 		return block.err
@@ -766,14 +762,59 @@ func changed(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrStale, fmt.Sprintf(format, args...))
 }
 
-// describeBlock returns the name and the type of a data block.
-func (r *reader) describeBlock(ctx context.Context, id uint32) (name string, kind uint32, err error) {
-	o, problem, err := r.one(ctx, ofBlocks, id)
-	if err = join(err, problem); err != nil {
-		return "", 0, err
+// describeBlocks asks the CPU for the names of the data blocks that have a good value,
+// one after the other, and then for the ids of their types, many in one request. What
+// concerns one block only is in its err; the error of describeBlocks ends Read.
+func (r *reader) describeBlocks(ctx context.Context) error {
+	var named []uint32
+	for i, v := range r.variables {
+		if r.results[i].Err != nil || r.blocks[v.id] != nil {
+			continue
+		}
+		block := &blockNow{name: v.block, kind: v.kind} // those of an area are always the same
+		r.blocks[v.id] = block
+		if v.isTag() {
+			continue
+		}
+		o, problem, err := r.one(ctx, ofBlocks, v.id)
+		if err != nil {
+			return err
+		}
+		if block.name, block.err = o.Name, problem; problem == nil {
+			named = append(named, v.id)
+		}
 	}
-	kind, err = r.typeOf(ctx, id)
-	return o.Name, kind, err
+	for some := range slices.Chunk(named, maxRequestVariables) {
+		if err := r.kindsOf(ctx, some); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// kindsOf asks for the types of some data blocks. When they are refused together, or the
+// reply cannot be read, each is asked for by itself, as values does.
+func (r *reader) kindsOf(ctx context.Context, ids []uint32) error {
+	var items []wire.Item
+	if len(ids) > 1 {
+		addresses := make([]wire.Address, len(ids))
+		for i, id := range ids {
+			addresses[i] = wire.TypeIDAddress(id)
+		}
+		var err error
+		if items, err = r.items(ctx, addresses); err != nil && !r.goesOn(err) {
+			return err
+		}
+	}
+	for i, id := range ids {
+		block := r.blocks[id]
+		if items != nil {
+			block.kind, block.err = typeIDOf(items[i].TypeID())
+		} else if block.kind, block.err = r.typeOf(ctx, id); block.err != nil && !r.goesOn(block.err) {
+			return block.err
+		}
+	}
+	return nil
 }
 
 // step returns the member of a type with a name.

@@ -209,7 +209,13 @@ func (c *cursor) itemValue() Value {
 // ReadTypeID returns the request for the id of the type of a data block. It
 // reads no value of the program.
 func ReadTypeID(seq uint16, session, block, integrity uint32) []byte {
-	return ReadValues(seq, session, integrity, Address{Block: block, Path: []uint32{lidTypeInfo}})
+	return ReadValues(seq, session, integrity, TypeIDAddress(block))
+}
+
+// TypeIDAddress is where the id of the type of a data block is, for a request for more
+// than one. s7commplus-python and S7CommPlusDriver ask for those of many blocks at once.
+func TypeIDAddress(block uint32) Address {
+	return Address{Block: block, Path: []uint32{lidTypeInfo}}
 }
 
 // DecodeTypeID reads the payload of the reply to ReadTypeID: the id, or the
@@ -219,7 +225,12 @@ func DecodeTypeID(payload []byte) (id uint32, refused ReturnValue, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	switch item := items[0]; {
+	return items[0].TypeID()
+}
+
+// TypeID reads the answer for a TypeIDAddress, as DecodeTypeID does.
+func (item Item) TypeID() (id uint32, refused ReturnValue, err error) {
+	switch {
 	case !item.Answered:
 		return 0, 0, fmt.Errorf("reply to GetMultiVariables: %w: neither a value nor an error", ErrMalformed)
 	case item.Refused != 0:

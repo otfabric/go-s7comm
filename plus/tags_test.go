@@ -52,7 +52,7 @@ func TestReadTags(t *testing.T) {
 		t.Errorf("%s; want %s", got, want)
 	}
 	want := []string{"area80.9 area81.9 area82.9 area82.1 area82.11 area82.11.1 area82.12.1.1.1 area82.13 1.9",
-		"90010000", "90020000", "90030000", "92020001", "8a0e0001", "1.1", "92000001"}
+		"8a0e0001", "1.1", "90010000", "90020000", "90030000", "92020001", "92000001"}
 	if log := p.requests(); !slices.Equal(log, want) {
 		t.Errorf("requests %q, want %q", log, want)
 	}

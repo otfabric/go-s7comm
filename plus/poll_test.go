@@ -19,8 +19,10 @@ import (
 	"github.com/otfabric/go-s7comm/plus/internal/wire"
 )
 
-// These are the tests of the function poll in example_poll_test.go, on virtual
-// time: whoever copies it gets one that was tested.
+// These are the tests of Session.Poll, on virtual time.
+
+// everySecond is for a round that takes its time from the test.
+var everySecond = PollConfig{Interval: time.Second}
 
 // polled runs f in a bubble with a session with p, over a pipe.
 func polled(t *testing.T, p *plant, f func(t *testing.T, s *Session, v []*Variable)) {
@@ -72,7 +74,8 @@ var errEnough = errors.New("enough")
 func rounds(t *testing.T, s *Session, v []*Variable, n int, reports ...time.Duration) (all []string) {
 	t.Helper()
 	start := time.Now()
-	err := PollExample(t.Context(), s, v, func(began time.Time, missed int, results []Result) error {
+	err := s.Poll(t.Context(), v, everySecond, func(r PollRound) error {
+		began, missed, results := r.Began, r.Missed, r.Results
 		if got := outcomes(results); got != "int16 0; int16 1" {
 			t.Errorf("round %d: %s", len(all)+1, got)
 		}
@@ -157,7 +160,8 @@ func TestPollEnds(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					err = PollExample(ctx, s, v, func(_ time.Time, _ int, results []Result) error {
+					err = s.Poll(ctx, v, everySecond, func(r PollRound) error {
+						results := r.Results
 						if n++; len(results) != len(v) {
 							t.Errorf("round %d is reported with %d outcomes", n, len(results))
 						}
@@ -189,7 +193,8 @@ func TestPollStale(t *testing.T) {
 	p := ints(2)
 	polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
 		n := 0
-		err := PollExample(t.Context(), s, v, func(_ time.Time, _ int, results []Result) error {
+		err := s.Poll(t.Context(), v, everySecond, func(r PollRound) error {
+			results := r.Results
 			if n++; n == 2 {
 				p.change(func() { p.types[typeOfBlock][0].id, p.types[typeOfBlock][1].id = 101, 100 })
 			}
@@ -212,7 +217,7 @@ func TestPollStale(t *testing.T) {
 
 // The time of a round, or the session, ends while Read asks for the access level. The
 // round has outcomes by then: the application gets them, ErrStale included, and the
-// error of poll has why it ended and what the application said.
+// error of Poll has why it ended and what the application said.
 func TestPollOutcomesWithAnError(t *testing.T) {
 	for name, want := range map[string]error{"time": context.DeadlineExceeded, "connection": ErrDisconnected} {
 		for _, says := range []error{nil, errEnough} {
@@ -234,7 +239,8 @@ func TestPollOutcomesWithAnError(t *testing.T) {
 					})
 					var got []Result
 					n := 0
-					err := PollExample(t.Context(), s, v, func(_ time.Time, _ int, results []Result) error {
+					err := s.Poll(t.Context(), v, everySecond, func(r PollRound) error {
+						results := r.Results
 						n++
 						got = results
 						return says
@@ -282,7 +288,8 @@ func TestPollLimitationChangedBackInARound(t *testing.T) {
 			}
 		})
 		var got []string
-		err := PollExample(t.Context(), s, v, func(_ time.Time, _ int, results []Result) error {
+		err := s.Poll(t.Context(), v, everySecond, func(r PollRound) error {
+			results := r.Results
 			if got = append(got, outcomes(results)); len(got) == 3 {
 				return errEnough
 			}
@@ -328,5 +335,59 @@ func TestPollBesideOthers(t *testing.T) {
 		}
 		stop.Store(true)
 		wg.Wait()
+	})
+}
+
+// What cannot be polled is refused, and nothing is sent. A time limit that is given
+// holds, and the session is open after it.
+func TestPollConfig(t *testing.T) {
+	p := ints(2)
+	polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+		never := func(PollRound) error { t.Error("a round"); return nil }
+		for name, err := range map[string]error{
+			"no interval":         s.Poll(t.Context(), v, PollConfig{}, never),
+			"a negative interval": s.Poll(t.Context(), v, PollConfig{Interval: -1}, never),
+			"a negative limit":    s.Poll(t.Context(), v, PollConfig{Interval: 1, RoundTimeout: -1}, never),
+			"no variable":         s.Poll(t.Context(), nil, everySecond, never),
+			"no function":         s.Poll(t.Context(), v, everySecond, nil),
+		} {
+			if !errors.Is(err, ErrConfig) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if log := p.requests(); len(log) != 0 {
+			t.Errorf("requests: %q", log)
+		}
+		p.change(func() { p.slower(1, 4*time.Second) })
+		start := time.Now()
+		err := s.Poll(t.Context(), v, PollConfig{Interval: time.Second, RoundTimeout: 3 * time.Second}, never)
+		if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != 3*time.Second || s.Err() != nil {
+			t.Errorf("%v after %v, session %v", err, took, s.Err())
+		}
+	})
+}
+
+// The error of report is returned as it is, the list of the variables is that of the
+// beginning, and report may use the session.
+func TestPollReport(t *testing.T) {
+	polled(t, ints(2), func(t *testing.T, s *Session, v []*Variable) {
+		n := 0
+		err := s.Poll(t.Context(), v, everySecond, func(r PollRound) error {
+			if got := outcomes(r.Results); got != "int16 0; int16 1" {
+				t.Errorf("round %d: %s", n, got)
+			}
+			if n++; n == 3 {
+				return errEnough
+			}
+			v[0] = nil
+			r.Results[0] = Result{}
+			if results, err := s.Read(t.Context(), v[1]); err != nil || outcomes(results) != "int16 1" {
+				t.Error(results, err)
+			}
+			return nil
+		})
+		if err != errEnough || n != 3 {
+			t.Errorf("%v after %d rounds", err, n)
+		}
 	})
 }

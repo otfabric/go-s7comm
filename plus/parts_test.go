@@ -403,15 +403,18 @@ func TestReadWholeArrayRefusedInterrupted(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			v := variables(t, program, "D1.a")
+			returned := make(chan struct{})
 			p.change(func() {
 				p.answered = func(request, payload string) string {
 					if request == at {
 						cancel()
+						<-returned // the reply comes too late
 					}
 					return payload
 				}
 			})
 			results, err := s.Read(ctx, v...)
+			close(returned)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatal(results, err)
 			}

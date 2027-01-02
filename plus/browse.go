@@ -687,7 +687,11 @@ func (b *browser) typeOf(ctx context.Context, block uint32) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	id, refused, err := wire.DecodeTypeID(payload)
+	return typeIDOf(wire.DecodeTypeID(payload))
+}
+
+// typeIDOf has the errors of this package for the answer with the id of a type.
+func typeIDOf(id uint32, refused wire.ReturnValue, err error) (uint32, error) {
 	if err != nil {
 		return 0, readError(err)
 	}
