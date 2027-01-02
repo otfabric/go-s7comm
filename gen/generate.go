@@ -471,10 +471,10 @@ func (g *generator) source(o Options, m *project.Manifest) (*Code, error) {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.SHA256, b.SHA256))
 	})
 	for _, s := range sources {
-		fmt.Fprintf(&b, "//\t%s, SHA-256 %s\n", quoted(s.Name), s.SHA256)
+		fmt.Fprintf(&b, "//\t%s, SHA-256 %s\n", fileName(s.Name), s.SHA256)
 	}
 	if m != nil {
-		fmt.Fprintf(&b, "//\t%s, a manifest: %s\n", quoted(m.Name), quoted(m.Source))
+		fmt.Fprintf(&b, "//\t%s, a manifest: %s\n", fileName(m.Name), quoted(m.Source))
 	}
 	fmt.Fprintf(&b, "package %s\n", o.Package)
 	imports := ""

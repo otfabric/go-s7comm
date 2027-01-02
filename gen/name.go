@@ -5,6 +5,7 @@ package gen
 import (
 	"fmt"
 	"go/token"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -97,3 +98,12 @@ func key(within, name string) string {
 }
 
 func quoted(name string) string { return marker.Quoted(name) }
+
+// fileName is the name of a file for the start of a line in a comment. A line that begins
+// with +build is no comment for Go, and can leave the whole file out of a build.
+func fileName(name string) string {
+	if strings.HasPrefix(strings.TrimSpace(name), "+") {
+		return strconv.Quote(name)
+	}
+	return quoted(name)
+}
