@@ -183,7 +183,9 @@ func (r *reader) marker(b *project.DataBlock) (words [marker.Words]uint32, m *pr
 	case b.Access != project.AccessOptimized && b.Access != project.AccessStandard:
 		why = "the export does not say which access it has"
 	default:
-		why = marker.Refuses(r.p, b)
+		if why = marker.Refuses(r.p, b); why == "" {
+			why = marker.Namespaced(r.p, b)
+		}
 	}
 	if why == "" && m == nil {
 		why = fmt.Sprintf("it has no member %s : %s of its own. Add one and export the data block again: its start values depend on where it is", MarkerName, marker.Type)

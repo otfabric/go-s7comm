@@ -20,7 +20,10 @@
 //   - nothing in the project restricts it, or anything it lies in;
 //   - the export has ProgrammingLanguage "DB" for the data block. Every other word, and
 //     none, can be one of a safety program;
-//   - nothing in the data block or in a type of it was not understood;
+//   - nothing in the data block or in a type of it was not understood, no other file says
+//     something else of it, and each list of the members of a type is that of the type;
+//   - neither the data block nor a type of it has a Namespace: what its names are in the
+//     controller is not known then;
 //   - the data block has a number, and says whether its access is optimized;
 //   - the data block has the member BindingMarker with the right start values.
 //

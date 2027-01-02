@@ -4,6 +4,7 @@ package marker
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -83,13 +84,45 @@ func unclassified(as []project.Attribute) string {
 // by itself and not by its name. An issue has only a name: one of a type with the name
 // of the data block, or the other way round, counts for both.
 func Unexplained(p *project.Project, b *project.DataBlock) string {
-	in, visited := map[string]bool{Fold(b.Name): true}, map[*project.UserType]bool{}
+	in := map[string]bool{Fold(b.Name): true}
+	for name := range typesIn(p, b) {
+		in[Fold(name)] = true
+	}
+	for _, i := range p.Issues {
+		if in[Fold(i.In)] || ofFile(i) {
+			return "the project has something in it that is not understood: " + Quoted(i.String())
+		}
+	}
+	return ""
+}
+
+// Namespaced says why the names of a data block in a controller are not known: it has a
+// namespace, or a type in it has one. Nobody has shown what a controller makes of that.
+func Namespaced(p *project.Project, b *project.DataBlock) string {
+	if namespaced(b.Attributes) {
+		return "it has a Namespace, and its name in a controller is not known then"
+	}
+	for _, name := range slices.Sorted(maps.Keys(typesIn(p, b))) {
+		if u := p.Type(name); u != nil && namespaced(u.Attributes) {
+			return "its type " + Quoted(u.Name) + " has a Namespace, and its name in a controller is not known then"
+		}
+	}
+	return ""
+}
+
+func namespaced(as []project.Attribute) bool {
+	return slices.ContainsFunc(as, func(a project.Attribute) bool { return Fold(a.Name) == "namespace" && a.Value != "" })
+}
+
+// typesIn returns the names of the PLC data types and named value types in a data block.
+func typesIn(p *project.Project, b *project.DataBlock) map[string]bool {
+	in, visited := map[string]bool{}, map[*project.UserType]bool{}
 	var add func(ms []project.Member)
 	add = func(ms []project.Member) {
 		for i := range ms {
 			t := &ms[i].Type
 			if t.Of != "" {
-				in[Fold(t.Name)] = true
+				in[t.Name] = true
 			}
 			if t.Kind != project.KindUser {
 				add(t.Members)
@@ -97,7 +130,7 @@ func Unexplained(p *project.Project, b *project.DataBlock) string {
 			}
 			if u := p.Type(t.Name); !visited[u] {
 				visited[u] = true
-				in[Fold(u.Name)] = true
+				in[u.Name] = true
 				add(u.Members)
 			}
 		}
@@ -106,12 +139,7 @@ func Unexplained(p *project.Project, b *project.DataBlock) string {
 	if b.Of != nil {
 		add([]project.Member{{Type: *b.Of}})
 	}
-	for _, i := range p.Issues {
-		if in[Fold(i.In)] || ofFile(i) {
-			return "the project has something in it that is not understood: " + Quoted(i.String())
-		}
-	}
-	return ""
+	return in
 }
 
 // ofFile says that an issue is about a whole file, and so about everything in it.
