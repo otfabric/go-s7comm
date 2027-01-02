@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Types.PlcStruct ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="None">
+    <Member Name="High" Datatype="Real" />
+    <Member Name="Low" Datatype="Real" />
+    <Member Name="Checked" Datatype="Bool">
+      <AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>
+    </Member>
+  </Section>
+</Sections></Interface>
+      <Name>UT_Limits</Name>
+    </AttributeList>
+  </SW.Types.PlcStruct>
+</Document>

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Blocks.GlobalDB ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="Static">
+    <Member Name="Level" Datatype="Int" />
+    <Member Name="Limits" Datatype="&quot;UT_Limits&quot;" />
+    <Member Name="Inner" Datatype="Struct">
+      <Member Name="Deep" Datatype="Struct">
+        <Member Name="Value" Datatype="Int" />
+      </Member>
+    </Member>
+    <Member Name="Row" Datatype="Array[0..1] of Int" />
+    <Member Name="Name" Datatype="String[4]" />
+    <Member Name="BindingMarker" Datatype="Array[0..4] of DWord">
+      <AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>
+      <Subelement Path="0"><StartValue>16#53375001</StartValue></Subelement>
+      <Subelement Path="1"><StartValue>16#DB35334F</StartValue></Subelement>
+      <Subelement Path="2"><StartValue>16#833D673D</StartValue></Subelement>
+      <Subelement Path="3"><StartValue>16#6F499953</StartValue></Subelement>
+      <Subelement Path="4"><StartValue>16#05D55AEB</StartValue></Subelement>
+    </Member>
+    <Member Name="LayoutMarker" Datatype="Array[0..4] of DWord">
+      <AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>
+      <Subelement Path="0"><StartValue>16#53374D02</StartValue></Subelement>
+      <Subelement Path="1"><StartValue>16#12F6E495</StartValue></Subelement>
+      <Subelement Path="2"><StartValue>16#F4531DD5</StartValue></Subelement>
+      <Subelement Path="3"><StartValue>16#C025944E</StartValue></Subelement>
+      <Subelement Path="4"><StartValue>16#724D3D6D</StartValue></Subelement>
+    </Member>
+  </Section>
+</Sections></Interface>
+      <MemoryLayout>Standard</MemoryLayout>
+      <Name>Tank</Name>
+      <Number>42</Number>
+      <ProgrammingLanguage>DB</ProgrammingLanguage>
+    </AttributeList>
+  </SW.Blocks.GlobalDB>
+</Document>
