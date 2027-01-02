@@ -194,6 +194,8 @@ type Type struct {
 	LengthText string      `json:"lengthText,omitempty"` // the constant that has the length, when its value is not known
 	Dimensions []Dimension `json:"dimensions,omitempty"`
 	Members    []Member    `json:"members,omitempty"`
+
+	listed []Member // those that the source gives a type where it is used, until resolve compared them
 }
 
 // Dimension has the limits of one index of an array. When a limit is not a
@@ -227,6 +229,7 @@ const (
 	ReasonStart       Reason = "start"        // a start value without a single variable that it is for
 	ReasonNumber      Reason = "number"       // several blocks have the number, also one that was left out
 	ReasonAddress     Reason = "address"      // a tag without an address, or with one that is not understood or does not fit its type
+	ReasonOtherType   Reason = "other-type"   // the use of a type lists other members than the type has: one of the two is from another time
 	ReasonProtected   Reason = "protected"    // the block has know-how protection: the source can lack members
 
 	// In the notes of a layout:

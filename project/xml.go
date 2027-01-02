@@ -726,7 +726,8 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 			return err
 		case "Sections": // of another type
 			return x.sectionsIn(e, "", func(e xml.StartElement) error {
-				_, err := x.member(e, depth+1, true)
+				of, err := x.member(e, depth+1, true)
+				m.Type.listed = append(m.Type.listed, of)
 				return err
 			})
 		}

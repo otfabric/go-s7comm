@@ -38,6 +38,9 @@ func (r *reader) resolve() error {
 	if err := r.checkDepth(); err != nil {
 		return err
 	}
+	if err := r.uses(); err != nil {
+		return err
+	}
 	ix := index{}
 	var err error
 	for i := range p.Types {
@@ -204,16 +207,14 @@ func (r *reader) constantsOf(t *Type, pos Position) error {
 		if d.Text == "" {
 			continue
 		}
-		low, high, _ := strings.Cut(d.Text, "..")
-		l, okLow := r.p.number(low)
-		h, okHigh := r.p.number(high)
-		if !okLow || !okHigh {
+		known := r.p.limits(*d)
+		if known.Text != "" {
 			if err := r.issue(pos, ReasonConstant, "Array["+cut(d.Text)+"]"); err != nil {
 				return err
 			}
 			continue
 		}
-		*d = Dimension{Low: l, High: h}
+		*d = known
 		r.pos = pos
 		if err := r.checkDimensions(t.Dimensions); err != nil {
 			return err
@@ -227,6 +228,18 @@ func (r *reader) constantsOf(t *Type, pos Position) error {
 		return r.issue(pos, ReasonConstant, t.Name+"["+cut(t.LengthText)+"]")
 	}
 	return nil
+}
+
+// limits puts in the values of the constants of a dimension. It returns one with a text as
+// it is when they are not known.
+func (p *Project) limits(d Dimension) Dimension {
+	low, high, _ := strings.Cut(d.Text, "..")
+	l, okLow := p.number(low)
+	h, okHigh := p.number(high)
+	if !okLow || !okHigh {
+		return d
+	}
+	return Dimension{Low: l, High: h}
 }
 
 // number returns the value of a number, or of a constant or a named value (Type#Name)

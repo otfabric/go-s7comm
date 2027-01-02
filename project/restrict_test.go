@@ -118,6 +118,9 @@ func TestRestrictionNeverDropped(t *testing.T) {
 		if err != nil {
 			continue
 		}
+		// Most of these uses list only the member with the restriction. That is an issue of
+		// its own (TestUses), and it must not stand in for the one that is asked for.
+		p.Issues = slices.DeleteFunc(p.Issues, func(i project.Issue) bool { return i.Reason == project.ReasonOtherType })
 		// It has to be said of that data block or type, and of no other one.
 		if n := issuesIn(p, in); n != len(p.Issues) || n == 0 && !hasAttribute(p, in) {
 			t.Errorf("%s: %d of %d issues are in %s: %v", name, n, len(p.Issues), in, p.Issues)
@@ -137,7 +140,7 @@ func TestRestrictionNeverDropped(t *testing.T) {
 		}
 	}
 	// What says that there is none gives no issue, or no export would be without one.
-	p, err := project.Read(xmlInput("b.xml", u+xmlBlock(none(member(` Accessibility="Public" Remanence="NonRetain"`, `<AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">true</BooleanAttribute></AttributeList>`))+array("", `<Comment Informative="true"><MultiLanguageText Lang="en-US">c</MultiLanguageText></Comment><StartValue>1</StartValue>`))))
+	p, err := project.Read(xmlInput("b.xml", u+xmlBlock(none(member(` Accessibility="Public" Remanence="NonRetain"`, `<AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">true</BooleanAttribute></AttributeList>`)+group(member("", "")))+array("", `<Comment Informative="true"><MultiLanguageText Lang="en-US">c</MultiLanguageText></Comment><StartValue>1</StartValue>`))))
 	if err != nil || len(p.Issues) > 0 || hasAttribute(p, "B") {
 		t.Errorf("nothing is restricted: %v, %+v", err, p)
 	}

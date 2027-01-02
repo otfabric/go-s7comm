@@ -71,7 +71,7 @@ const everythingXML = `<DocumentInfo><Created>2026-12-30</Created></DocumentInfo
     <Member Name="A" Datatype="Array[-1..1, 0..1] of &quot;POINT&quot;" Remanence="Retain" Accessibility="Public">
       <Comment><MultiLanguageText Lang="de-DE"> </MultiLanguageText><MultiLanguageText Lang="en-US">points &amp; more</MultiLanguageText><MultiLanguageText Lang="nl-NL">punten</MultiLanguageText></Comment>
       <Sections><Section Name="None">
-        <Member Name="the y" Datatype="Real"><Subelement Path="-1,1"><Comment><MultiLanguageText Lang="en-US">of one</MultiLanguageText></Comment><StartValue>2.5</StartValue></Subelement></Member>
+        <Member Name="X" Datatype="Real" /><Member Name="the y" Datatype="Real"><Subelement Path="-1,1"><Comment><MultiLanguageText Lang="en-US">of one</MultiLanguageText></Comment><StartValue>2.5</StartValue></Subelement></Member>
         <Member Name="Few" Datatype="Array[0..1] of Int"><Subelement Path="1,0,1"><StartValue>9</StartValue></Subelement></Member>
       </Section></Sections>
     </Member>
@@ -83,7 +83,7 @@ const everythingXML = `<DocumentInfo><Created>2026-12-30</Created></DocumentInfo
         <Member Name="Same" Datatype="Int"><StartValue>4</StartValue></Member>
       </Member>
     </Member>
-    <Member Name="P" Datatype="&quot;Point&quot;"><Sections><Section Name="None"><Member Name="X" Datatype="Real"><StartValue>7.0</StartValue></Member></Section></Sections></Member>
+    <Member Name="P" Datatype="&quot;Point&quot;"><Sections><Section Name="None"><Member Name="X" Datatype="Real"><StartValue>7.0</StartValue></Member><Member Name="the y" Datatype="Real" /><Member Name="Few" Datatype="Array[0..1] of Int" /></Section></Sections></Member>
     <Member Name="T" Datatype="TON_TIME" Version="1.0"><AttributeList><IntegerAttribute Name="Offset" Informative="true" SystemDefined="true">1024</IntegerAttribute></AttributeList></Member>
   </Section>
 </Sections></Interface>
@@ -175,7 +175,7 @@ VAR Axis : Array[1..2] of "Axis"; Name : String[7]; S : Struct A : Bool; B : Boo
 BEGIN Axis[2].Speed := 2.5; END_DATA_BLOCK`))
 	x := read(t, xmlInput("t.xml", xmlType("Axis", `<Member Name="Speed" Datatype="Real"><StartValue>1.5</StartValue></Member><Member Name="On" Datatype="Bool" />`)),
 		xmlInput("b.xml", xmlBlockWith("Motor", `<Member Name="Count" Datatype="Int" Remanence="Retain"><StartValue>3</StartValue></Member>
-<Member Name="Axis" Datatype="Array[1..2] of &quot;Axis&quot;"><Sections><Section Name="None"><Member Name="Speed" Datatype="Real"><Subelement Path="2"><StartValue>2.5</StartValue></Subelement></Member></Section></Sections></Member>
+<Member Name="Axis" Datatype="Array[1..2] of &quot;Axis&quot;"><Sections><Section Name="None"><Member Name="Speed" Datatype="Real"><Subelement Path="2"><StartValue>2.5</StartValue></Subelement></Member><Member Name="On" Datatype="Bool" /></Section></Sections></Member>
 <Member Name="Name" Datatype="String[7]" /><Member Name="S" Datatype="Struct"><Member Name="A" Datatype="Bool" /><Member Name="B" Datatype="Bool" /><Member Name="C" Datatype="Array[0..1, 0..8] of Bool" /></Member>`, "")))
 	values := func(p *project.Project) (out []string) {
 		for v := range layout(t, p, "Motor", nil).Variables() {
@@ -669,17 +669,18 @@ func TestRestrictionsLeftOut(t *testing.T) {
 	use := func(in string) string {
 		return `<Member Name="M" Datatype="&quot;U&quot;"><Sections><Section Name="None">` + in + `</Section></Sections></Member>`
 	}
+	const a, b = `<Member Name="a" Datatype="Int" />`, `<Member Name="b" Datatype="&quot;V&quot;" />`
 	element := func(in string) string {
 		return `<Member Name="N" Datatype="Array[0..1] of Int"><Subelement Path="1">` + in + `</Subelement></Member>`
 	}
 	for name, test := range map[string]struct{ member, at, text string }{
-		"a use of a type":      {use(`<Member Name="a" Datatype="Int">` + list("ExternalWritable", "false") + `</Member>`), "M.a", "only here: ExternalWritable := 'false'"},
-		"a type in it":         {use(`<Member Name="b" Datatype="&quot;V&quot;"><Sections><Section Name="None"><Member Name="c" Datatype="Int">` + list("ExternalAccessible", "false") + `</Member></Section></Sections></Member>`), "M.b.c", "only here: ExternalAccessible := 'false'"},
+		"a use of a type":      {use(`<Member Name="a" Datatype="Int">` + list("ExternalWritable", "false") + `</Member>` + b), "M.a", "only here: ExternalWritable := 'false'"},
+		"a type in it":         {use(a + `<Member Name="b" Datatype="&quot;V&quot;"><Sections><Section Name="None"><Member Name="c" Datatype="Int">` + list("ExternalAccessible", "false") + `</Member></Section></Sections></Member>`), "M.b.c", "only here: ExternalAccessible := 'false'"},
 		"one element":          {element(list("ExternalWritable", "false")), "N", "only here: ExternalWritable := 'false'"},
 		"read only for a user": {element(list("UserReadOnly", "true")), "N", "only here: UserReadOnly := 'true'"},
-		"the default of a use": {use(`<Member Name="a" Datatype="Int">` + list("ExternalWritable", "true") + `</Member>`), "", ""},
+		"the default of a use": {use(`<Member Name="a" Datatype="Int">` + list("ExternalWritable", "true") + `</Member>` + b), "", ""},
 		"the default of one":   {element(list("ExternalWritable", "true")), "", ""},
-		"an offset":            {use(`<Member Name="a" Datatype="Int">` + list("Offset", "16") + `</Member>`), "", ""},
+		"an offset":            {use(`<Member Name="a" Datatype="Int">` + list("Offset", "16") + `</Member>` + b), "", ""},
 		"a member has its own": {`<Member Name="N" Datatype="Int">` + list("ExternalWritable", "false") + `</Member>`, "", ""},
 	} {
 		p := read(t, test.member)

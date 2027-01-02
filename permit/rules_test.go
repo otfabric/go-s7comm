@@ -107,7 +107,7 @@ func TestBothRefuse(t *testing.T) {
 		"an element":                   {from: row, to: with(row, `<Subelement Path="0">`+no("ExternalWritable", "false")+`</Subelement>`), want: "not understood"},
 		"the use of a type":            {from: limits, to: with(limits, no("ExternalWritable", "false")), name: "Tank.Limits.High", want: "Tank.Limits: it has"},
 		"a member of a type":           {from: high, to: with(high, no("ExternalWritable", "false")), name: "Tank.Limits.High", want: "Tank.Limits.High: it has"},
-		"a member where it is used":    {from: limits, to: with(limits, `<Sections><Section Name="None"><Member Name="High" Datatype="Real" ExternalWritable="false" /></Section></Sections>`), want: "not understood"},
+		"a member where it is used":    {from: limits, to: with(limits, `<Sections><Section Name="None"><Member Name="High" Datatype="Real" ExternalWritable="false" /><Member Name="Low" Datatype="Real" /><Member Name="Checked" Datatype="Bool" /></Section></Sections>`), want: "only here: ExternalWritable := 'false'"},
 		"a type":                       {from: theType, to: theType + "<IsWriteProtectedInAS>true</IsWriteProtectedInAS>", name: "Tank.Limits.High", want: "its type UT_Limits: it has IsWriteProtectedInAS"},
 		"the data block":               {from: tank, to: tank + "<IsWriteProtectedInAS>true</IsWriteProtectedInAS>", want: "the data block Tank: it has IsWriteProtectedInAS := true"},
 		"the data block, only loaded":  {from: tank, to: tank + "<IsOnlyStoredInLoadMemory>true</IsOnlyStoredInLoadMemory>", want: "the data block Tank: it has IsOnlyStoredInLoadMemory"},
