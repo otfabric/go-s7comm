@@ -197,7 +197,7 @@ func (g *generator) stale(b *block) string {
 
 // follow goes from a data block to one value in it, and adds up where that lies.
 func (g *generator) follow(b *block, steps []marker.Step) (target, string) {
-	way, why := marker.Follow(g.p, b.decl, b.typ, steps, &b.decl.Members[len(b.decl.Members)-1])
+	way, why := marker.Follow(g.p, b.decl, b.typ, steps, marker.Reserved(b.decl)...)
 	if why != "" {
 		return target{}, why
 	}

@@ -118,6 +118,9 @@ func Unexplained(p *project.Project, b *project.DataBlock) string {
 // What was left out has no name either, but it is a thing of its own.
 func ofFile(i project.Issue) bool { return i.In == "" && i.Reason == project.ReasonAttribute }
 
+// NoBlock is the reason of Find for a name that no data block and no PLC tag has.
+const NoBlock = "the project has no such data block"
+
 // Find returns the data block of a value with a full name, and the steps from there.
 func Find(p *project.Project, name string) (*project.DataBlock, []Step, string) {
 	steps, ok := Split(name)
@@ -129,7 +132,7 @@ func Find(p *project.Project, name string) (*project.DataBlock, []Step, string) 
 		if p.Tag(*steps[0].Name) != nil {
 			return nil, nil, "a PLC tag: only values of data blocks can be written"
 		}
-		return nil, nil, "the project has no such data block"
+		return nil, nil, NoBlock
 	}
 	return b, steps[1:], ""
 }
