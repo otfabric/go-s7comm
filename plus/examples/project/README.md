@@ -46,7 +46,7 @@ Together this is a best-effort consistency check, and no atomic guarantee.
 |---|---|
 | Global data blocks with optimized or standard access, also of a user type | Know-how protection: the export can lack members |
 | Structures and user types, also in arrays | Data blocks of a function block, of a type of the system or of an array; members of a type of the system, such as timers and counters |
-| Single values and elements; whole arrays that `plus` reads | Members that are a `DTL` or a named value type |
+| Single values and elements; whole arrays of them | A structure as a whole, whose members are not compared then; members that are a `DTL` or a named value type |
 
 The program writes texts of the CPU in quotation marks, with line breaks and control characters written out. When a variable has no value, it writes the values that came and ends with an error for each that did not.
 

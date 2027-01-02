@@ -414,9 +414,10 @@ func Value[T any](r Result) (T, error) {
 // name the elements to save that.
 //
 // After the values, Read asks the CPU for the names and types of these
-// variables again, and compares them with what Browse found. That takes two
-// more requests for each data block and one for each type. An area has a type and
-// nothing else that could be another one, so it takes one. A value whose
+// variables again, and compares them with what Browse found. That takes one
+// more request for each data block, one for the types of up to 20 of them, and one for
+// each type on the way. An area has a type and nothing else that could be another one,
+// so it takes one. A value whose
 // description is not the same any more, is not there or is not understood, is
 // dropped, with ErrStale. A CPU that refuses one block or one type is asked for all of
 // them in one reply, as Browse does: once in a call for each of the two, and then by its
