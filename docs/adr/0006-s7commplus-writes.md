@@ -1,6 +1,6 @@
 # ADR 0006: Writes by name in module plus
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2027-01-02), with the [dependency on the root module](#dependency-on-the-root-module)
 - Date: 2027-01-02. Revised the same day after the maintainer's review: [what was decided](#decisions-of-the-maintainer-2027-01-02)
 
 ## Context
@@ -9,7 +9,7 @@ Module `plus` opens a session over TLS, browses, and reads values of data blocks
 
 **It decides nothing about a login.** That has [a record of its own](0007-s7commplus-login.md). A CPU that wants one before it takes a write goes on refusing, and `plus` offers no way around it.
 
-[ADR 0004](0004-writes-from-generated-code.md) has the rules for writes over classic S7comm. They hold here too. Where this record is weaker, [it says so](#where-this-is-weaker-than-adr-0004). No code of it exists.
+[ADR 0004](0004-writes-from-generated-code.md) has the rules for writes over classic S7comm. They hold here too. Where this record is weaker, [it says so](#where-this-is-weaker-than-adr-0004). Its codec was made first, and a test keeps every product package from using it until the rest is there.
 
 ### Decisions of the maintainer, 2027-01-02
 
@@ -342,9 +342,14 @@ A write is no safety function and replaces no interlock. That it is eligible doe
 - **`Session.Write`, or an option `AllowWrites`.** One switch for everything, and no place for the list, the function and the memory.
 - **Only direct members of a data block,** as *monindo*, because the checksum of deeper ones has fewer sources. The checksum is no safeguard here, so it is no reason either.
 
-## Question for the maintainer
+## Dependency on the root module
 
-**May module `plus` need the root module, for its package `plus/write`?** It changes ADR 0002, point 5. Proposal: yes. The other way that keeps the classification out of the hands of a program is a third module, with an internal package between two versions. It is right if `plus` for readers has to stay without any link to the classic packages in its go.mod.
+**Decided by the maintainer on 2027-01-02: module `plus` may need the root module, for its package `plus/write`.** It changes ADR 0002, point 5. Two implementations of one set of safeguards would be worse than the dependency. Two conditions come with it:
+
+- **One direction only.** The root module never imports `plus`, and nothing in it is there only to serve a detail of S7commPlus.
+- **The versions stay independent.** `plus` names a released version of the root module, without a `replace` in the committed `go.mod`. A release of one does not force one of the other.
+
+The other way that keeps the classification out of the hands of a program was a third module, with an internal package between two versions.
 
 ## Consequences
 
