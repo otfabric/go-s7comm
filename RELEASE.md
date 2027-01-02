@@ -23,14 +23,14 @@ Everything here is offline. Nothing in this release was validated with a physica
 - **`gen` made writes for a data block that another file of the export contradicts.** Package `project` leaves out what is no global data block. So an instance data block, an array data block or another object with the same name or number was ignored, also when it was one of a safety program (`F_DB`). The same for a type that was left out and has the name of one in the data block. Such a data block is refused for writes now, with the reason. Affected: v0.29.0 to v0.34.0, `gen.Generate` with `Options.Writable`.
   - Who notices: a program that gives `project.Read` files of two controllers, or old files beside new ones. One export of one controller has no such thing. Functions, function blocks and organisation blocks have numbers of their own, so only their names count.
   - Migration: read the files of one controller, exported at one moment. Reading, and code that only reads, works as before, with the issue in the list.
-- A long list of values to write took a time that grew with the list times the members of the data block: 18 seconds for 2,000 values of 50,000 members. Now it is below one second, in `gen` and `permit`.
+- `gen.Generate` with a long `Options.Writable` took a time that grew with the list times the members of the data block. 2,000 values of 32,000 members took 2.3 seconds on one machine, and take 0.3 seconds now.
 
 ### Changed
 
 - **`project` compares the members that a use of a type lists in an XML export with the type.** When the names, types, dimensions, order or number of them differ, one of the two files is older, and a restriction can be missing. That is an issue now (`ReasonOtherType`), in `Project.Issues`. So are members listed for what is no PLC data type. Reading goes on; `gen` refuses to write to such a data block. All 24 lists in the exports of real projects in this repository agree with their types.
   - Who notices: a program that takes an empty `Project.Issues` as a condition, and one that generates writes from files that do not belong together.
 - **`gen` refuses `BindingMarker` as a value to write,** in any spelling, as it refuses `LayoutMarker`. This is a direct member of the data block with that name, which is the marker for writes by name from now on.
-- The rules of `gen` for values to write moved to an internal package, which `permit` uses as well. But for that name and what is above, the code that `gen` writes, its errors and its markers are the same: kept code, tests and some 117,000 answers from before and after were compared.
+- The rules of `gen` for values to write moved to an internal package, which `permit` uses as well. But for that name and what is above, the code that `gen` writes, its errors and its markers are the same: kept code, tests and some 117,000 answers from before and after were compared, for files that agree with each other.
 
 ---
 

@@ -76,12 +76,13 @@ func (r *reader) differs(of, listed []Member) string {
 	return ""
 }
 
+// sameType compares two types. A structure has no name.
 func (r *reader) sameType(of, listed *Type) bool {
-	if len(of.Dimensions) != len(listed.Dimensions) || (of.Kind == KindStruct) != (listed.Kind == KindStruct) || fold(of.Name) != fold(listed.Name) {
+	if len(of.Dimensions) != len(listed.Dimensions) || fold(of.Name) != fold(listed.Name) {
 		return false
 	}
 	for i, d := range listed.Dimensions {
-		if d != of.Dimensions[i] && r.p.limits(d) != of.Dimensions[i] {
+		if r.p.limits(d) != of.Dimensions[i] {
 			return false
 		}
 	}

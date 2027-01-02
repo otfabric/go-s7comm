@@ -145,7 +145,7 @@ func open(export []project.Input) (*reader, error) {
 	}
 	r := &reader{p: p, names: marker.NewNames(p), policy: marker.NewPolicy(p), ways: marker.NewWays(p), instances: map[string]bool{}}
 	for _, i := range p.Issues {
-		if i.In == "" && i.Reason == project.ReasonLeftOut {
+		if i.Reason == project.ReasonLeftOut {
 			r.instances[marker.Fold(i.Text)] = true
 		}
 	}

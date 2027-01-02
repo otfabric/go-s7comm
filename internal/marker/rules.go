@@ -111,7 +111,7 @@ func Namespaced(p *project.Project, b *project.DataBlock) string {
 }
 
 func namespaced(as []project.Attribute) bool {
-	return slices.ContainsFunc(as, func(a project.Attribute) bool { return Fold(a.Name) == "namespace" && a.Value != "" })
+	return slices.ContainsFunc(as, func(a project.Attribute) bool { return Fold(a.Name) == "namespace" }) // package project leaves out an empty one
 }
 
 // typesIn returns the names of the PLC data types and named value types in a data block.

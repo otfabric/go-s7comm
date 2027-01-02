@@ -77,7 +77,7 @@ func TestUses(t *testing.T) {
 	for _, test := range []struct {
 		listed string
 		want   int
-	}{{d, 0}, {strings.Replace(d, "0..NO", "0..7", 1), 1}, {strings.Replace(d, "[NO]", "[7]", 1), 1}, {strings.Replace(d, "[NO]", "", 1), 1}} {
+	}{{d, 0}, {strings.Replace(d, "0..NO", "0..7", 1), 1}, {strings.Replace(d, "[NO]", "[7]", 1), 1}, {strings.Replace(d, "[NO]", "", 1), 1}, {strings.Replace(d, "[NO]", "[OTHER]", 1), 1}, {strings.Replace(d, "0..NO", "0..OTHER", 1), 1}} {
 		p := read(t, xmlInput("d.xml", xmlType("D", d)+xmlBlock(member("m", "&quot;D&quot;", listed(test.listed)))))
 		n := 0
 		for _, i := range p.Issues {
@@ -89,7 +89,16 @@ func TestUses(t *testing.T) {
 			t.Errorf("%s: %v", test.listed, p.Issues)
 		}
 	}
-	// A list for a named value type, which has no members.
+	// A constant with a value that no string can have.
+	p = read(t, xmlInput("d.xml", xmlTags("T", xmlConstant("HUGE", "Int", "300"))+xmlType("D", member("e", "String[HUGE]", ""))+xmlBlock(member("m", "&quot;D&quot;", listed(member("e", "String[HUGE]", ""))))))
+	if got := issues(p); !slices.Equal(got, []string{"D e: constant: String[HUGE]"}) {
+		t.Errorf("%q", got)
+	}
+	// A list for a named value type, which has no members, also in the list of another type.
+	p = read(t, text("TYPE N : Int ( A := 1 ); END_TYPE"), xmlInput("b.xml", xmlType("D", member("n", "&quot;N&quot;", ""))+xmlBlock(member("m", "&quot;D&quot;", listed(member("n", "&quot;N&quot;", listed(member("x", "Int", ""))))))))
+	if got := issues(p); !slices.Equal(got, []string{"B m.n: left-out: Sections, which only a PLC data type has"}) {
+		t.Errorf("%q", got)
+	}
 	p = read(t, text("TYPE N : Int ( A := 1 ); END_TYPE"), xmlInput("b.xml", xmlBlock(member("m", "&quot;N&quot;", listed(member("x", "Int", ""))))))
 	if got := issues(p); !slices.Equal(got, []string{"B m: left-out: Sections, which only a PLC data type has"}) {
 		t.Errorf("%q", got)
