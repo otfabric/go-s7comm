@@ -10,6 +10,7 @@ import (
 	"flag"
 	"go/ast"
 	"go/build"
+	"go/build/constraint"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -582,4 +583,36 @@ func FuzzGenerate(f *testing.F) {
 			t.Fatalf("another output for the same project: %v", err)
 		}
 	})
+}
+
+// The name of a file says nothing to Go: a line of a comment that begins with +build would
+// leave the code out of a build, without an error.
+func TestSourceNameIsNoConstraint(t *testing.T) {
+	const block = "DATA_BLOCK B STRUCT a : Int; END_STRUCT; END_DATA_BLOCK"
+	for name, want := range map[string]string{
+		"+build ignore.db":   `//	"+build ignore.db", SHA-256 `,
+		" +build ignore.db":  `//	" +build ignore.db", SHA-256 `,
+		"+plant.db":          `//	"+plant.db", SHA-256 `,
+		"go:build ignore.db": "//	go:build ignore.db, SHA-256 ",
+		"a +build ignore.db": "//	a +build ignore.db, SHA-256 ",
+		"generate echo x.db": "//	generate echo x.db, SHA-256 ",
+	} {
+		p := read(t, []project.Input{{Name: name, Data: []byte(block)}})
+		source := string(generate(t, p, nil, gen.Options{}).Source)
+		if !strings.Contains(source, "\n"+want) {
+			t.Errorf("%q: no line %q in\n%s", name, want, source)
+		}
+		m := &project.Manifest{Name: name, Source: name}
+		with := string(generate(t, p, m, gen.Options{}).Source)
+		if !strings.Contains(with, strings.TrimSuffix(want, "SHA-256 ")+"a manifest: ") {
+			t.Errorf("%q: another line for the manifest in\n%s", name, with)
+		}
+		for _, text := range []string{source, with} {
+			for line := range strings.Lines(text) {
+				if line = strings.TrimSpace(line); constraint.IsGoBuild(line) || constraint.IsPlusBuild(line) {
+					t.Errorf("%q: %s", name, line)
+				}
+			}
+		}
+	}
 }
