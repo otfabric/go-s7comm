@@ -36,7 +36,7 @@ Also: `Session` keeps reading only, the `Writer` is separate, each write has its
 | *OpenPEData* | [OpenPEData](https://github.com/factorybyte64/OpenPEData) `81d958b` |
 | *monindo* | [s7comm-java-server](https://github.com/monindo/s7comm-java-server) and [-client](https://github.com/monindo/s7comm-java-client) v0.2.2, AGPL |
 
-They were read for facts. Nothing is copied from them, except data under MIT with its licence, as in the tests of `plus` today.
+They were read for facts. Nothing is copied from them, except data under MIT with its licence, as in the tests of `plus` today, and six published checksums with their names, from *node-red* (LGPL) and *OpenPEData* (MPL), that one test compares with.
 
 ### What is known about a write
 
@@ -69,7 +69,7 @@ So: a write can be refused for one value while its neighbour is written. **The o
 
 How the checksum is made has two steps:
 
-1. For each member: a CRC-32 (polynomial `0xF4ACFB13`) over name, type and bounds, where some numbers of types are mapped to others first, such as that of Bool, 40, to 1. Without that, 105 of the 123 below agree. The CPU sends it with the types. **For this record it was computed for all 123 different members in the recorded replies of the CPU 1512C-1 PN that the tests of `plus` hold, and all 123 agree.**
+1. For each member: a CRC-32 (polynomial `0xF4ACFB13`) over name, type and bounds, where some numbers of types are mapped to others first, such as that of Bool, 40, to 1. Without that, 105 of the 123 below agree. The numbers for the types 200 and 201 (OPC UA, 4 members) are in no source: they follow from these recordings, and are the only ones that fit. The CPU sends it with the types. **For this record it was computed for all 123 different members in the recorded replies of the CPU 1512C-1 PN that the tests of `plus` hold, and all 123 agree.**
 2. For the address: the same CRC over the values of step 1 along the path, with `0x89` between them. **Not recorded.** *node-red* and *OpenPEData* agree, and their test values came out the same here. *monindo* has it for direct members of a data block only. The knowledge goes back to one project, HarpoS7 (MIT).
 
 It sees another name and another type. It does not see the name of the data block, another upper bound, another length of a text, or other contents of a structure.
@@ -134,7 +134,7 @@ They find mistakes in this code. They share their sources, so that both agree sa
 
 11. **One `Writer` does one write after the other,** from step 3 to the end. A value without an outcome is refused before the program is asked, and again when it is this write's turn: two calls for one value cannot both be sent when the first one is lost. `authorize` runs before the turn and without a lock, so it may use the `Writer`. When it panics, the panic goes on to the caller, and nothing was sent.
 
-    **An authorization is for now, and does not wait for ever.** It is void when, since it was given, another write of this value was sent, or `Resolve` was called for it, or it then waited more than 10 seconds for its turn, as in `typed`. Then the write is `not-sent` with `ErrNotAuthorized`, and the program can ask anew. So an older value cannot overtake a newer one in the queue, and a write that was authorized before a loss is not sent after it.
+    **An authorization is for now, and does not wait for ever.** It is void when, since the function was asked, another write of this value was sent or tried, or `Resolve` was called for it, or when the write then waited more than 10 seconds for its turn, as in `typed`. Then the write is `not-sent` with `ErrNotAuthorized` and `ErrAuthorizationExpired`, and the program can ask anew. So an older value cannot overtake a newer one in the queue, and a write that was authorized before a loss is not sent after it.
 
     A write uses the session that the `Writer` had when `Write` was called, and no other one. `Attach` and `Resolve` during a write change nothing for it: if it ends without an outcome, its value is unresolved.
 
