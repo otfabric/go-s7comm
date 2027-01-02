@@ -82,6 +82,18 @@ Packages `gen` and `typed`:
 - **No batch.** Each `Read` is a call of its own; `Client.ReadItems` puts several places into one request. Each `Write` takes three requests, so it is for set points and commands, and not for fast control.
 - **Evidence of reads.** The 533 values of the 25 data blocks with a layout that the kept code has are read from Snap7's server, from python-snap7's and from our own. The servers hold bytes and know no types, so this shows places and decoding, and not what a CPU does. No controller took part.
 
+## Permissions to write by name
+
+Package `permit`:
+
+- **It is offline, and nothing writes with it yet.** It was tried with files only: some written by hand, and the exports of two real projects. No physical controller took part.
+- **It believes the export.** An export is a text that everybody can edit, and nothing in it proves that TIA Portal wrote it. Who wants to get round the rules can write a false one. Nobody gets there by mistake, by a default or by an argument.
+- **It sees what it is given.** What a file says that was left out is not seen. A type that is missing refuses the data blocks that use it.
+- **The fingerprint and the list protect only when they are in the source of the program.** Read from a configuration, or taken from the error, they protect nothing, and the package cannot tell.
+- **The marker is made against accidents.** It is no signature, it identifies no controller, and a download can keep the old one, as for [generated code](#generated-code). So can a person who does not renew it.
+- **A data block with something in it that is not understood is refused as a whole,** also for its other values: one with an `IEC_TIMER`, `TON_TIME`, `IEC_COUNTER` or `Variant`, for example. So is one with a named value type, because the reader knows those from source files only.
+- **Names and types say nothing about meaning.** A speed that is in percent now has the same name and type.
+
 ## Simulated controller
 
 Package `twin`:

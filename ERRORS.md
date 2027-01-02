@@ -250,6 +250,17 @@ What is well formed and not understood is no error. It is in `Project.Issues`, a
 
 An error of the client comes out of `typed.ReadOnly.Read` wrapped, with the name of the value before it.
 
+### Permissions to write by name (`permit`)
+
+`permit.Read` returns no `Permit` with an error, and `permit.Marker` no values. The text has every reason. Files that are no export give an error of package `project`, wrapped.
+
+| Sentinel | Meaning |
+|---|---|
+| `permit.ErrNotWritable` | A value of the list cannot be written, the list is empty, a file is no export in XML, or a data block has no marker or a stale one. The text has the start values to enter when only they are wrong |
+| `permit.ErrFingerprint` | `Read`: nothing else is wrong, and the program has no fingerprint or another one. The text has the right one. It is for a person who looks at what changed, and not for the program |
+
+The two never come together.
+
 ### Simulated controller (`twin`)
 
 `twin.New` returns no twin with an error. It also returns the errors of `Project.Layout`, for a manifest that does not fit the project, and those of `server`.

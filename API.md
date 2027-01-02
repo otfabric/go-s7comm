@@ -32,6 +32,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - [server](#server)
 - [project](#project)
 - [gen and typed](#gen-and-typed)
+- [permit](#permit)
 - [twin](#twin)
 - [Related docs](#related-docs)
 
@@ -45,6 +46,7 @@ Error and result semantics (when to use `errors.As` / `ReadResult.Status`, CLI e
 - **project** — Offline reader for data blocks, user-defined types and tag tables from TIA Portal exports
 - **gen** — Offline generator of Go types and typed names from a project
 - **typed** — What generated code uses: `ReadOnly[T]` to read a value, `Writable[T]` to write one that was listed
+- **permit** — Offline: which values of data blocks a program may write by name, from an export
 - **twin** — A simulated controller made from a project, for tests
 - **interop** — Not a library API. Build-tagged test package (`go test -tags=interop ./interop/...`) for s7comm-interop dual-server black-box tests
 
@@ -1349,6 +1351,49 @@ LayoutMarker : Array[0..4] of DWord;
 - **Only that `Writer` remembers.** Another one, also a new one for the same client, writes the value; so do a program that was started again and the functions of `client`. Make one `Writer` for each controller and keep it. If your program must remember across a restart, store before each write that there is one.
 - **Between the last check and the write there is time.** S7comm has no request that does both. A project that is loaded in that moment is not seen.
 - **A marker that nobody renewed is not seen either**, when the length stays the same, also after a change that only forbids writes: see [LIMITATIONS.md](LIMITATIONS.md#generated-code).
+
+## permit
+
+```go
+import "github.com/otfabric/go-s7comm/permit"
+```
+
+`permit` decides from an export of TIA Portal in XML which values of data blocks a program may write by name (ADR 0006). It reads files, and has no connection and no way to write. What it gives is for a package that writes by name, which has to compare it with the controller before each write. There is no such package yet.
+
+```go
+p, err := permit.Read(fingerprint, []string{"Mixer.Speed", "Mixer.Valve[1].Open"}, files...)
+```
+
+| Function | What it does |
+|---|---|
+| `Read(fingerprint, names, export...)` | Gives a `Permit`, or an error and nothing. One name that cannot be written refuses the whole list, and the error has every reason |
+| `Marker(block, export...)` | The five start values for the member `BindingMarker` of a data block. None for a data block that `Read` refuses for another reason |
+| `MarkerName` | `BindingMarker` |
+| `(*Permit).Find(name)` | The value with a full name. Upper and lower case, quotation marks and blanks in an index make no difference |
+| `(*Permit).Values()`, `.Blocks()` | The values, and the data blocks that have them, sorted by name |
+| `Value` | `Name`, `Block`, `Place`, `Type`, and `Way`: the members and indexes that lead to it |
+| `Block` | `Name`, `Number`, `Optimized`, `Marker`, and `Members` |
+| `Member` | `Name`, `Kind`, `Type`, `Length`, `Dimensions`, and `Members` of a structure. A type is there once: compare each `Member` once, because types can use each other more often than anybody can count |
+
+A `Permit` has no exported field, and nothing fills one in but `Read`. Its zero value and nil permit nothing. It does not change, and several goroutines can use it.
+
+**What can be listed** is what package `gen` can write, by [the same rules](#writes-from-generated-code) from the same code: one value of type Bool, an integer, a bit string, Real, LReal, Time or LTime, that nothing restricts, in a data block whose `ProgrammingLanguage` is `DB` and of which everything was understood. No argument states any of this. Different from `gen`:
+
+- data blocks with optimized access too, because nothing here needs an offset;
+- **every file has to be an export in XML,** also those with the types. A source file (`.db`, `.udt`) is refused;
+- another marker, in another member. Neither `BindingMarker` nor `LayoutMarker` can be listed.
+
+**The marker.** A data block with values to write has this direct member, anywhere in it:
+
+```text
+BindingMarker : Array[0..4] of DWord;
+```
+
+`Marker` returns its start values, and the error of `Read` has them when those in the export are not right. Add the member first, with `ExternalWritable` off, and export the data block again: the values depend on where the member is. They stand for the names, types, order, limits and lengths of the data block, for its number and access, and for the restrictions and the classification. Start values and comments change nothing. The marker is made against accidents and is no signature. A new one in the project stops no older program before it is in the controller, and a download can keep the old one: [Commissioning](docs/adr/0004-writes-from-generated-code.md#commissioning) has the steps.
+
+**The fingerprint** stands for the list and for the markers of its data blocks. Read without one, or with another one, gives `ErrFingerprint` with the right one, when nothing else is wrong. Somebody looks at the list and the export, and then writes it into the source of the program. So another export beside the program stops it, and does not give it other permissions. **The fingerprint and the names belong in the source, and not in a configuration.** A program that reads them from a file, or takes the fingerprint from the error, has no safeguard any more, and `Read` cannot see that.
+
+The [documentation of the package](docs/api/permit.md) has the exact text of each digest. What all of this cannot show is in [LIMITATIONS.md](LIMITATIONS.md#permissions-to-write-by-name).
 
 ## twin
 

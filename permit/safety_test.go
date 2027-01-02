@@ -65,17 +65,17 @@ func TestNothingToFillIn(t *testing.T) {
 	}
 
 	// A real one, written out and read again, is an empty one.
-	real := read(t, []string{"Mixer.Speed"}, line(t))
-	b, err := json.Marshal(real)
-	if err != nil || string(b) != "{}" {
+	var real any = read(t, []string{"Mixer.Speed"}, line(t))
+	b, err := json.Marshal([]any{real})
+	if err != nil || string(b) != "[{}]" {
 		t.Errorf("JSON: %s, %v", b, err)
 	}
-	for _, text := range []string{string(b), `{"values": [{"name": "Mixer.Speed"}], "Values": [{}], "index": {"5:mixer5:speed": 0}, "blocks": [{}]}`} {
-		var p permit.Permit
-		if err := json.Unmarshal([]byte(text), &p); err != nil {
+	for _, text := range []string{`{}`, `{"values": [{"name": "Mixer.Speed"}], "Values": [{}], "index": {"5:mixer5:speed": 0}, "blocks": [{}]}`} {
+		var in struct{ Permit *permit.Permit }
+		if err := json.Unmarshal([]byte(`{"Permit": `+text+`}`), &in); err != nil || in.Permit == nil {
 			t.Error(err)
 		}
-		permitsNothing(t, "JSON", &p)
+		permitsNothing(t, "JSON", in.Permit)
 	}
 	if err := gob.NewEncoder(new(bytes.Buffer)).Encode(real); err == nil {
 		t.Error("gob writes it")

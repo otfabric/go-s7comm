@@ -96,6 +96,16 @@ The grammar of XML exports is generated from Siemens' schemas. `TestGrammarIsRea
 - **What cannot be written.** `TestNotWritable`, `TestRestrictions` (at each level: value, structure, array, type, type of a type, data block), `TestSafety` (a safety block, another language, no word about it, a source file), `TestNotUnderstood`, `TestMarker`; `TestPolicy` has revisions that change a restriction and no offset, and `TestRestrictionNeverDropped` (`project`) every place of an XML export where one can be, with the data block or type that the issue has to name; `TestNotUnderstoodInTypes` has an issue in each type below a data block; `FuzzWritable` looks for a name that gets around them.
 - **Writes** (`typed/write_test.go`, `internal/gentest`). The connection of the client counts the Write Var jobs: a refused write has none, every other one has one. After each write every other bit of the data block is compared. `TestRestrictionRevision` has a program from before a restriction came. `TestWriteEvidence` has the evidence that is right, stale, missing or contradictory; `TestSameLengthRevision` has two revisions of a project with data blocks of one length; `TestWriteLimitationControllerKeptItsMarker` states a limit: the project has a new marker, the controller kept the old one, and a program from before writes; `TestWriteWithoutLength` has the right marker and a controller that does not tell the length; `TestWriteUnknown` loses the answer, and `TestNewWriterForgets` shows which `Writer` knows of it. `TestSnapInteropGeneratedWrites` writes to Snap7 and python-snap7, in CI on amd64 and arm64.
 
+## Permissions to write by name
+
+`permit/`:
+
+- **One set of rules.** `TestBothRefuse` gives the same changed data block to `gen` and to `permit`, each with the right marker when there can be one, and wants the same reason in the same words.
+- **The digests** are those of a second program, `permit/testdata/reference.py`, which was written from their description ([permit/testdata](permit/testdata/README.md)). The test reads its results and runs no Python. `TestReference` also fails when the files changed and the program was not run again.
+- **What changes a marker** and a fingerprint, and what does not: `TestMarkerChanges`. `TestTwoMarkers` has both markers, each in the place of the other one.
+- **Nothing can be stated.** `TestNothingToFillIn` and `TestExported` look at the types and functions of the package, and `TestFingerprint` at who is shown a fingerprint.
+- **Hostile exports**: `TestHostile`, `FuzzName`, `FuzzExport`. Exports of real projects: `TestPublicExports`.
+
 ## Simulated controller
 
 `twin/`:
@@ -202,7 +212,7 @@ With managed servers and no Docker, the suite skips (`interop/harness.go`), unle
 
 ## Fuzzing
 
-Fuzz targets live in `wire/`, `client/`, `model/codec/`, `server/`, `project/`, `gen/` and `internal/capture/`, next to the decoders and encoders. Encoder targets check that every input is either refused with `ErrOutOfRange` or encoded with exactly its fields and consistent lengths. `make fuzz` discovers them; do not list them by name. Every new decoder of untrusted input gets a target.
+Fuzz targets live in `wire/`, `client/`, `model/codec/`, `server/`, `project/`, `gen/`, `permit/` and `internal/capture/`, next to the decoders and encoders. Encoder targets check that every input is either refused with `ErrOutOfRange` or encoded with exactly its fields and consistent lengths. `make fuzz` discovers them; do not list them by name. Every new decoder of untrusted input gets a target.
 
 A decoder target asserts what an accepted input means, not only that decoding returns: the result holds the fields of the input; every slice it returns is a view of the input, inside it and without capacity beyond its length; where an encoder exists, the result encodes to an answer that decodes to the same result; the input cut by one octet is refused; and a refusal returns nothing. The targets take seeds from the recorded traffic in `testdata/captures`. In `client`, one target feeds SZL list data to the client's record decoders, and one runs the calls that collect a user data answer against an in-memory peer that grants any PDU size and repeats a fuzzed packet: the result of a call stays within the limits of [SECURITY.md](SECURITY.md#limits-on-what-a-peer-can-send).
 
