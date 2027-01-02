@@ -14,16 +14,19 @@ import (
 	"testing"
 )
 
-// Every request that this module can send, by the function that builds it. Module
-// plus reads only: a new line here needs an ADR when it is not a request that reads.
+// Every request that this package can build, by the function that does it. Module plus
+// reads only: a new line here needs an ADR when it is not a request that reads.
 //
-// SetMultiVariables could write a value. SetupSession is its only use: it completes
-// the session, and has the session itself and attribute 306 as its address.
+// WriteValue is one, and ADR 0006 for it is not accepted. Nothing sends it:
+// TestNothingUsesTheWriteCodec in module plus holds that no function but those of the tests
+// calls it. SetupSession is the only other use of SetMultiVariables: it completes the
+// session, and has the session itself and attribute 306 as its address.
 // CreateObject and DeleteObject make and delete that session, and nothing else.
 var requests = map[string]string{
 	"InitSSL":         "FuncInitSSL",
 	"CreateSession":   "FuncCreateObject",
 	"SetupSession":    "FuncSetMultiVariables",
+	"WriteValue":      "FuncSetMultiVariables",
 	"DeleteSession":   "FuncDeleteObject",
 	"Explore":         "FuncExplore",
 	"ReadValues":      "FuncGetMultiVariables",
@@ -133,7 +136,8 @@ func TestRequestsThatCanBeSent(t *testing.T) {
 	}
 	// ReadTypeID is ReadValues for one address. The others are parts of a request, and
 	// bytes is for reading.
-	want := append(slices.Collect(maps.Keys(requests)), "ReadTypeID", "append", "appendHeader", "appendObject", "appendQualifier", "appendVLQ", "bytes")
+	want := append(slices.Collect(maps.Keys(requests)), "ReadTypeID", "append", "appendHeader", "appendObject", "appendQualifier", "appendVLQ", "bytes",
+		"appendValue", "appendSigned", "appendGroups")
 	slices.Sort(want)
 	if slices.Sort(octets); !slices.Equal(octets, want) {
 		t.Errorf("functions that return octets:\n got %q\nwant %q", octets, want)

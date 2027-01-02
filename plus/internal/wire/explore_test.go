@@ -233,7 +233,7 @@ func TestDecodeMember(t *testing.T) {
 			if err := got.Err; (err != nil) != (tt.problem != "") || err != nil && (!errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), tt.problem)) {
 				t.Errorf("Err is %v; want %q", err, tt.problem)
 			}
-			tt.want.ID, tt.want.BitFlags, tt.want.Err = 9, 0x88, got.Err
+			tt.want.ID, tt.want.Checksum, tt.want.BitFlags, tt.want.Err = 9, 0x44332211, 0x88, got.Err
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("\n got %+v\nwant %+v", got, tt.want)
 			}
@@ -260,7 +260,7 @@ func block(content string) string {
 func TestDecodeExplore(t *testing.T) {
 	a, b := member(5, 0x8AC0, "0000 0000"), member(1, 0x8AC0, "0200 0200")
 	want := []Object{{ID: 0x92000001, Class: 511, Names: []string{"A", "Ü"}, HasMembers: true, HasNames: true,
-		Members: []Member{{ID: 9, Type: 5, Flags: 0x8AC0, BitFlags: 0x88}, {ID: 9, Type: 1, Flags: 0x8AC0, BitFlags: 0x88}}}}
+		Members: []Member{{ID: 9, Checksum: 0x44332211, Type: 5, Flags: 0x8AC0, BitFlags: 0x88}, {ID: 9, Checksum: 0x44332211, Type: 1, Flags: 0x8AC0, BitFlags: 0x88}}}}
 	tests := []struct {
 		name, in string
 		want     []Object

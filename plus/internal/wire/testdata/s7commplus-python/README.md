@@ -14,6 +14,17 @@
 
 SHA-256 of `recordings.json`: `baae6ef4d3f6fafff020a482889aee6024d617fc7064a8cafbf7e3218f16b7f7`. Nothing was changed but the form: one line for each, without spaces.
 
+## Replies to writes
+
+`write-replies.json` has six replies to writes, with the number of values in the request. They are of the same CPU, project and commit, from `tests/test_s7_unit.py`, which says that the sessions were over TLS. SHA-256: `31afabcf8751299cf851c6a82899c9897e48b7c225cc8b4d34acdf0c3e588dc9`. The form is changed, and nothing else.
+
+| Name here | There |
+|---|---|
+| `good, good` to `bad, bad` | `CAPTURED_BATCHES`, whole |
+| `one value, refused` | `PARTIAL_ERROR_REPLY`, without the integrity id and the end |
+
+A bad value was a UInt for a Word or a USInt for a Byte. That project says that it read the members back: each good value was written, and no bad one. There is no whole reply to a request with one value, no request, and no reply that refuses a request as a whole.
+
 ## What they show, and what not
 
 - **That project made and published them.** Where they come from is known by its word only.
