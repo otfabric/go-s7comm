@@ -203,7 +203,7 @@ These give `ErrUnsupported`:
 - **Counters and timers**: the two areas with their tags. S7CommPlusDriver names both as not done yet, and we found no source that says how their values travel.
 - **As a whole**: a data block, and an area. Read their members by name.
 - **Types**: Pointer, Any, Variant, `Remote`, and parameters such as Timer, Counter or Block_DB. Also a structure with a member of such a type: read its other members by name.
-- **Names with a quotation mark in them**, which `Program.Variable` does not take, and a structure with such a member: read its other members by name.
+- **A structure with a member whose name has a quotation mark in it**: read its other members by name. Such a name itself cannot be given: that is an `ErrName`.
 
 **No value is converted from another type.** The type of the value in the reply has to be the one that belongs to the data type, an array must have the declared number of elements, a text its declared length, and what is no value of the type, such as a Bool of 2 or a month 13, is an `ErrValue`.
 

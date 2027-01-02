@@ -346,6 +346,11 @@ func TestPartsWithAQuotationMark(t *testing.T) {
 	if v, err := program.Variable("D1.s"); v != nil || !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "quotation mark") {
 		t.Errorf("%v, %v", v, err)
 	}
+	for _, name := range []string{`D1.q"`, `D1."q""`, `D1."q"".b`, `D1.s.a"`} { // nor can the name itself
+		if v, err := program.Variable(name); v != nil || !errors.Is(err, ErrName) {
+			t.Errorf("%s: %v, %v", name, v, err)
+		}
+	}
 	for _, name := range []string{"D1.s.a", "D1.t"} { // what is beside it has its parts
 		for _, part := range variables(t, program, name)[0].Parts() {
 			if again, err := program.Variable(part.Name()); err != nil || addressText(again) != addressText(part) {
