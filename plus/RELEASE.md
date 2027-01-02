@@ -2,6 +2,13 @@
 
 The tags of this module are `plus/vX.Y.Z`. It has its own version, independent of go-s7comm's.
 
+## v0.2.0
+
+**Date:** not released
+**Previous release:** v0.1.2
+
+- Internal only: the encoder for a write of one value, the decoder for its reply, and the checksum of a name. Only tests use them, and the module still reads only. A test holds that.
+
 ## v0.1.2
 
 **Date:** 2027-01-02

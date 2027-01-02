@@ -155,7 +155,7 @@ func decodeCase(kind string, in []byte) (result string, consumed int, err error)
 		e := explored{tree: tree{c: &c}}
 		var p []string
 		for _, m := range e.memberList() {
-			p = append(p, fmt.Sprintf("%d:%d:%d:%d", m.ID, m.Type, m.Flags, m.BitFlags))
+			p = append(p, fmt.Sprintf("%d:%d:%d:%d:%d", m.ID, m.Checksum, m.Type, m.Flags, m.BitFlags))
 		}
 		result = strings.Join(p, ";")
 	case "varnames":
@@ -265,20 +265,11 @@ func stricter(err error) bool {
 	return errors.Is(err, ErrProtectedFrame) || errors.Is(err, errShortHeader) || errors.Is(err, errEnd) || errors.Is(err, errOtherItem)
 }
 
-// wantText is the answer of a case without what this package does not keep:
-// the checksums of the members, and the time at which a type was changed.
+// wantText is the answer of a case without what this package does not keep: the time at
+// which a type was changed.
 func wantText(c corpusCase) string {
 	want := c.Expected.Result
-	switch c.Kind {
-	case "vartypes":
-		members := strings.Split(want, ";")
-		for i, m := range members {
-			if p := strings.Split(m, ":"); len(p) == 5 {
-				members[i] = strings.Join(slices.Delete(p, 1, 2), ":")
-			}
-		}
-		return strings.Join(members, ";")
-	case "typeobject":
+	if c.Kind == "typeobject" {
 		return want[:strings.LastIndex(want, ";")]
 	}
 	return want

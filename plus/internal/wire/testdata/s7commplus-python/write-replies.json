@@ -1,0 +1,8 @@
+{
+"one value, refused": {"values": 1, "payload": "908b90808083ca801301c082b19080c5edfffe00"},
+"good, bad": {"values": 2, "payload": "908b90808083ca801302c082b19080c5edfffe00814200000000"},
+"bad, good": {"values": 2, "payload": "908b90808083ca801301c082b19080c5edfffe00814a00000000"},
+"good, bad, good": {"values": 3, "payload": "908b90808083ca801302c082b19080c5edfffe00815200000000"},
+"bad, bad": {"values": 2, "payload": "908b90808083ca801301c082b19080c5edfffe02c082b19080c5edfffe00815e00000000"},
+"good, good": {"values": 2, "payload": "0000816400000000"}
+}

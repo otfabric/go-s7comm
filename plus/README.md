@@ -368,7 +368,7 @@ The implementations are not independent of each other. s7commplus-python, s7comm
 | Refusal to start TLS | One reply, of a CPU 1214C V4.2.2 without TLS, in the fixtures of s7commplus-lean. The tests here use a reply of the same form |
 | TLS inside COTP | Source of both lines; the test server. TLS itself is `crypto/tls`, version 1.3 only, with X25519 and P-256: clients report that CPUs reset a connection that offers other groups |
 | Creation of the session | What S7CommPlusDriver sends, without a client name and without a role. The test server accepts it, but does not look at what is in it |
-| Reply with the session, values, frames, reassembly | 2,286 of the 3,353 cases used here of the corpus of s7commplus-lean ([provenance](internal/wire/testdata/s7commplus-lean/README.md)); the test server |
+| Reply with the session, values, frames, reassembly | 2,286 of the 3,530 cases used here of the corpus of s7commplus-lean ([provenance](internal/wire/testdata/s7commplus-lean/README.md)); the test server |
 | Setup of the session, with the device name left empty | Source of the Python family, which says that CPUs refuse the name and that TIA Portal leaves it out as well. S7CommPlusDriver sends it. The test server accepts it |
 | Access level | One recorded request and two recorded replies, of sessions with a session key. That a session over TLS has the same: source of both lines. The test server accepts the request. [All of it](ACCESS.md) |
 | Closing the session | **The sources disagree.** See below |

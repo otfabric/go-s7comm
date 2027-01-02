@@ -106,7 +106,9 @@ type Object struct {
 
 // Member is a member of a type object, without its name.
 type Member struct {
-	ID       uint32
+	ID uint32
+	// Checksum is that of the name, the type and the bounds: MemberChecksum.
+	Checksum uint32
 	Type     byte
 	Flags    uint16
 	BitFlags byte
@@ -371,8 +373,7 @@ const (
 // decodeMember reads one member. The offsets in it, and the order of the two
 // numbers of each pair of offsets, are not settled, and are skipped.
 func decodeMember(c *cursor) Member {
-	m := Member{ID: c.le32()}
-	c.le32() // checksum of the symbol
+	m := Member{ID: c.le32(), Checksum: c.le32()}
 	m.Type, m.Flags, m.BitFlags = c.u8(), c.u16(), c.u8()
 	layout := m.Flags >> 12
 	if layout > layoutStructs && layout != layoutFB {
