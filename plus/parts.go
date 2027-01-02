@@ -167,8 +167,9 @@ func moment(members Structure) (time.Time, error) {
 		return time.Time{}, badMoment(members)
 	}
 	t := time.Date(int(year), month, day, hour, minute, second, int(nano), time.UTC)
-	// time.Date makes a day in March of the 30th of February.
-	if t.Month() != month || t.Day() != day || t.Before(firstMoment) || t.After(lastMoment) {
+	// time.Date makes a day in March of the 30th of February: no day that is not in the
+	// month stays in it.
+	if t.Month() != month || t.Before(firstMoment) || t.After(lastMoment) {
 		return time.Time{}, badMoment(members)
 	}
 	return t, nil

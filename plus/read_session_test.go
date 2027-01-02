@@ -1028,6 +1028,24 @@ func TestReadWholeArrayRefused(t *testing.T) {
 		t.Errorf("%d and %d parts, %s", results[0].Parts, results[1].Parts, got)
 	}
 
+	// They are asked for, and no result of their own.
+	if all, err := newReader(s, variables(t, program, "D1.a", "D1.a[1]")).read(t.Context()); err != nil || len(all) != 2 {
+		t.Errorf("%d results, %v", len(all), err)
+	}
+	p.requests()
+
+	// Only a refusal leads to them. A value that is not understood stays an error.
+	whole := p.values["1.9"]
+	p.change(func() { p.values["1.9"] = "00070005" })
+	results, err = s.Read(t.Context(), variables(t, program, "D1.a", "D1.a[1]")...)
+	if err != nil || !errors.Is(results[0].Err, ErrValue) || results[0].Parts != 0 || results[1].Value != int16(5) {
+		t.Errorf("%+v, %v", results, err)
+	}
+	if log := p.requests(); !slices.Equal(log, append([]string{"1.9 1.9.1"}, described...)) {
+		t.Errorf("%q", log)
+	}
+	p.change(func() { p.values["1.9"] = whole })
+
 	// With all of them there is a value of the same type, in every Read by the same way.
 	p.change(func() { p.values["1.9.0"], p.values["1.9.2"] = "00070004", "0007fffa" })
 	for range 2 {

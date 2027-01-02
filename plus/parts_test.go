@@ -206,6 +206,29 @@ func TestReadMoments(t *testing.T) {
 	}
 }
 
+// One element that is no DTL leaves nothing of an array, and of what it is in.
+func TestReadMomentsInArrays(t *testing.T) {
+	p := oneBlock(decl{name: "grid", id: 9, typ: dataTypeDTL, inner: typeDTL, dims: []Dimension{{0, 2}, {0, 1}}}, decl{name: "s", id: 10, typ: 17, inner: typePump})
+	p.types[typeDTL] = dtl()
+	p.types[typePump] = []decl{{name: "row", id: 1, typ: dataTypeDTL, inner: typeDTL, dims: []Dimension{{0, 1}}}}
+	p.setMoment("1.9.0.1", dtlValues(2026, 1, 1, 5, 0, 0, 0, 0))
+	p.setMoment("1.9.1.1", dtlValues(2026, 13, 1, 5, 0, 0, 0, 0))
+	p.setMoment("1.10.1.0.1", dtlValues(2026, 13, 1, 5, 0, 0, 0, 0))
+	s, program := p.browsed(t)
+	results, err := s.Read(t.Context(), variables(t, program, "D1.grid", "D1.s", "D1.grid[0,0]")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range results[:2] {
+		if r.Value != nil || !errors.Is(r.Err, ErrValue) {
+			t.Errorf("%d: %+v", i, r)
+		}
+	}
+	if results[2].Value != time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) {
+		t.Error(outcomes(results[2:]))
+	}
+}
+
 // Every DTL is asked for in one request, as far as it fits. So are the parts of other
 // variables with no such order.
 func TestReadMomentsInOneRequest(t *testing.T) {
@@ -447,6 +470,22 @@ func TestReadPartsLimits(t *testing.T) {
 	}
 }
 
+// The number of elements of all dimensions may have more than 64 bits, or be 0 in 64.
+func TestPartsOfHugeArrays(t *testing.T) {
+	for name, dims := range map[string][]Dimension{
+		"0 in 64 bits": {{0, 1 << 16}, {0, 1 << 16}, {0, 1 << 16}, {0, 1 << 16}},
+		"1 in 64 bits": {{0, 641}, {0, 6700417}, {0, 1<<32 - 1}, {0, 641}, {0, 6700417}, {0, 1<<32 - 1}},
+		"4,097":        {{0, 17}, {0, 241}},
+	} {
+		p := oneBlock(decl{name: "a", id: 9, typ: 7, dims: []Dimension{{0, 1}}})
+		_, program := p.browsed(t)
+		program.Blocks[0].Type.Members[0].Dimensions = dims
+		if v, err := program.Variable("D1.a"); v != nil || !errors.Is(err, ErrLimit) {
+			t.Errorf("%s: %v, %v", name, v, err)
+		}
+	}
+}
+
 // However much a CPU declares on the way to few values, and however long its names are,
 // the parts take little.
 func TestPartsAllocations(t *testing.T) {
@@ -455,6 +494,8 @@ func TestPartsAllocations(t *testing.T) {
 	for i := range uint32(levels - 1) {
 		deep = &Type{ID: 2 + i, Members: []Member{{Name: "s", ID: 1, DataType: 17, Struct: deep, Dimensions: []Dimension{{0, 1}}}}}
 	}
+	deeper := &Type{ID: 99, Members: []Member{{Name: "s", ID: 1, DataType: 17, Struct: deep}}}
+	oneMore := &Type{ID: 1, Members: []Member{{Name: "a", ID: 1, DataType: 7, Dimensions: []Dimension{{0, maxParts}}}, {Name: "x", ID: 2, DataType: 5}}}
 	long := &Type{ID: 1, Members: []Member{{Name: strings.Repeat("x", 60000), ID: 1, DataType: 5}}}
 	wide := &Type{ID: 1, Members: make([]Member, 1<<19)}
 	self := &Type{ID: 1, Members: []Member{{Name: "s", ID: 1, DataType: 17}}}
@@ -465,6 +506,8 @@ func TestPartsAllocations(t *testing.T) {
 		want  error
 	}{
 		"deep":           {deep, maxParts, nil},
+		"one too deep":   {deeper, 1, ErrLimit},
+		"one too many":   {oneMore, 1, ErrLimit},
 		"long names":     {long, maxParts, ErrLimit},
 		"many members":   {wide, 1, ErrLimit},
 		"many elements":  {long, 1<<32 - 1, ErrLimit},
