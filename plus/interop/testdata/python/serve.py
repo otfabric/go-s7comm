@@ -13,7 +13,8 @@ S7PLUS_LEVEL has the protection level that the server reports. Without it the se
 answers a request for the level with something else. It refuses nothing at any level.
 
 SIGUSR1 declares Bool1 of data block 10 before Bool0, so that each has the number
-that the other one had, as a changed program could.
+that the other one had, as a changed program could. SIGUSR2 gives Int and String of it
+another value.
 """
 
 import logging
@@ -28,7 +29,7 @@ from s7commplus.server import S7CommPlusServer
 
 DEVICE = "1;6ES7 512-1DK01-0AB0 ;V2.9"
 
-SIGNALS = {signal.SIGTERM, signal.SIGINT, signal.SIGUSR1}
+SIGNALS = {signal.SIGTERM, signal.SIGINT, signal.SIGUSR1, signal.SIGUSR2}
 signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)  # for sigwait below, in the threads of the server too
 
 logging.basicConfig(level=logging.DEBUG, format="%(name)s %(levelname)s %(message)s")
@@ -54,7 +55,8 @@ def values(db):
         struct.pack_into(layout, db.data, offset, *value)
 
 
-values(server.register_db(10, MEMBERS))
+block = server.register_db(10, MEMBERS)
+values(block)
 server.register_db(11, {})  # without members
 server.register_program_object(0x8A120001, 2578, "Motor", 1)
 server.register_program_object(0x8A130007, 2579, "Übertrag", 7)
@@ -67,8 +69,8 @@ SYMBOLS = {
           (0x17, 1, 1, 9): ("Bool", 5, 4), (0x18, 2, 1, 0xA): ("Word", 8, 0), (0x19, 5, 1, 0xA): ("Byte", 10, 0)},
 }
 DATA = struct.pack(">iBBhhhf", -70000, 0b10, 0b10000, -2, 12, 0x7FFE, -2.5).ljust(1024, b"\0")
-for block in filter(None, os.environ.get("S7PLUS_BLOCKS", "").split(",")):
-    number, rid, *name = block.split("=")
+for replayed in filter(None, os.environ.get("S7PLUS_BLOCKS", "").split(",")):
+    number, rid, *name = replayed.split("=")
     db = server.register_symbolic_db(int(number), bytearray(DATA), int(rid, 16),
                                      bytes.fromhex(os.environ["S7PLUS_TYPES"]), SYMBOLS.get(int(number), {}))
     db.name = name[0] if name else db.name
@@ -81,7 +83,13 @@ if "S7PLUS_CERT" in os.environ:
 else:
     server.start(host="0.0.0.0", port=1102)
 print("ready", flush=True)
-while signal.sigwait(SIGNALS) == signal.SIGUSR1:
-    values(server.register_db(10, {"Bool1": MEMBERS["Bool1"], **MEMBERS}))  # the order gives the numbers
-    print("changed", flush=True)
+while (told := signal.sigwait(SIGNALS)) in (signal.SIGUSR1, signal.SIGUSR2):
+    if told == signal.SIGUSR2:
+        block.write_variable("Int", struct.pack(">h", 4321))
+        block.write_variable("String", struct.pack(">BB3s", 254, 3, b"bye").ljust(256, b"\0"))
+        print("values changed", flush=True)
+        continue
+    block = server.register_db(10, {"Bool1": MEMBERS["Bool1"], **MEMBERS})  # the order gives the numbers
+    values(block)
+    print("members changed", flush=True)
 server.stop()

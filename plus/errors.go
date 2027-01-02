@@ -78,7 +78,7 @@ var (
 	// program was changed, most likely, and the value may be that of something
 	// else. It is dropped. Browse again. The check behind it is best effort: a
 	// value without ErrStale is no proof that the program is the same. See
-	// Session.Read.
+	// Session.Read. It ends a subscription. See Subscription.Next.
 	ErrStale = errors.New("the CPU no longer describes the variable as it did for Browse")
 
 	// ErrValue means that a value came that is none of the type that Browse
@@ -92,6 +92,10 @@ var (
 	// ErrClosed is the error of a session that Close ended. A session that had
 	// ended before keeps its first error.
 	ErrClosed = errors.New("session closed")
+
+	// ErrSubscriptionClosed is the error of a subscription that Subscription.Close ended.
+	// One that had ended before keeps its first error.
+	ErrSubscriptionClosed = errors.New("subscription closed")
 )
 
 // Stage is a step in the opening of a session.
@@ -125,7 +129,8 @@ type RefusedError struct {
 	// Request is the name of the request, such as CreateObject.
 	Request string
 	// Return is the return value as the CPU sent it. The low 16 bits are a
-	// signed code. The meaning of the codes is not documented.
+	// signed code. The meaning of the codes is not documented. For a variable of a
+	// subscription it is a single octet, and no such code.
 	Return uint64
 }
 

@@ -7,7 +7,7 @@ The tags of this module are `plus/vX.Y.Z`. It has its own version, independent o
 **Date:** not released
 **Previous release:** v0.1.2
 
-Tags, structures, `DTL` and arrays of any kind are read by name, and there is a function for polling. What compiles with v0.1.2 compiles with this version, but for a `plus.Result{v, err}` without the names of its fields ([below](#what-may-look-different)).
+Tags, structures, `DTL` and arrays of any kind are read by name, there is a function for polling, and the CPU can send values when they change. What compiles with v0.1.2 compiles with this version, but for a `plus.Result{v, err}` without the names of its fields ([below](#what-may-look-different)).
 
 It still only reads. Nothing is hardware verified yet: [Compatibility](README.md#compatibility) has the level of each function.
 
@@ -17,20 +17,40 @@ It still only reads. Nothing is hardware verified yet: [Compatibility](README.md
 - **Structures, user-defined types, `DTL`, and arrays of every elementary type and of structures, also with more dimensions.** `Read` asks for their members and elements and puts the values together: a `plus.Structure`, a `time.Time`, a slice, or slices of slices. `Variable.Parts` has the parts, and `Variable.Dimensions` the dimensions. **The parts are not of one moment,** and a variable has 4,096 at most. When one has no value, the variable has none, and the error names it. Tried with simulators, but for `DTL`: no reference server has one. [What to know](README.md#structures-dtl-and-arrays).
 - **The elements of an array that the CPU refuses as a whole.** `Read` asks for them once, in the same call, and `Result.Parts` says so. When no value of the call is good, it asks for the access level first, and not for the elements at `AccessNone`.
 - **`Session.Poll`:** chosen variables, an interval, and a function that gets each round. One round at a time, no catching up, a time limit for each round, no goroutine, and no reconnecting. The session is open after that limit, unless the CPU did not even take the request: look at `Session.Err`. It takes the place of the example `poll`. A program that copied that one can keep it.
+- **`Session.Subscribe`** asks the CPU to look at up to about 40 variables, of data blocks or tags, in every cycle, and to send those that changed. `Subscription.Next` waits for the next `Update`, the first of which has every variable. [How to use it, and what you can rely on](README.md#subscribing).
+- **Every value is checked before `Next` gives it,** as `Read` does it: the CPU is asked for the names and types of the variables after the value has come. When one of them differs, the subscription ends with `ErrStale`, and the value is not given.
+- **What is missing is told:** `Update.Missed` counts the notifications that the CPU left out, and `Update.Dropped` the older values that a slow program lost. The queue has a limit, and the newest value of each variable stays in it. `LostError` says how many changes, and how many gaps, were not given when the subscription ended. A full queue takes 16 MiB at most.
+- **`Subscription.Close`** has the CPU delete the subscription, and returns an error when the CPU did not confirm it. Such a subscription counts for the limit of 16 in a session. When another request holds the session for longer than `Config.CloseTimeout`, the deletion is sent after it. `ErrSubscriptionClosed` is what `Next` returns after it.
 
 ### Changed
 
 - **`Read` needs fewer requests for more than one data block.** It asks for the types of up to 20 blocks together. One variable of each of 20 blocks takes 42 requests and not 61, or 23 and not 42 when they have one type. The check is the same: every answer comes after the values. When the CPU refuses the types together, each is asked for alone, as before.
+
+### What to know before you use a subscription
+
+- **The check takes requests and time:** for the name of each data block in an update, for the types of up to 20 of them together, and for each type, one after the other, and the update comes that many round trips later. With a value that changes in every cycle that is nearly as much as polling. [The numbers](README.md#what-an-update-costs).
+- **Structures, `DTL` and the other variables that are read by their parts** give `ErrUnsupported`. Subscribe to `Variable.Parts`, or to some of them: they come one by one, and two that belong together may come in two updates. An array that the CPU refuses as a whole has the refusal; its elements are not asked for.
+- **The check has the limits of the one of `Read`,** and after a change with the same names and types it is not known what a CPU sends for a subscription that was there before. [What is still true](README.md#when-the-program-changes-during-a-subscription).
+- **No CPU was tried with it.** Two simulators were, which share sources. Recorded are two requests, a deletion and three notifications, by the word of the project that published them, and some of them come from PLCSIM, a simulator of Siemens. Others report subscriptions with CPUs, to a tag of the bit memory too. [Each part with its evidence](README.md#evidence-for-subscriptions).
+- **With an S7-1200 it may fail.** No source says which ids its subscriptions have. With one that is not like those recorded, `Subscribe` gives `ErrProtocol` and deletes nothing. [What to know](README.md#subscribing).
+- **It creates an object in the CPU,** inside the session, and deletes that one only. The module still writes no value, has no login, and has no subscriptions of alarms.
 
 ### What may look different
 
 - **`Program.Variable` gives a variable where it gave `ErrUnsupported`:** for a tag, a structure, a `DTL` and the other arrays. A program that relied on that error to find single values has to look at `Variable.Parts` and `Variable.Array`.
 - **A refused array takes more requests.** v0.1.2 gave the refusal. Now `Read` asks for the access level, when nothing else is good, and then for the elements. When these are refused too, the error has both refusals.
 - **`Result` has a third field, `Parts`.** `plus.Result{v, err}` without the names of the fields does not compile any more. We know of no program that makes a `Result` in this way; with the names it compiles.
+- **The text in the debug log for a notification that nobody asked for** has the id of its subscription.
 
 ### Internal
 
 - Internal only: the encoder for a write of one value, the decoder for its reply, and the checksum of a name. Only tests use them, and the module still reads only. A test holds that.
+
+### Tests
+
+- The recorded octets: the request of S7CommPlusDriver but for its credit, the one of TIA Portal but for its kind and mode, the deletion, and the notifications. The 235 notifications of s7commplus-lean.
+- On virtual time, against a CPU that the tests imitate: gaps, a number that goes back, a variable that was not asked for, a count that is too large, floods, a slow program, changed programs, tags, variables that have parts, and every way to end. Two fuzz targets.
+- `make plus-interop` and `make plus-harness`: first values, changes, errors, a changed program and deletion against s7commplus-python; first values and deletion against the Java server, tags included. Every value is compared with what `Read` gave.
 
 ## v0.1.2
 

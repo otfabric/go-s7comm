@@ -113,6 +113,9 @@ type SessionReply struct {
 	Return ReturnValue
 	// Session is the id of the session.
 	Session uint32
+	// Container is the id of the object in it for its subscriptions, which the request
+	// asks for, or 0 when the CPU gave none.
+	Container uint32
 	// Version is the session version as SetupSession sends it back: the text
 	// that names the device is empty in it.
 	Version []byte
@@ -131,8 +134,11 @@ func DecodeSessionReply(payload []byte) (SessionReply, error) {
 	}
 	count := c.u8()
 	for i := range count {
-		if id := c.vu32(); i == 0 {
+		switch id := c.vu32(); i {
+		case 0:
 			r.Session = id
+		case 1:
+			r.Container = id
 		}
 	}
 	if c.err == nil && r.Session == 0 {

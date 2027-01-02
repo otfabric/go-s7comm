@@ -10,8 +10,8 @@ This module opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus, in Go.
 go get github.com/otfabric/go-s7comm/plus
 ```
 
-- **It only reads, in this version.** S7commPlus itself can do more: reading came first here. Login with your own password and writes of process values are [planned](../docs/ROADMAP.md#m2-s7commplus), each after a decision of its own. It opens a session over TLS, checks the certificate of the CPU, browses the names, types and settings of data blocks and tags, reads values of data blocks and tags by their names, once or at an interval, and reports the access level that the CPU advertises. No request that it can send writes a value, or starts, stops or loads anything ([how that is held](#what-is-held-by-tests)).
-- **It does not** [log in](#access), subscribe, or fall back to anything else when a session over TLS cannot be opened.
+- **It only reads, in this version.** S7commPlus itself can do more: reading came first here. Login with your own password and writes of process values are [planned](../docs/ROADMAP.md#m2-s7commplus), each after a decision of its own. It opens a session over TLS, checks the certificate of the CPU, browses the names, types and settings of data blocks and tags, reads values of data blocks and tags by their names, once or at an interval, has the CPU send them [when they change](#subscribing), and reports the access level that the CPU advertises. No request that it can send writes a value, or starts, stops or loads anything ([how that is held](#what-is-held-by-tests)).
+- **It does not** [log in](#access), or fall back to anything else when a session over TLS cannot be opened.
 - **What it rests on.** Siemens has published no specification of S7commPlus. We know of no public recording of a whole TLS session of a CPU, and the public implementations go back largely to one origin. [Every feature with its evidence, and what is missing](../docs/FEATURE-STATUS.md#module-plus-s7commplus), has recorded replies, the simulator and real controllers in columns of their own; [What this rests on](#what-this-rests-on) goes through the parts.
 - **Do you have a CPU to try it with?** Tell us what happened: [Reports from a controller](#reports-from-a-controller).
 - **Versions.** Before v1.0.0, a new minor version may change the API, and its notes say so.
@@ -203,7 +203,7 @@ These give `ErrUnsupported`:
 - **Counters and timers**: the two areas with their tags. S7CommPlusDriver names both as not done yet, and we found no source that says how their values travel.
 - **As a whole**: a data block, and an area. Read their members by name.
 - **Types**: Pointer, Any, Variant, `Remote`, and parameters such as Timer, Counter or Block_DB. Also a structure with a member of such a type: read its other members by name.
-- **Names with a quotation mark in them**, which `Program.Variable` does not take, and a structure with such a member: read its other members by name.
+- **A structure with a member whose name has a quotation mark in it**: read its other members by name. Such a name itself cannot be given: that is an `ErrName`.
 
 **No value is converted from another type.** The type of the value in the reply has to be the one that belongs to the data type, an array must have the declared number of elements, a text its declared length, and what is no value of the type, such as a Bool of 2 or a month 13, is an `ErrValue`.
 
@@ -269,7 +269,7 @@ err := session.Poll(ctx, variables, plus.PollConfig{Interval: time.Second}, func
 - **It ends** with the context, with the session, or when the function returns an error. When `Read` gives an error and outcomes, the function gets the outcomes first, so that an `ErrStale` in them is not lost. `Poll` does not open a session or browse again. After `ErrStale`, the application decides.
 - **A round has a time limit,** `PollConfig.RoundTimeout`, 10 s when it is 0. A CPU that does not answer would hold it for as long as the connection lasts. After the limit the session is still open, and the next request waits for the late reply. The exception is a CPU that does not even take the request: if that is still being written 0.1 s after the limit, the session ends, [as in `Browse`](#how-long-it-takes), and the error matches `ErrDisconnected` too. Look at `Session.Err`.
 
-**It is no subscription.** A value that changes and changes back between two rounds is not seen (`TestPollLimitationChangeBetweenRounds`). And each round has the [limits of `Read`](#when-the-program-of-the-cpu-changes), the best-effort check included: repeating it makes them no smaller (`TestPollLimitationChangedBackInARound`).
+**It is no [subscription](#subscribing).** A value that changes and changes back between two rounds is not seen (`TestPollLimitationChangeBetweenRounds`). And each round has the [limits of `Read`](#when-the-program-of-the-cpu-changes), the best-effort check included: repeating it makes them no smaller (`TestPollLimitationChangedBackInARound`).
 
 **What a round costs.** The check is most of it: one request for each data block, one for the types of up to 20 of them, and one for each type on the way, in every round, one after the other. `TestReadCost` counts them against the CPU that the tests imitate:
 
@@ -304,6 +304,90 @@ The reply for a type has all its members, also when one of them is polled. In th
 
 So take variables from few blocks, and small ones where the project can still be changed. **How often a CPU can be asked is not known here:** no source says it, and nothing was measured with a CPU. Begin with one second. Look at how long a round takes, and choose an interval that is much longer. Whoever runs the plant decides whether a CPU in production may be polled at all.
 
+### Subscribing
+
+```go
+sub, err := session.Subscribe(ctx, plus.SubscribeConfig{}, speed, name)
+if err != nil {
+	return err
+}
+defer sub.Close()
+for {
+	update, err := sub.Next(ctx)
+	if err != nil {
+		return err // ctx, the session or the subscription has ended
+	}
+	if update.Missed > 0 {
+		log.Printf("the CPU left out %d notifications", update.Missed)
+	}
+	for _, c := range update.Changes {
+		fmt.Println(c.Variable.Name(), c.Value, c.Err)
+	}
+}
+```
+
+The CPU looks at the values in every `Cycle`, by default one second, and sends those that changed. The first update has every variable. There is no request for a value, so the cost is that of the [check](#what-an-update-costs) alone. **No CPU has been tried with it by this project**: [the evidence](#evidence-for-subscriptions).
+
+What you can rely on:
+
+- **Every value is checked before you get it,** as `Read` does it, [with one limit more](#when-the-program-changes-during-a-subscription).
+- **A gap is told.** Every notification has a number. What is missing between two of them is in `Update.Missed`, also when nothing else came. What it had is not known, and a change in it does not come again: read the variables then.
+- **A slow program is told what it lost.** `SubscribeConfig.Queue` updates are kept, 16 by default and 3 at least, with those that wait for their check. When there are more, two of the oldest become one: of each variable the newest value stays, and `Update.Dropped` counts the older ones. A slow program never delays the session. A full queue takes 16 MiB at most, so with large values `Queue` has to be smaller, and `Subscribe` says how large it can be (`ErrLimit`): 43 for an array of 16,000 Date, which are 375 KiB in Go. For 40 numbers it can be 1,024.
+- **An error of one variable** is in its `Change.Err`, and the others go on.
+- **Tags** of the inputs, the outputs and the bit memory come like members of data blocks. [The evidence](#evidence-for-subscriptions) has one report of a CPU, for the bit memory.
+- **It ends with a reason, and does not begin again by itself.** With `Close`; with the session, whose error it has; with `ErrStale`; with the error of a check that could not be made, or that took more than a minute; with `ErrProtocol` when something comes that cannot be right, such as a number that goes back or a variable that was not asked for; and with `ErrLimit` when a notification was too large to keep. The session goes on, unless it was the one that ended. Nothing reconnects.
+- **`Close` has the CPU delete it,** asks once, and returns an error when the CPU did not say that it did. Then it may still be there until the session ends. When another request of the session is under way for longer than `Config.CloseTimeout`, such as one of a long `Browse`, the deletion is sent after that one: the error says so, and nobody has to call again. When `Subscribe` fails, it deletes what it may have created.
+- **Only a subscription is deleted.** An id that no subscription is known to have is not taken from the CPU: `Subscribe` fails with `ErrProtocol`, and nothing is deleted. [Which ids](#evidence-for-subscriptions).
+- **What you did not get is told at the end.** When updates were held back for their check at that moment, they are lost, and the error of `Next` is a `LostError` with the number of changes in them, and of the notifications that the CPU had left out before them. Updates that had passed their check are given first, except after `Close`, where they are in that number.
+
+What you cannot:
+
+- **No certainty with an S7-1200.** Nobody has published the id of a subscription there, and its sessions have small ids. This module takes an id from `0x70000000` on only, as in every recording, because it deletes what has that id. With another one `Subscribe` gives `ErrProtocol`, with the id, and the CPU keeps what it made until the session ends. Please [report it](#reports-from-a-controller).
+- **No place back without a confirmation.** A subscription whose deletion the CPU did not confirm, or whose id was not taken, counts for the limit of 16 until the session ends. Open a new session then.
+- **No variable that is read [by its parts](#structures-dtl-and-arrays)**, such as a structure, a `DTL` or an array of texts: the error is `ErrUnsupported`. Its members change one by one, and a structure made of some new and some old ones would look like a whole one. Subscribe to its parts, `variable.Parts()...`, or to some of them. Each is a variable of its own then, and an update has those that changed. **Two parts that belong together may come in two updates.** If that matters, read the variable, and let the program of the PLC copy it with a number before and after.
+- **No elements in place of an array that the CPU refuses as a whole.** `Read` asks for them; here the array has the refusal. Subscribe to the elements by name.
+- **Not every change.** A value that changes and changes back between two looks of the CPU is not seen. The values of one update need not be of one moment.
+- **Silence says nothing.** A CPU that no longer sends does not say so. CPUs are said to send an empty notification in every cycle, so a program that has seen its CPU do that can watch `LastReceived`. Both simulators send nothing without a change.
+- **The cycle that the CPU keeps** is not reported. The least is 100 ms here, since projects report that CPUs refuse less.
+- **An error may be the last that is heard of a variable.** A project reports that a CPU sends it once after a download. Whether the value comes back by itself otherwise is not known.
+
+#### When the program changes during a subscription
+
+A variable is a number for the CPU, as in `Read`, and after a download that number may belong to another member. So **an update is held back until a check is over that began after it had come**, and only then does `Next` give it. The check is that of [`Read`](#when-the-program-of-the-cpu-changes): it asks the CPU for the names and types of the variables in the update, and compares them with what `Browse` found. That goes for the first values too.
+
+When a variable is another one, is not there or is not understood, the subscription ends with `ErrStale`. What was held back is not given, neither then nor later. In the interoperability test two members get each other's number and their values come under the wrong names: none of them comes out of `Next`. `TestSubscriptionStale` loads a program at each moment around a value: before it, between it and its check, during the check, and after it.
+
+All variables are checked every `CheckInterval` too, by default 10 s and at least 1 s, whether something came or not. So a changed program ends the subscription also when no value changes.
+
+What is still true:
+
+- **The check is the best effort of `Read`,** with [its limits](#when-the-program-of-the-cpu-changes): a program that is changed and changed back before the check is over is not noticed, nor one in which the names and types are the same.
+- **After such a change it is not known what the CPU sends** for a subscription that was there before. `Read` names the variable in every request. A subscription names it once, and whether a CPU then looks at the new place, or at what is in the old one, no source says. When you know that a program was loaded, close the subscription and make another one.
+- **Time passes after the check.** The program can be changed between the check and the moment in which you use the value. `Update.Received` says when it came.
+- **No CPU was tried,** and what one does with a running subscription during a download is not known. One project reports an error for a variable after it, [in the table](#evidence-for-subscriptions).
+
+The checksum of the symbol would have the CPU itself refuse a variable, but [it is not known well enough](#not-settled), and nothing recorded shows that it is compared again while a subscription runs.
+
+#### What an update costs
+
+A check takes one request for the name of each data block, one for the ids of the types of up to 20 of them, and one for each type on the way to a variable, one after the other. It is for the variables of the updates that wait, so blocks in which nothing changed cost nothing until `CheckInterval`. `TestSubscriptionCheckRequests` counts them:
+
+| Variables of | a value in one block changes | values in all blocks change, and every `CheckInterval` |
+|---|---|---|
+| 1 data block | 3 requests | 3 |
+| 20 data blocks of one type | 3 | 22 |
+| 20 data blocks, each with its own type | 3 | 41 |
+| 20 data blocks, from a CPU that gives [blocks and types only together](#one-type-or-all-of-them) | 3 | 3 |
+
+Tags need the type of their area only, which is one request for each area. Types inside a type are one more each. **From a CPU that gives its types only together, every check takes all types of the program,** also for one value: for such a CPU take a long `Cycle`.
+
+- **The delay** is as many round trips as requests. There is one check at a time, and what comes while it runs waits for the next one, which is then for all of it. So an update waits for the rest of one check and for a whole one: with one block up to 6 round trips, and 3 when nothing else was there.
+- **The load** is never more than one request at a time. With a cycle of 100 ms and a value of one block that changes in each, that is 30 requests in a second, or fewer when a round trip takes more than 33 ms: then the check of one update covers the next ones. [Polling](#polling) at that pace takes 40. With 20 blocks of one type that all change in each cycle, one request follows the other without a pause from 4.5 ms for a round trip on: at 5 ms that is 200 in a second, and an update comes 0.1 to 0.2 s after it was received. Other calls in the same session take turns with them.
+- **There is no least time between two checks.** A CPU sends at most once in a cycle, so there are no more checks for values than cycles, and a least time would do no more than a longer `Cycle` does: ask the CPU for less, and make the updates later. So choose the `Cycle` for that, or take variables from fewer blocks.
+- **When nothing changes** there is only the check every `CheckInterval`.
+
+These are counts, and calculated with a round trip that we assumed; no CPU was measured.
+
 ### By the names of a TIA Portal project
 
 [examples/project](examples/project/README.md) reads an export of TIA Portal, compares the names that you ask for with what `Browse` found, and reads them when the names, data types, limits and lengths fit. It is code to copy, in a module that is not released. That the names fit does not show that the CPU runs the project. There is no generated code for S7commPlus.
@@ -325,7 +409,9 @@ TLS is the only kind of session here. When it cannot be opened, the program gets
 | `ErrEmptyProgram` | From `Browse`: the CPU listed no block and showed no tag. What it refused is in the error. The `Program` comes with it |
 | `ErrNoType` | In `Err` of a data block: the CPU names no type for it |
 | `ErrName`, `ErrUnsupported` | From `Program.Variable`: there is no such variable, or this module does not read it |
-| `ErrStale`, `ErrValue` | In a `Result`: the CPU does not describe the variable as it did for `Browse`; or what came is no value of its type |
+| `ErrStale`, `ErrValue` | In a `Result`: the CPU does not describe the variable as it did for `Browse`; or what came is no value of its type. `ErrStale` ends a [subscription](#subscribing) |
+| `ErrSubscriptionClosed` | From `Next` of a subscription that `Close` ended |
+| `LostError` | From `Next` when the [subscription](#subscribing) has ended, around the reason: changes had come, and were not given. It has their number, and that of the notifications that the CPU had left out |
 | `ErrDisconnected` | The connection ended, and not by `Close`. In `StageTLS`, a CPU that has TLS switched off is one possible reason |
 | `ErrProtocol`, `ErrLimit` | The CPU sent something that cannot be read, or that is too large, or too much was asked for. In a field `Err`, it concerns that item only |
 | `ErrConfig` | The configuration cannot be used. Nothing was sent |
@@ -391,7 +477,8 @@ The two share sources. That both agree with this module is interoperability, and
 | The error when the CPU refuses at the level "no access" | Simulator verified |
 | Login with a password | Unsupported in this version, and [planned](../docs/ROADMAP.md#m2-s7commplus). [What is known](ACCESS.md) |
 | Writing process values | Unsupported in this version, and [planned](../docs/ROADMAP.md#m2-s7commplus) |
-| Subscriptions | Unsupported in this version |
+| Subscriptions of values: the first ones, changes, deletion | Simulator verified. The form of a notification: recorded traffic verified, of a PLC that is [not named](#evidence-for-subscriptions) and of a simulator of Siemens |
+| Subscriptions of alarms | Unsupported |
 | Download and upload of programs, firmware, forcing, protection settings, start and stop | Unsupported, and not planned |
 | Sessions without TLS or with a session key | Unsupported |
 
@@ -406,6 +493,7 @@ These are different things, and none stands for another:
 | Validation with a real controller | **none**, over TLS or otherwise |
 | Recording of a whole session over TLS | **none** that we know of |
 | Recorded single replies of CPUs, by the word of the projects that published them | seven for browsing, of one CPU, cut, TLS not known ([provenance](internal/wire/testdata/s7commplus-python/README.md)); nine for reading, of four CPUs, four of them said to be over TLS ([provenance](internal/wire/testdata/s7commplus-lean/README.md#recorded-replies-to-reads)); two with an access level, of two CPUs, both in sessions with a session key ([provenance](ACCESS.md#the-access-level)). They end with four zero octets; that a level without them is accepted too rests on the simulator alone |
+| Recorded parts of subscriptions | two requests, one deletion and three notifications, [not all from a CPU](#evidence-for-subscriptions) |
 | Interoperability with a simulator: the test server of s7commplus-python | tested; no independent evidence, because of the common origin |
 | Interoperability with a second simulator: [s7comm-java-server](https://github.com/monindo/s7comm-java-server) of monindo, v0.2.2 | `make plus-harness`, in every pull request; [what came of it](#the-java-server). It shares sources with the first one, and its own documents say that no CPU was tried with it. So it shows nothing about a CPU |
 | What other projects say that they saw on CPUs, without the traffic | used, and named as such |
@@ -423,6 +511,7 @@ The implementations are not independent of each other. s7commplus-python, s7comm
 | Creation of the session | What S7CommPlusDriver sends, without a client name and without a role. The test server accepts it, but does not look at what is in it |
 | Reply with the session, values, frames, reassembly | 2,286 of the 3,530 cases used here of the corpus of s7commplus-lean ([provenance](internal/wire/testdata/s7commplus-lean/README.md)); the test server |
 | Setup of the session, with the device name left empty | Source of the Python family, which says that CPUs refuse the name and that TIA Portal leaves it out as well. S7CommPlusDriver sends it. The test server accepts it |
+| Subscriptions | [A table of their own](#evidence-for-subscriptions) |
 | Access level | One recorded request and two recorded replies, of sessions with a session key. That a session over TLS has the same: source of both lines. The test server accepts the request. [All of it](ACCESS.md) |
 | Closing the session | **The sources disagree.** See below |
 | System events | Source of both lines. S7CommPlusDriver calls its rule for which of them end a session a guess |
@@ -497,6 +586,36 @@ No row was validated with a real controller. The columns are different kinds of 
 - (c) `tests/test_s7_values.py` of s7commplus-python v0.11.0, `test_system_types_read_on_an_s7_1500`: the type of the value and the octets that an S7-1500 (6ES7 512-1CK01, V2.9) gave for a member of each type. `s7commplus/values.py` calls it a CPU 1512C-1 PN. The types agree with those here, all 39. It is a table that this project made, not a recorded reply.
 - (d) In the recording `types_scalars_and_arrays`, with standard access, `Array[0..2, 0..4] of Bool` begins at 970 and the next member at 974: three octets, one for each row, and one to the next word; 15 bits without a gap would end at 972. In `types_structures`, with optimized access, `Array[0..1, 0..2] of Bool` begins at 210 and the next member at 226: 16 octets, as two rows of eight. An array that is filled up to 16 as a whole would fit this second one too: `Array[0..9] of Bool` before it also takes 16. Both show the room in the memory, not the number in an address. `TestRecordedMatrixOfBool` compares them.
 
+### Evidence for subscriptions
+
+No row was validated with a real controller by this project. *Recorded* is by the word of the project that published the octets; [which ones, and from where](internal/wire/testdata/s7commplus-python/README.md#parts-of-subscriptions). PLCSIM is a simulator of Siemens, and no CPU. *Reported* is what another project says that it saw, without traffic. *Simulators* are the servers of s7commplus-python v0.11.0 and of monindo v0.2.2, each tried with this module.
+
+| Element | Recorded | Reported | Simulators | Here |
+|---|---|---|---|---|
+| The object that has the subscriptions: the second id in the reply that opens the session | a CPU 1215C V4.2, without TLS. The request of TIA Portal to PLCSIM is for such an object | no | both | that one, and no other |
+| Request | of TIA Portal to PLCSIM as an S7-1500 V2.9, for its diagnosis, without variables; of S7CommPlusDriver, with one variable, to a PLC that is not named | s7commplus-python: a CPU 1214C and a CPU 1215C, both V4.2 and without TLS; node-red-contrib-s7-plus: S7-1200 V4.7, S7-1500 V2.9 and V4.1; s7commplus-rs v0.3.0: a CPU 1516-3 PN/DP V2.9.4, and not whether over TLS | both take it | the same octets, but for the ids, the cycle and the credit |
+| Tags of the areas in it, with 3736 in place of 2550 | **no** | of the bit memory: s7commplus-rs names the CPU 1516-3 PN/DP above in its changelog, and the [test that it has for that](https://github.com/huishuo-infotech/s7commplus-rs/blob/1b9ebe3fd452b9eeb3e84041a31d9ef2fdd47646/tests/live_subscription.rs) subscribes to a clock of the bit memory. Of inputs and outputs nobody reports it | the Java server, all three areas; the other one has no tags | the same form as S7CommPlusDriver, OpenPEData, s7commplus-python, s7commplus-go and s7commplus-rs |
+| Reply to it | **no** | node-red-contrib-s7-plus: the ids, and no object | the ids | only the return value and the first id are used |
+| The id | `0x70400025`, TIA Portal, PLC not named; `0x7000103F` and `0x70001040`, PLCSIM | node-red-contrib-s7-plus has `0x70000C8A` in a test for a fault with an S7-1500 V4.1 | from `0x70000001` on, and from `0x70000380` to `0x7FFFBFFF` | `0x70000000` to `0x7FFFBFFF`. Another one is `ErrProtocol`, and is never deleted: data blocks, types, areas and the objects of a CPU have such ids. No source has the id of a subscription in an S7-1200, whose sessions have small ones |
+| An object beside a refusal | **no** | S7CommPlusDriver: "the object is still created and should be deleted. At least deleting it, gives no error"; s7commplus-rs deletes it too | no id | deleted when the refusal has exactly one id, in the range above |
+| A notification before the reply | no | no | no, both send it after that | kept until the id is known |
+| Notification: number, counter, values | of TIA Portal, a watch table, PLC not named; two of PLCSIM | as for the request | both | `TestDecodeNotificationRecordings` |
+| The time in it | two of PLCSIM | no | neither sends one | `Update.CPUTime`. Of which moment it is, no source says |
+| First notification with every variable | no | S7CommPlusDriver, in a table of its tests | both | `Subscribe` waits for all of them, also in several notifications |
+| Later ones with what changed, and nothing else | no | the same | both | |
+| An empty notification in every cycle | no | S7CommPlusDriver, in a table of its tests; OpenPEData has the same; s7commplus-rs calls this mode a periodic heartbeat | **neither** | not needed, and no error when it stays away |
+| The number: one more each time | numbers, in no two that follow each other | in another mode, says node-red-contrib-s7-plus, it also counts cycles without a notification | one more for each that is sent | a gap is `Missed`. This mode is not that other one |
+| A number that begins again after the largest | no | no | no | taken for no gap |
+| The counter of changes: which request it was | 1 and 2 | no | the one that was sent | another one is ignored: a late notification of a subscription that had the same id |
+| Credit: after how many notifications the CPU stops | none, from TIA Portal; 10, from S7CommPlusDriver, which then asks for more | S7CommPlusDriver: both ways | both | none, so nothing has to be renewed, and the setting of an attribute is not needed |
+| An error of a single variable: one octet | **no** | S7CommPlusDriver and node-red-contrib-s7-plus, the second after a download to an S7-1200 V4.7 and S7-1500 V2.9 and V4.1, once | both, the octet 0x13 | `RefusedError`, with that octet |
+| Deletion by its id | the request, of S7CommPlusDriver | node-red-contrib-s7-plus: without the qualifier the CPU refused it, and went on sending | both | and never the object that has them: s7commplus-python reports for an S7-1200 V4.7 and S7-1500 V2.9 and V4.1 that nothing could be created after that |
+| The least cycle | 900 ms and 100 ms | 100 ms: S7CommPlusDriver "seems"; s7commplus-go: CPUs refused 20 ms; node-red-contrib-s7-plus: a CPU refuses less; s7commplus-rs: 100 ms with the CPU 1516-3 PN/DP | 10 ms and 50 ms | 100 ms to one hour |
+| How many variables | 1 | s7commplus-python keeps requests at 900 octets, since a CPU hung up after longer ones; s7commplus-rs: 500 with the CPU 1516-3 PN/DP | 1,000 in the Java server | 900 octets, which is about 40 variables |
+| How many subscriptions | no | 250, in a note of node-red-contrib-s7-plus. CPUs have limits that can be read; this module does not read them | 8 in the Java server | 16 in a session. A CPU may refuse earlier |
+
+What the simulators share with the other projects is said [above](#what-this-rests-on). So what both do is no proof, and where one of them differs from a CPU, no test here would notice.
+
 #### Whole arrays
 
 `Read` asks for a whole array with the address of the member, without a number of an element. What is known of that:
@@ -545,6 +664,8 @@ With v0.2.2 of it, over TLS. `make plus-harness` repeats this, and [its table](i
 | Structures, arrays of structures and of two dimensions, as a whole | pass |
 | Arrays of texts | refused with an `Err`: [the lengths](#arrays-of-texts) |
 | Tags of the inputs, the outputs and the bit memory | pass |
+| [Subscriptions](#subscribing): the first values, also of tags, and the deletion | pass; of a whole array with one address: refused, as above |
+| Subscriptions: values that change; a program with another type, or without a member, loaded meanwhile; the ninth subscription | tried by hand with the same sources of the server, on 2027-01-02, and in no suite: the fixtures have no change. Every change or the last of several in a cycle came; `ErrStale` after the load, and no value of the other program; the ninth refused, and the session went on. The same for tags of the three areas that change, and after a load with another type or another place of one |
 
 It differs from the server of s7commplus-python in more than that: it has Char as a USInt, and the other one as a Byte; S7CommPlusDriver has a USInt. Where the two differ, neither says what a CPU does.
 
@@ -572,7 +693,7 @@ None of those is evidence of its own for reading either.
 - **The checksum of a symbol.** An address has one, and with 0 the CPU compares none, say the sources. The checksum that comes with a member is not the one: s7commplus-python reports that PLCSIM Advanced V8 refused it. OpenPEData and node-red-contrib-s7-plus have a formula for the right one, and say that a CPU refuses the item when it does not fit; the second one says that it was checked with S7-1200 V4.7 and S7-1500 V2.9 and V4.1. We cannot test that: the server computes none, and no recording has one. So it is not used, and `Read` asks for the types again instead. In the formula of node-red-contrib-s7-plus are the names, the types and the lower bound of an array, and not the upper bound, the length of a text or the name of the data block. So it would not replace all of the comparison.
 - **When a program was changed.** A type has the time of its change, in a recorded attribute. aleph-us/s7commplus reads two times of the data block, of the change of its interface (attribute 2543) and of the last load (8067), as items of the request for the values, and drops the values when one of them is another one. That would save the requests of the check. It would also see a block that was changed and loaded back, if a load always sets the second time. s7commplus-python says that S7-1500 CPUs with V2.9 and V3.0 have both, and asks for them in another way. No recording that we have shows what a download does to them, nor a change of a type that the block uses, so nothing here rests on them.
 - **What a CPU does during a download.** No source says it. Values and types come in requests of their own.
-- **Subscriptions of the protocol.** They are not implemented. The test server of s7commplus-python v0.11.0 has them, and s7commplus-go has a test in which its client gets values from that server over TLS. Both are from one maintainer. The documents of the server say that the layout of a notification is that of a recording of TIA Portal, and that no recording shows the whole reply to the request, the credits, an item with an error, or whether a CPU sends values that did not change; there the server does what the clients expect.
+- **Subscriptions.** No recording shows the whole reply to the request, an error of a single variable, a credit that runs out, or what a CPU does with a running subscription during a download. Nor does one tell whether a CPU ends a subscription by itself, and how. [What is known of each part](#evidence-for-subscriptions).
 - **Names that are not ASCII.** A CPU sends UTF-8, according to s7commplus-python. Its test server sends UTF-16. This module takes a name with a zero octet for UTF-16. That fits every name of a CPU, but not a name of the test server without one letter below U+0100.
 - **The request that deletes the session.** S7CommPlusDriver sends the id of the session, a qualifier and a counter; the Python family sends four zero octets. This module sends the first form, since it names what to delete, as both lines do for a subscription. `Close` waits for the reply, within `Config.CloseTimeout`, logs it, and closes the connection whatever it says. If a CPU does not take the request, the session may keep its place in the CPU until the CPU notices that the connection is gone.
 - **Keep-alive.** No source has a message with which a client keeps a session alive. This module uses the keep-alive of TCP (`Config.KeepAlive`), and reads the system events that a CPU sends by itself. Whether a CPU ends a session in which nothing is asked for a long time is not known. If it does, there are two ways: a harmless read at an interval, which a program can do with `Read`, or what a recording shows TIA Portal or a panel to do.
@@ -585,7 +706,7 @@ Tests hold these properties. They compare the exported names with their signatur
 
 | Property | Test |
 |---|---|
-| Seven functions of the protocol can be sent. Three read. The other four start TLS, create the session, complete it and delete it. The one that could write a value, SetMultiVariables, is sent once in a session, with the session itself and its attribute 306 as the address | `TestRequestsThatCanBeSent`, `TestFunctionInRequests` and `TestSetupSessionAddress` for the encoders; `TestPlacesThatSend` for where they are used, and that nothing changes a request; `inScope` in [scope_test.go](scope_test.go) for what arrives |
+| Seven functions of the protocol can be sent. Three read. The other four start TLS, create the session, complete it and delete it. Two of these also create a subscription of values in the session, and delete one that the CPU gave it; no other object, and no subscription of alarms. The one that could write a value, SetMultiVariables, is sent once in a session, with the session itself and its attribute 306 as the address | `TestRequestsThatCanBeSent`, `TestFunctionInRequests`, `TestSetupSessionAddress` and `TestSubscriptionRequests` for the encoders; `TestPlacesThatSend` for where they are used, and that nothing changes a request; `scope` in [scope_test.go](scope_test.go) for what arrives |
 | Nothing exported writes a value or takes a password: no function, method, parameter, field or variable | `TestExportedAPI`, with all of it in [api.txt](testdata/api.txt); `TestNoPasswordAndNoWrite` for the names |
 | The certificate is checked unless `InsecureAcceptAnyCertificate` is set. A `Config` that says nothing about it is refused before anything is sent | `TestCertificateCheckIsTheDefault`, `TestCertificateRefused`; `TestWarningWithoutCheck` for the warning in the log |
 | When a session cannot be opened, nothing more is sent and no second connection is made | `TestNothingElseIsTried`, `TestNothingElseIsTriedWithoutAccess`. After a TCP connect that was refused nobody is there to see a second one, so for that it is only `TestPlacesThatSend`: one place connects, in no loop |
@@ -667,12 +788,16 @@ This module has no function that records. We can say in the issue what fits your
 | Variables in one `Read` | 16,384. Each part of a variable counts as one, and so does each element of an array that the CPU refused as a whole |
 | Parts of one variable | 4,096, with 4 MiB for their names |
 | One value | 1 MiB in a reply. That is also what is asked for with one request |
-| All values of one `Read` | 16 MiB in the results. A date takes 24 octets there on a machine of 64 bits |
+| All values of one `Read` | 16 MiB in the results. A date takes 24 octets there on a machine of 64 bits, and 20 on one of 32 |
 | One request of `Read` | 20 variables or parts, 900 octets |
 | Requests for values that one `Read` sends | 24,577. When a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. So a CPU that refuses 16,384 variables causes 17,204 requests: 820 with 20 variables, and one for each. 24,577 is with addresses so long that only two fit into a request, when elements are asked for after a refusal. One more request, for the access level, follows when no value came |
 | Requests of the check in one `Read` | one for each block, one for the types of each 20 blocks, and one for each type on the way to a variable that gave a value. When the CPU refuses the types of several blocks together, one more for each of them |
 | Requests for all types or all blocks | one of each in a call, and one for the access level before the first of them |
 | Replies, types and members in one `Read` | as for one `Browse` |
+| One subscription | the variables that fit in a request of 900 octets, about 40; values of 32 KiB together; a queue of 3 to 1,024 updates, 16 by default, each with a variable once, and of 16 MiB in memory: each variable is counted with 256 octets and its largest value in Go |
+| Subscriptions of one session | 16. One that was closed counts until the CPU has said that it deleted it, and so does one that the CPU gave an unusable id. In memory that is 256 MiB at most, when all queues are full of large values |
+| Notifications before the reply to the creation | 4 are kept, of 64 KiB each at most; the numbers of the others are told as `Missed` |
+| Checks of a subscription | one at a time, with one request at a time, whatever the CPU sends; none when nothing came, apart from the one every `CheckInterval`; each may take one minute |
 | Opening | `Config.OpenTimeout`, 10 s by default |
 | Closing | `Config.CloseTimeout`, 2 s by default |
 

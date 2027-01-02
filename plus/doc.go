@@ -32,9 +32,12 @@
 // A Program is what the CPU listed. Program.ListedBlocks and Program.ListedTags say
 // whether all of that is known. Nothing says what the CPU did not list.
 //
-// Session.Poll reads variables at an interval. There is no subscription: a value that
-// changes and changes back between two rounds is not seen. The README says how many
-// requests a round takes.
+// Session.Poll reads variables at an interval: a value that changes and changes back
+// between two rounds is not seen. The README says how many requests a round takes.
+//
+// Session.Subscribe has the CPU send values when they change. A gap in what came, and
+// what a slow program lost, is told. Each value waits until the CPU has described its
+// variable again, as in Read: see Subscription.Next.
 //
 // What the CPU refuses, and what Browse does not understand, is in its result
 // with the reason, in a field Err.

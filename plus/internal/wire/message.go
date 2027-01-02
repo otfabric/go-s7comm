@@ -16,6 +16,8 @@ const (
 
 	requestHeaderSize  = 14
 	responseHeaderSize = 10
+	// notificationHeaderSize is what is in front of the payload of a notification.
+	notificationHeaderSize = 5
 )
 
 // Function is the code of an operation.
@@ -62,12 +64,14 @@ func (f Function) IsError() bool { return f == funcError || f == funcError2 }
 // Response is a reply or a notification.
 type Response struct {
 	// Notification is set for a message that answers no request. It has no
-	// other field here: a session without a subscription does not read them.
+	// Function and no Sequence here, and Payload is for DecodeNotification.
 	Notification bool
+	// Subscription is the id of the subscription that a notification is for.
+	Subscription uint32
 	Function     Function
 	Sequence     uint16
 	Payload      []byte
-	// Cut is that of the Message: the reply was too large, and Payload is not all of it.
+	// Cut is that of the Message: it was too large, and Payload is not all of it.
 	Cut bool
 }
 
@@ -81,7 +85,7 @@ func DecodeResponse(data []byte) (Response, error) {
 	}
 	switch h[0] {
 	case opNotification:
-		return Response{Notification: true}, nil
+		return Response{Notification: true, Subscription: binary.BigEndian.Uint32(h[1:]), Payload: data[notificationHeaderSize:]}, nil
 	case opResponse, opResponse2:
 	default:
 		return Response{}, fmt.Errorf("%w: operation 0x%02X is not a response", ErrMalformed, h[0])

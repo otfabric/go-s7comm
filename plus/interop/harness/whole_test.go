@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/otfabric/go-s7comm/plus"
@@ -32,6 +33,29 @@ var wholes = map[string][]string{
 		"Plant.Ints: refused, 4 elements", "Plant.Matrix: 4 parts", "Plant.Flags: 10 parts", "Plant.Pump: 2 parts", "Plant.Pump.Drive: 1 parts",
 		"Plant.Valves: 4 parts", "Plant.Valves[1]: 2 parts", "Plant.Valves[2]: 2 parts",
 	},
+}
+
+// refusals has the error with which a server refuses a whole array, for the fixtures with
+// such an array. When its elements have values, the result does not have that error, but the
+// log of the session has.
+var refusals = map[string]string{
+	// Recorded.IntArr, of which the server has no value, by element neither.
+	"recorded-structures": "the CPU refused GetMultiVariables with return value 0x0000000000008104 (code -32508)",
+	"structures":          "the CPU refused GetMultiVariables with return value 0x8020AB001992FF01 (code -255)",
+}
+
+// refusal returns what the log has of refused arrays: each text once.
+func refusal(log string) string {
+	var all []string
+	for line := range strings.Lines(log) {
+		if _, text, ok := strings.Cut(line, `msg="s7commplus: whole arrays refused, asking for their elements"`); ok {
+			_, text, _ = strings.Cut(text, "refusal=")
+			if text = strings.Trim(text, "\"\n"); !slices.Contains(all, text) {
+				all = append(all, text)
+			}
+		}
+	}
+	return strings.Join(all, "; ")
 }
 
 // indices returns the ends of the names of all elements, those of the last dimension
@@ -172,7 +196,9 @@ func (c *client) wholes(ctx context.Context) {
 		}
 	}
 	given := map[string]any{}
-	for i, r := range get(ctx, c.session, p, singles) {
+	got := get(ctx, c.session, p, singles)
+	c.subscribe(ctx, c.session, p, singles, got)
+	for i, r := range got {
 		if r.err == nil {
 			given[singles[i]] = r.value
 		}
@@ -181,7 +207,9 @@ func (c *client) wholes(ctx context.Context) {
 		}
 	}
 	var found []string
-	for i, r := range get(ctx, c.session, p, names) {
+	got = get(ctx, c.session, p, names)
+	c.subscribe(ctx, c.session, p, names, got)
+	for i, r := range got {
 		if slices.ContainsFunc(all[i].leaves(), func(n string) bool { return given[n] == nil }) {
 			if r.err == nil {
 				c.note(names[i]+", as a whole", r.value, nil, want{is: errAbsent})
@@ -196,6 +224,7 @@ func (c *client) wholes(ctx context.Context) {
 		found = append(found, names[i]+": "+way)
 	}
 	c.note("arrays and structures", found, nil, want{value: wholes[c.fixture.ID]})
+	c.note("refusal of a whole array", refusal(c.log.String()), nil, want{value: refusals[c.fixture.ID]})
 }
 
 // values adds the value of every single member that a fixture declares to all. element is

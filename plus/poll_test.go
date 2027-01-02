@@ -61,7 +61,7 @@ func (p *plant) slower(round int, d time.Duration) {
 	p.answered = func(request, payload string) string {
 		if request == "1.100 1.101" {
 			if n++; n == round {
-				time.Sleep(d)
+				p.wait = d
 			}
 		}
 		return payload
@@ -285,7 +285,7 @@ func TestPollOutcomesWithAnError(t *testing.T) {
 								if name == "connection" {
 									_ = s.transport.Close()
 								}
-								time.Sleep(time.Minute)
+								p.wait = time.Minute
 							}
 							return payload
 						}
@@ -358,10 +358,7 @@ func TestPollLimitationChangedBackInARound(t *testing.T) {
 // address, so the reply to another request would be seen.
 func TestPollBesideOthers(t *testing.T) {
 	p := ints(2)
-	p.answered = func(_, payload string) string {
-		time.Sleep(10 * time.Millisecond)
-		return payload
-	}
+	p.trip = 10 * time.Millisecond
 	polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
 		var wg sync.WaitGroup
 		var stop atomic.Bool

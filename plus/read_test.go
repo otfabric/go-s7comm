@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-s7comm/plus/internal/wire"
 )
@@ -116,6 +117,10 @@ type plant struct {
 	// answered gets each request, as in log, with the reply that was made for
 	// it, and returns the one to send. It may change p.
 	answered func(request, payload string) string
+	// trip is how long every reply takes, and wait how much longer the next one does, which
+	// answered may set. The time passes when mu is free: a goroutine that waits for a mutex
+	// stops the clock of synctest, and then the time would never be over.
+	trip, wait time.Duration
 	// replied is called after each reply, and before the next request is read.
 	replied func()
 }
@@ -135,13 +140,19 @@ func (p *plant) requests() (all []string) {
 
 // answer returns the reply to a request.
 func (p *plant) answer(r request) string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	logged := len(p.log)
-	payload := p.payload(r)
-	if p.answered != nil && len(p.log) > logged {
-		payload = p.answered(p.log[logged], payload)
-	}
+	payload, wait := "", time.Duration(0)
+	p.change(func() {
+		logged := len(p.log)
+		payload = p.payload(r)
+		if len(p.log) == logged {
+			return
+		}
+		if p.answered != nil {
+			payload = p.answered(p.log[logged], payload)
+		}
+		wait, p.wait = p.trip+p.wait, 0
+	})
+	time.Sleep(wait)
 	return payload
 }
 

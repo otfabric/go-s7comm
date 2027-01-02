@@ -49,6 +49,8 @@ What a fixture expects has to come. [known_test.go](plus/interop/harness/known_t
 - a fixture is new or gone, or has a field, a step or an outcome that the suite does not know,
 - a server declares other capabilities than the list in [harness_test.go](plus/interop/harness/harness_test.go) has. That list says which fixtures a server is not asked, and why, so a capability that is lost cannot hide there.
 
+Everything that is read is subscribed to as well, and its first value has to be the one that was read, or the kind of its error.
+
 A fixture about the type of one block passes in two ways: module plus asks for a type by its id, and for all types when that is refused. The suite also checks which of the two it was, from the debug log of the session. So a fault in the first way shows, although the second would hide it.
 
 After the steps of a fixture, every array and every structure is read as a whole, and its single values beside it. [whole_test.go](plus/interop/harness/whole_test.go) puts the whole together from the single ones with code of its own: a member that is lost, or an element in another place, is a failure. Its table has every array and structure that is read so, with the number of parts, and whether the server refused the whole first. So an array that a server begins to give with one address shows too.

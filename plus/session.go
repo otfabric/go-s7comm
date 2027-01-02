@@ -85,10 +85,14 @@ type Session struct {
 	// turn is held by whoever has a request under way, up to its reply.
 	turn chan struct{}
 	// These belong to whoever has the turn. Until the session is open that is
-	// the goroutine that opens it. reads counts the requests that read.
-	sequence uint16
-	reads    uint32
-	id       uint32
+	// the goroutine that opens it. reads counts the requests that read, and changes
+	// those that create or delete something: each kind has its own numbers.
+	sequence  uint16
+	reads     uint32
+	changes   uint32
+	id        uint32
+	container uint32 // for subscriptions; 0 when the CPU gave none
+	created   uint32 // how many subscriptions were asked for
 
 	reading sync.WaitGroup
 	closing sync.Once
@@ -100,14 +104,25 @@ type Session struct {
 	pending  *exchange
 	ways     [kindsOf]way
 	whyAlone [kindsOf]error // set when all of a kind are too large
+	// subscriptions are those that are in the CPU as far as this side knows, by id: also
+	// those that were closed, until the CPU says that it deleted them. strays counts those
+	// that the CPU may have created without a usable id, which nobody can delete.
+	subscriptions map[uint32]*Subscription
+	strays        int
 }
 
 // exchange is a request that waits for its reply.
 type exchange struct {
-	function  wire.Function
-	sequence  uint16
-	reply     chan wire.Response // has room for the one reply
-	abandoned bool               // nobody waits any more; whoever receives the reply gives the turn back
+	function wire.Function
+	sequence uint16
+	reply    chan wire.Response // has room for the one reply
+	// arrived, when set, gets the reply as soon as it is there, also when nobody waits
+	// for it any more, and before anything that comes behind it is looked at.
+	arrived func(wire.Response)
+	// early, when set, gets each notification for an unknown subscription that comes before
+	// the reply, in the same way.
+	early     func(wire.Response)
+	abandoned bool // nobody waits any more; whoever receives the reply gives the turn back
 }
 
 // Dial connects to the CPU at address, a host or an IP address with an
@@ -303,7 +318,7 @@ func (s *Session) create(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, readError(err)
 	}
-	s.id = reply.Session
+	s.id, s.container = reply.Session, reply.Container
 	s.info.Device = reply.Device
 	return reply.Version, nil
 }
@@ -325,6 +340,25 @@ func (s *Session) next() uint16 {
 	return n
 }
 
+// change returns the number of the next request that creates or deletes something. The
+// setup of the session has the number 0.
+func (s *Session) change() uint32 {
+	s.changes++
+	return s.changes
+}
+
+// background runs f until it ends by itself, which it has to when the session does. It
+// reports whether f runs: it does not once the session has ended or is being closed.
+func (s *Session) background(f func()) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.err != nil {
+		return false
+	}
+	s.reading.Go(f) // Close waits for it only after it has set closed
+	return true
+}
+
 // fragmentSize is the data of a frame that fits in one TPDU, with TLS and
 // everything else around it.
 func (s *Session) fragmentSize() int {
@@ -342,6 +376,11 @@ func (s *Session) fragmentSize() int {
 // checks are made when the turn has come, for what may have changed until then. The
 // first error is that of request, and nothing is sent.
 func (s *Session) request(ctx context.Context, f wire.Function, version byte, build func(uint16) []byte, checks ...func() error) ([]byte, wire.ReturnValue, error) {
+	return s.ask(ctx, &exchange{function: f}, version, build, checks...)
+}
+
+// ask is request with an exchange that has its function, and its arrived if it needs one.
+func (s *Session) ask(ctx context.Context, x *exchange, version byte, build func(uint16) []byte, checks ...func() error) ([]byte, wire.ReturnValue, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
@@ -358,7 +397,7 @@ func (s *Session) request(ctx context.Context, f wire.Function, version byte, bu
 			return nil, 0, err
 		}
 	}
-	x := &exchange{function: f, sequence: s.next(), reply: make(chan wire.Response, 1)}
+	x.sequence, x.reply = s.next(), make(chan wire.Response, 1)
 	s.mu.Lock()
 	s.pending = x
 	s.mu.Unlock()
@@ -377,7 +416,7 @@ func (s *Session) request(ctx context.Context, f wire.Function, version byte, bu
 	if reply.Cut {
 		return nil, 0, errCut
 	}
-	value, err := accepted(f, reply)
+	value, err := accepted(x.function, reply)
 	return reply.Payload, value, err
 }
 
@@ -481,7 +520,8 @@ func (s *Session) receive(m wire.Message) error {
 		return readError(err)
 	}
 	if reply.Notification {
-		s.log.Debug("s7commplus: notification ignored")
+		reply.Cut = m.Cut
+		s.notified(reply)
 		return nil
 	}
 	s.mu.Lock()
@@ -496,11 +536,14 @@ func (s *Session) receive(m wire.Message) error {
 	if x.function != reply.Function && !reply.Function.IsError() {
 		return fmt.Errorf("%w: reply to %s in place of %s, with its number %d", ErrProtocol, reply.Function, x.function, reply.Sequence)
 	}
+	reply.Cut = m.Cut
+	if x.arrived != nil {
+		x.arrived(reply)
+	}
 	if abandoned {
 		<-s.turn
 		return nil
 	}
-	reply.Cut = m.Cut
 	x.reply <- reply
 	return nil
 }
@@ -577,10 +620,10 @@ func (s *Session) Close() error {
 				// A reply is passed over, and the turn would come only after it.
 				s.end(ErrClosed)
 			} else {
-				// The number is the first one of the counter for requests that
+				// The number is the next one of the counter for requests that
 				// change something, as S7CommPlusDriver counts.
 				_, _, err := s.request(context.Background(), wire.FuncDeleteObject, wire.Version2, func(seq uint16) []byte {
-					return wire.DeleteSession(seq, s.id, 1)
+					return wire.DeleteSession(seq, s.id, s.change())
 				})
 				s.log.Debug("s7commplus: session deleted", "error", err)
 			}

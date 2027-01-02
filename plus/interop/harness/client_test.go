@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -309,6 +310,61 @@ func (c *client) read(ctx context.Context, who string, s *plus.Session, p *plus.
 			continue
 		}
 		c.note(who+v.Name, got[i].value, got[i].err, v.want)
+	}
+	if who == "" && err == nil {
+		c.subscribe(ctx, s, p, names, got)
+	}
+}
+
+// subscribe asks for the first values of subscriptions to what was read, and has the server
+// delete them. Each value has to be the one that Read gave, which the fixture or the server's
+// declaration was compared with, or the same kind of error. No fixture has a change of a value.
+func (c *client) subscribe(ctx context.Context, s *plus.Session, p *plus.Program, names []string, got []reading) {
+	type expected struct {
+		variable *plus.Variable
+		want     want
+	}
+	var all []expected
+	for i, r := range got {
+		v, err := p.Variable(names[i])
+		if err != nil {
+			continue // read has that
+		}
+		e := expected{v, want{value: r.value}}
+		refused := (*plus.RefusedError)(nil)
+		switch {
+		case r.planned > 0: // it has no address of its own
+			_, err := s.Subscribe(ctx, plus.SubscribeConfig{}, v)
+			c.note(names[i]+", subscribed", nil, err, want{is: plus.ErrUnsupported})
+			continue
+		case r.parts > 0 || errors.As(r.err, &refused): // or the server refused that one
+			e.want = want{refusal: true}
+		case r.err != nil:
+			e.want = want{is: plus.ErrValue} // the only other error that a value has here
+		}
+		all = append(all, e)
+	}
+	for some := range slices.Chunk(all, 20) { // so that they fit in a request
+		var variables []*plus.Variable
+		for _, e := range some {
+			variables = append(variables, e.variable)
+		}
+		where := "subscription from " + some[0].variable.Name()
+		sub, err := s.Subscribe(ctx, plus.SubscribeConfig{Cycle: 100 * time.Millisecond}, variables...)
+		if !slices.ContainsFunc(some, func(e expected) bool { return !e.want.refusal && e.want.is == nil }) {
+			c.note(where, nil, err, want{refusal: true}) // not one value, so there is none
+			continue
+		}
+		if err != nil {
+			c.note(where, nil, err, want{})
+			continue
+		}
+		update, err := sub.Next(ctx)
+		c.note(where, len(update.Changes), err, want{value: len(some)})
+		for _, change := range update.Changes {
+			c.note(change.Variable.Name()+", subscribed", change.Value, change.Err, some[change.Index].want)
+		}
+		c.note(where+", close", nil, sub.Close(), want{})
 	}
 }
 
