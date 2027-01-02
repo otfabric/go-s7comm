@@ -88,7 +88,14 @@ func must(err error) {
 	}
 }
 
-func pinned() Config { return Config{PinnedSHA256: [][sha256.Size]byte{pki().pin}} }
+func pinned() Config { return patient(Config{PinnedSHA256: [][sha256.Size]byte{pki().pin}}) }
+
+// patient gives cfg a limit for opening that is not reached, on a slow machine either. Every
+// test that opens a session has it, but for those of the limit itself.
+func patient(cfg Config) Config {
+	cfg.OpenTimeout = time.Minute
+	return cfg
+}
 
 // cpu is the other end of one connection. Its methods are the steps that a
 // CPU takes; a test makes a script of them.
@@ -228,8 +235,11 @@ func waitDone(t *testing.T, s *Session) {
 }
 
 func TestSession(t *testing.T) {
-	withCA := Config{RootCAs: pki().roots}
-	for name, cfg := range map[string]Config{"CA": withCA, "pin": pinned(), "any": {InsecureAcceptAnyCertificate: true}} {
+	anyone := slow()
+	anyone.PinnedSHA256, anyone.InsecureAcceptAnyCertificate = nil, true
+	withCA := slow()
+	withCA.PinnedSHA256, withCA.RootCAs = nil, pki().roots
+	for name, cfg := range map[string]Config{"CA": withCA, "pin": slow(), "any": anyone} {
 		t.Run(name, func(t *testing.T) {
 			var requests []request
 			address := startCPU(t, 1024, func(p *cpu) {
@@ -287,7 +297,7 @@ func TestSessionWithWarning(t *testing.T) {
 		p.setup()
 		p.delete()
 	})
-	s, err := Dial(t.Context(), address, pinned())
+	s, err := Dial(t.Context(), address, slow())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +308,7 @@ func TestSessionWithWarning(t *testing.T) {
 // than one TSDU.
 func TestSmallTPDU(t *testing.T) {
 	address := startCPU(t, 128, func(p *cpu) { p.open(); p.delete() })
-	s, err := Dial(t.Context(), address, pinned())
+	s, err := Dial(t.Context(), address, slow())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +492,7 @@ func TestCertificateRefused(t *testing.T) {
 				_, err := p.read()
 				created <- err == nil
 			})
-			_, err := Dial(t.Context(), address, cfg)
+			_, err := Dial(t.Context(), address, patient(cfg))
 			var opened *OpenError
 			var refused *CertificateError
 			if !errors.Is(err, ErrCertificate) || !errors.As(err, &opened) || opened.Stage != StageTLS || !errors.As(err, &refused) {
@@ -764,7 +774,7 @@ func TestSessionEnds(t *testing.T) {
 // Events and notifications are read, and change nothing.
 func TestSessionSkips(t *testing.T) {
 	var log syncBuffer
-	cfg := pinned()
+	cfg := slow()
 	cfg.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	address := startCPU(t, 1024, func(p *cpu) {
 		const event = "72fe0010 00000000 00000400 00000000 00000000"
@@ -807,7 +817,7 @@ func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return 
 
 func TestWarningWithoutCheck(t *testing.T) {
 	var log syncBuffer
-	s := opened(t, Config{InsecureAcceptAnyCertificate: true, Logger: slog.New(slog.NewTextHandler(&log, nil))}, func(p *cpu) { p.delete() })
+	s := opened(t, patient(Config{InsecureAcceptAnyCertificate: true, Logger: slog.New(slog.NewTextHandler(&log, nil))}), func(p *cpu) { p.delete() })
 	_ = s.Close()
 	if !strings.Contains(log.String(), "level=WARN") || !strings.Contains(log.String(), "not checked") {
 		t.Errorf("log: %s", log.String())
@@ -855,7 +865,7 @@ func TestCloseIsBounded(t *testing.T) {
 		wg.Wait()
 	})
 	t.Run("refused", func(t *testing.T) {
-		s := opened(t, pinned(), func(p *cpu) { p.reply(p.expect(wire.FuncDeleteObject), "83ff7f"); p.drain() })
+		s := opened(t, slow(), func(p *cpu) { p.reply(p.expect(wire.FuncDeleteObject), "83ff7f"); p.drain() })
 		if err := s.Close(); err != nil || s.Err() != ErrClosed {
 			t.Errorf("%v, %v", err, s.Err())
 		}
@@ -864,7 +874,7 @@ func TestCloseIsBounded(t *testing.T) {
 
 func TestCloseTwiceAndAtOnce(t *testing.T) {
 	requests := make(chan int, 1)
-	s := opened(t, pinned(), func(p *cpu) {
+	s := opened(t, slow(), func(p *cpu) {
 		n := 0
 		for {
 			r, err := p.read()

@@ -44,6 +44,8 @@ func (e *OpenError) Unwrap() error
 func (e *RefusedError) Error() string
 func (e *endedError) Error() string
 func (e *endedError) Unwrap() []error
+func (e *missingPart) Error() string
+func (e *missingPart) Unwrap() error
 func (e *missingParts) Error() string
 func (e *missingParts) Unwrap() []error
 func (e partsError) Error() string

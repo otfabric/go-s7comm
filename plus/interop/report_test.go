@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-s7comm/plus"
 	"github.com/otfabric/go-s7comm/plus/internal/report"
@@ -24,7 +25,7 @@ func TestReport(t *testing.T) {
 	if err := os.WriteFile(ca, []byte(s.Certificate), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	session, err := plus.Dial(t.Context(), s.Address, plus.Config{RootCAs: s.Roots})
+	session, err := plus.Dial(t.Context(), s.Address, plus.Config{RootCAs: s.Roots, OpenTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}

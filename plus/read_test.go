@@ -116,6 +116,8 @@ type plant struct {
 	// answered gets each request, as in log, with the reply that was made for
 	// it, and returns the one to send. It may change p.
 	answered func(request, payload string) string
+	// replied is called after each reply, and before the next request is read.
+	replied func()
 }
 
 // change does f to p while nothing is answered.
@@ -221,6 +223,9 @@ func (p *plant) serve(c *cpu) {
 			return
 		}
 		c.reply(r, p.answer(r))
+		if p.replied != nil {
+			p.replied()
+		}
 	}
 }
 

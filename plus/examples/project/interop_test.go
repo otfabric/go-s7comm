@@ -47,7 +47,7 @@ func start(t *testing.T, env ...string) *testserver.Server {
 
 func browse(t *testing.T, s *testserver.Server) (*plus.Session, *plus.Program) {
 	t.Helper()
-	session, err := plus.Dial(t.Context(), s.Address, plus.Config{PinnedSHA256: [][sha256.Size]byte{s.Pin}})
+	session, err := plus.Dial(t.Context(), s.Address, plus.Config{PinnedSHA256: [][sha256.Size]byte{s.Pin}, OpenTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}

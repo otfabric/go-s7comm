@@ -556,9 +556,7 @@ func TestBrowseCancelled(t *testing.T) {
 func TestBrowseAndClose(t *testing.T) {
 	asked, answer := make(chan struct{}), make(chan struct{})
 	deleted := make(chan bool, 1)
-	cfg := pinned()
-	cfg.CloseTimeout = time.Minute // not to be reached, on a slow machine either
-	s := opened(t, cfg, func(c *cpu) {
+	s := opened(t, slow(), func(c *cpu) {
 		r := c.expect(wire.FuncExplore)
 		close(asked)
 		<-answer

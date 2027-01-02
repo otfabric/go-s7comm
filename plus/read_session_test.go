@@ -252,7 +252,7 @@ func TestReadRequestsOfARefusingCPU(t *testing.T) {
 	// The numbers in the README. The address of the second one is so long that
 	// two of them fit into a request, which is the worst.
 	short := variables(t, program, "D1.m0")[0]
-	long := &Variable{steps: slices.Repeat([]step{{member: Member{ID: 1 << 30}, index: 1 << 30, hasIndex: true}}, 32), form: short.form}
+	long := &Variable{steps: slices.Repeat([]step{{member: &Member{ID: 1 << 30}, index: 1 << 30, hasIndex: true}}, 32), form: short.form}
 	for _, tt := range []struct {
 		v    *Variable
 		want int
@@ -313,7 +313,7 @@ func TestReadLimits(t *testing.T) {
 	}
 	// A date takes 2 octets in a reply, and many more here.
 	dates, _ := arrayFormOf(9, 1<<18)
-	date := &Variable{steps: []step{{}}, form: dates}
+	date := &Variable{steps: []step{{member: &Member{}}}, form: dates}
 	if _, err := newReader(s, []*Variable{date, date}).batches(); err != nil || dates.kept != moment<<18 {
 		t.Error(dates.kept, err)
 	}

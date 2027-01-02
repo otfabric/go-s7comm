@@ -259,19 +259,98 @@ func TestReadMomentsInOneRequest(t *testing.T) {
 	// By the octets: of addresses so long that six fit, a DTL is not kept together, and
 	// of some that are a little shorter it is.
 	address := func(steps int) *Variable {
-		return &Variable{steps: slices.Repeat([]step{{member: Member{ID: 1 << 30}}}, steps)}
+		return &Variable{steps: slices.Repeat([]step{{member: &Member{ID: 1 << 30}}}, steps)}
 	}
 	for _, tt := range []struct {
 		steps int
 		want  [][]int
 	}{{18, [][]int{{0}, {1, 2, 3, 4, 5, 6, 7, 8}}}, {25, [][]int{{0, 1, 2, 3, 4, 5}, {6, 7, 8}}}} {
-		all := []*Variable{address(tt.steps)}
+		at := &Variable{moments: []int{0}}
 		for range 8 {
-			all = append(all, address(tt.steps))
+			at.parts = append(at.parts, address(tt.steps))
 		}
-		all[1].run = 8
-		if got, err := newReader(s, all).batches(); err != nil || !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("%d octets: %v, %v; want %v", all[0].address().Size(), got, err, tt.want)
+		if got, err := newReader(s, []*Variable{address(tt.steps), at}).batches(); err != nil || !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%d octets: %v, %v; want %v", at.parts[0].address().Size(), got, err, tt.want)
+		}
+	}
+}
+
+// A part of a DTL is a variable like any other when it is read by itself, wherever it
+// stands: what belongs together is known of the DTL only.
+func TestReadPartsOfAMoment(t *testing.T) {
+	p := pumps()
+	s, program := p.browsed(t)
+	v := variables(t, program, "D1.pump.on", "D1.at", "D1.ats")
+	on, at := v[0], v[1].Parts()
+	want := []any{uint16(2026), uint8(10), uint8(2), uint8(6), uint8(12), uint8(34), uint8(56), uint32(123456789)}
+	read := func(what string, want []any, v ...*Variable) {
+		t.Helper()
+		results, err := s.Read(t.Context(), v...)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		for i, r := range results {
+			if r.Err != nil || r.Value != want[i] || r.Parts != 0 {
+				t.Errorf("%s: %d: %+v, want %v", what, i, r, want[i])
+			}
+		}
+	}
+	for i, part := range at {
+		read(part.Name(), []any{true, want[i]}, on, part)
+		for _, before := range []int{12, 13, 19, 20} { // around the end of a request
+			all, values := append(slices.Repeat([]*Variable{on}, before), part), append(slices.Repeat([]any{true}, before), want[i])
+			read(fmt.Sprintf("%d before %s", before, part.Name()), values, all...)
+		}
+	}
+	read("the month before the year", []any{want[1], want[0]}, at[1], at[0])
+	back, values := slices.Clone(at), slices.Clone(want)
+	slices.Reverse(back)
+	slices.Reverse(values)
+	read("the other way round", values, back...)
+	last := v[2].Parts()[8] // the year of the last of two
+	read("the year of an element", []any{true, uint16(2262)}, on, last)
+}
+
+// The number of parts counts every address, also those of an array in a structure that
+// was refused as a whole.
+func TestReadPartsWithARefusedArray(t *testing.T) {
+	p := pumps()
+	p.values["1.9.1"] = "!" + vlq(0x8020AB001992FF01, false)
+	p.values["1.9.1.0"], p.values["1.9.1.1"] = "000b0001", "000b0002"
+	s, program := p.browsed(t)
+	v := variables(t, program, "D1.pump", "D1.pump.row", "D1.pumps[1]")
+	results, err := s.Read(t.Context(), v...)
+	if err != nil || results[0].Err != nil || results[0].Parts != 4 || results[1].Parts != 2 || results[2].Parts != 3 {
+		t.Fatalf("%+v, %v", results, err)
+	}
+	if row := results[0].Value.(Structure).Member("row"); !reflect.DeepEqual(row.Value, []uint16{1, 2}) || row.Parts != 0 {
+		t.Errorf("%+v", row)
+	}
+	// Also when one of them has no value.
+	p.change(func() { delete(p.values, "1.9.1.1") })
+	results, err = s.Read(t.Context(), v[0])
+	if err != nil || results[0].Parts != 4 || !isRefusal(results[0].Err) || !strings.Contains(results[0].Err.Error(), `1 of 3 parts have no value, the first: "D1.pump.row": `) ||
+		!strings.Contains(results[0].Err.Error(), `1 of 2 parts have no value, the first: "D1.pump.row[1]": `) {
+		t.Errorf("%+v, %v", results, err)
+	}
+}
+
+// A name with a quotation mark in it cannot be given. A part with it would have the name
+// of another variable.
+func TestPartsWithAQuotationMark(t *testing.T) {
+	const inner, deep = 0x92020001, 0x92030001
+	p := oneBlock(decl{name: "s", id: 9, typ: 17, inner: inner}, decl{name: "t", id: 10, typ: 17, inner: deep}, decl{name: `q"`, id: 11, typ: 17, inner: deep})
+	p.types[inner] = []decl{{name: `a"."b`, id: 1, typ: 5}, {name: "a", id: 2, typ: 17, inner: deep}}
+	p.types[deep] = []decl{{name: "b", id: 1, typ: 5}, {name: "c.d", id: 2, typ: 5}}
+	_, program := p.browsed(t)
+	if v, err := program.Variable("D1.s"); v != nil || !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "quotation mark") {
+		t.Errorf("%v, %v", v, err)
+	}
+	for _, name := range []string{"D1.s.a", "D1.t"} { // what is beside it has its parts
+		for _, part := range variables(t, program, name)[0].Parts() {
+			if again, err := program.Variable(part.Name()); err != nil || addressText(again) != addressText(part) {
+				t.Errorf("%s: %v", part.Name(), err)
+			}
 		}
 	}
 }
@@ -416,6 +495,19 @@ func TestReadWholeArrayRefusedLimits(t *testing.T) {
 	}
 }
 
+// An array without elements, which Browse does not give, has none to ask for: it keeps the
+// refusal, and is not an empty value.
+func TestReadWholeArrayRefusedWithoutElements(t *testing.T) {
+	p := oneBlock(decl{name: "a", id: 9, typ: 5, dims: []Dimension{{0, 1}}}, decl{name: "x", id: 11, typ: 5})
+	p.values["1.9"], p.values["1.11"] = "!"+vlq(0x8020AB001992FF01, false), "00070001"
+	s, program := p.browsed(t)
+	program.Blocks[0].Type.Members[0].Dimensions[0].Count = 0
+	results, err := s.Read(t.Context(), variables(t, program, "D1.a", "D1.x")...)
+	if err != nil || results[0].Value != nil || results[0].Parts != 0 || !isRefusal(results[0].Err) || !strings.Contains(results[0].Err.Error(), "an array without elements") {
+		t.Errorf("%+v, %v", results, err)
+	}
+}
+
 // The end of ctx while the elements are asked for, and while the level is.
 func TestReadWholeArrayRefusedInterrupted(t *testing.T) {
 	for _, at := range []string{"level", "1.9.0 1.9.1", "8a0e0001"} {
@@ -530,6 +622,42 @@ func TestPartsAllocations(t *testing.T) {
 	}
 }
 
+// The limits are for one Read too: many refused arrays, deep in structures and with long
+// names, take little, and so do their errors. A name is made when an error is printed.
+func TestReadRefusedArraysAllocations(t *testing.T) {
+	const levels, arrays, elements = maxTypeDepth - 1, 273, 60
+	name := strings.Repeat("x", 60000)
+	in := &Type{ID: 1, Members: []Member{{Name: name, ID: 1, DataType: 5, Dimensions: []Dimension{{-1, elements}}}}}
+	path := "D1"
+	for i := range uint32(levels - 1) {
+		in = &Type{ID: 2 + i, Members: []Member{{Name: "s", ID: 1, DataType: 17, Struct: in}}}
+		path += ".s"
+	}
+	program := &Program{Blocks: []Block{{ID: 0x8A0E0001, Name: "D1", Type: in}}}
+	v, err := program.Variable(path + "." + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := refusedItem(1)
+	all := make([]Result, arrays)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := range all {
+		array, err := v.byElements(maxReadVariables)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all[i] = array.together(slices.Repeat([]Result{{Err: refusal}}, elements))
+	}
+	runtime.ReadMemStats(&after)
+	if octets := after.TotalAlloc - before.TotalAlloc; octets > 32<<20 {
+		t.Errorf("%d octets", octets)
+	}
+	if text := all[0].Err.Error(); !strings.Contains(text, `60 of 60 parts have no value, the first: "`+path+"."+name+`[-1]": the CPU refused`) || !isRefusal(all[0].Err) {
+		t.Error(text[:100], text[len(text)-200:])
+	}
+}
+
 // Whatever a CPU declares, the parts of it have values of the types that the whole has.
 func FuzzParts(f *testing.F) {
 	f.Add([]byte{17, 0, 2, 5, 1, 3, 67, 0, 14, 0})
@@ -593,7 +721,7 @@ func FuzzParts(f *testing.F) {
 			if results[i].Value == nil {
 				results[i].Value = reflect.Zero(part.form.value).Interface()
 			}
-			if part.run > 0 && take() < 200 { // the year of a moment that exists
+			if slices.Contains(v.moments, i) && take() < 200 { // the year of a moment that exists
 				for k, n := range []any{uint16(2000), uint8(1 + take()%12), uint8(1 + take()%28), take(), take() % 24, take() % 60, take() % 60, uint32(take())} {
 					results[i+k].Value = n
 				}

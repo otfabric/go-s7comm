@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -30,7 +31,8 @@ type PollRound struct {
 	// Began is when the round began. The values came after that.
 	Began time.Time
 	// Missed is the number of rounds that were due before this one and were left out,
-	// because the round before and its report took longer than the interval.
+	// because the round before and its report took longer than the interval. It is
+	// 2,147,483,647 at most.
 	Missed int
 	// Results has the outcome for each variable, in their order. It is the receiver's.
 	Results []Result
@@ -55,7 +57,9 @@ type PollRound struct {
 // and between two rounds the error of ctx, or that of Session.Err when the session ends.
 // It never returns nil. An error of Read can come with results: report gets them before
 // Poll ends, and both errors are returned. After the time limit of a round the session
-// is still open.
+// is still open, unless the CPU did not even take the request: when that is still being
+// written 0.1 s after the limit, the session ends, as is written for Browse. The error
+// then matches ErrDisconnected too. Session.Err says whether the session has ended.
 //
 // Poll does not open a session again and does not browse again. An error in the results
 // does not end it. After ErrStale the values of that variable do not come back: return
@@ -96,8 +100,9 @@ func (s *Session) Poll(ctx context.Context, variables []*Variable, config PollCo
 		}
 		due, missed = due.Add(interval), 0
 		if late := time.Since(due); late > 0 {
-			missed = int((late + interval - 1) / interval)
-			due = due.Add(time.Duration(missed) * interval)
+			n := (late-1)/interval + 1
+			missed = int(min(n, math.MaxInt32)) // an int may have 32 bits
+			due = due.Add(n * interval)
 		}
 		select {
 		case <-time.After(time.Until(due)):

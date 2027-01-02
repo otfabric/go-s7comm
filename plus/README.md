@@ -175,7 +175,7 @@ if err != nil {
 value, err := plus.Value[float32](results[0]) // each has a value or an error of its own
 ```
 
-`Program.Variable` finds a variable by its name: the data block, and the members with points between them. A tag of a PLC tag table has the name of its area in place of a data block: `inputs.Start`, `outputs.Lamp`, `bit memory.Alarm`. When a data block has such a name, the name means the data block. An element of an array has its indices in brackets, with a comma between them, as the program declares them: `Motor.matrix[1,-2]`. A name with a point or an opening bracket in it has to be in quotation marks. Upper and lower case count. A `Variable` does not change, and may be used again.
+`Program.Variable` finds a variable by its name: the data block, and the members with points between them. A tag of a PLC tag table has the name of its area in place of a data block: `inputs.Start`, `outputs.Lamp`, `bit memory.Alarm`. When a data block has such a name, the name means the data block, and the tags of that area cannot be read: give the block another name. An element of an array has its indices in brackets, with a comma between them, as the program declares them: `Motor.matrix[1,-2]`. A name with a point or an opening bracket in it has to be in quotation marks. Upper and lower case count. A `Variable` does not change, and may be used again.
 
 `Session.Read` reads any number of them and gives a `Result` for each. What the CPU refuses, and what is not understood, has an error there and does not take the others with it. If a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. When no value is good and the CPU refused at least one variable, there is one more request, for the [access level](#access).
 
@@ -203,6 +203,7 @@ These give `ErrUnsupported`:
 - **Counters and timers**: the two areas with their tags. S7CommPlusDriver names both as not done yet, and we found no source that says how their values travel.
 - **As a whole**: a data block, and an area. Read their members by name.
 - **Types**: Pointer, Any, Variant, `Remote`, and parameters such as Timer, Counter or Block_DB. Also a structure with a member of such a type: read its other members by name.
+- **Names with a quotation mark in them**, which `Program.Variable` does not take, and a structure with such a member: read its other members by name.
 
 **No value is converted from another type.** The type of the value in the reply has to be the one that belongs to the data type, an array must have the declared number of elements, a text its declared length, and what is no value of the type, such as a Bool of 2 or a month 13, is an `ErrValue`.
 
@@ -227,7 +228,9 @@ One address gives a whole array of one dimension whose elements have a fixed wid
 - **All or nothing.** When one part has no value, the variable has none, and its error has the reason of each missing part. Read the parts themselves, `session.Read(ctx, v.Parts()...)`, to get an outcome for each.
 - **The check** is that of every variable, for each part. A structure that has more or fewer members than `Browse` found gives `ErrStale`.
 
-**When the CPU refuses an array as a whole,** `Read` asks for its elements, once, in the same call. `Result.Parts` is then the number of elements, and 0 when the CPU gave the array with one address. The next `Read` asks for the whole again: name the elements to save that request. Nothing is asked for when the access level is `AccessNone`, or when there are too many elements. Then the refusal stands, and says so.
+**When the CPU refuses an array as a whole,** `Read` asks for its elements, once, in the same call. `Result.Parts` is then the number of elements, and 0 when the CPU gave the array with one address. For a structure it counts every address, those elements included. The next `Read` asks for the whole again: name the elements to save that request.
+
+The refusal stands, and no element is asked for, in two cases. When no value in the call is good, `Read` asks for the access level first, and stops there at `AccessNone`. When a value is good, the CPU gives something at its level, whatever that is: then the level is not asked for, and the elements are. And when there are too many elements, the error says so.
 
 #### When the program of the CPU changes
 
@@ -262,9 +265,9 @@ err := session.Poll(ctx, variables, plus.PollConfig{Interval: time.Second}, func
 `Session.Poll` reads the variables at an interval, the first time at once, and calls the function with each round. It is tested on virtual time ([poll_test.go](poll_test.go)).
 
 - **A round is one `Read`,** with its time and an outcome for each variable, whether a value changed or not. There is one round at a time. `Poll` starts no goroutine: the function runs between two rounds.
-- **No burst.** When a round and what is done with it take longer than the interval, the rounds that were due meanwhile are left out and counted, and not made up for. So a slow application makes the polling slower. Results do not pile up, since nothing is kept but the round that is worked on.
+- **No burst.** When a round and what is done with it take longer than the interval, the rounds that were due meanwhile are left out and counted, up to 2,147,483,647, and not made up for. So a slow application makes the polling slower. Results do not pile up, since nothing is kept but the round that is worked on.
 - **It ends** with the context, with the session, or when the function returns an error. When `Read` gives an error and outcomes, the function gets the outcomes first, so that an `ErrStale` in them is not lost. `Poll` does not open a session or browse again. After `ErrStale`, the application decides.
-- **A round has a time limit,** `PollConfig.RoundTimeout`, 10 s when it is 0. A CPU that does not answer would hold it for as long as the connection lasts. After the limit the session is still open, and the next request waits for the late reply.
+- **A round has a time limit,** `PollConfig.RoundTimeout`, 10 s when it is 0. A CPU that does not answer would hold it for as long as the connection lasts. After the limit the session is still open, and the next request waits for the late reply. The exception is a CPU that does not even take the request: if that is still being written 0.1 s after the limit, the session ends, [as in `Browse`](#how-long-it-takes), and the error matches `ErrDisconnected` too. Look at `Session.Err`.
 
 **It is no subscription.** A value that changes and changes back between two rounds is not seen (`TestPollLimitationChangeBetweenRounds`). And each round has the [limits of `Read`](#when-the-program-of-the-cpu-changes), the best-effort check included: repeating it makes them no smaller (`TestPollLimitationChangedBackInARound`).
 
@@ -378,8 +381,8 @@ The two share sources. That both agree with this module is interoperability, and
 | Reading whole arrays of other small elements with one address | Not yet verified |
 | Reading structures, arrays of structures and arrays of any other kind, by their parts | Simulator verified, [by hand](#structures-and-arrays-by-their-parts) |
 | Reading `DTL`, by its eight members | Not yet verified: no reference server has one |
-| Reading the elements of an array that the CPU refuses as a whole | Simulator verified, by hand |
-| Reading tags of the inputs, the outputs and the bit memory | Simulator verified, [by hand, with one of the two](#tags-of-the-areas) |
+| Reading the elements of an array that the CPU refuses as a whole | Simulator verified |
+| Reading tags of the inputs, the outputs and the bit memory | Simulator verified, [with one of the two](#tags-of-the-areas) |
 | Reading counters and timers | Unsupported |
 | Polling | Simulator verified, by hand |
 | Reading dates, times and the types of the system | Not yet verified: the values are, [the way they travel is not](#evidence-for-reading) |
@@ -485,7 +488,7 @@ No row was validated with a real controller. The columns are different kinds of 
 | Rows of Bool in it are filled up to eight | the number of an element: no. The room that a matrix takes fits it (d) | one element; the number is from this suite | the same numbers in TIA Portal; elements read and written, for standard access only | yes |
 | Member of a structure and of an element | no | one level | no | 64 made-up addresses of s7commplus-lean |
 | Structure, `DTL`, array of more dimensions, by their parts: [the evidence](#structures-and-arrays-by-their-parts) | no | recorded types that the server replays, by hand; no `DTL` | PLCSIM: each of them, by its leaves; ground truth: three values of `DTL` by its members | yes |
-| Tags of the inputs, the outputs and the bit memory: [the evidence](#tags-of-the-areas) | no | the server has none. Java server: yes, by hand | four CPUs, two of them over TLS | they agree |
+| Tags of the inputs, the outputs and the bit memory: [the evidence](#tags-of-the-areas) | no | the server has none. Java server: yes | four CPUs, two of them over TLS | they agree |
 | Tags of counters and timers: **left out** | no | neither server has one | no | no: S7CommPlusDriver has it as not done |
 | The types of several data blocks in one request | no | both servers, by hand | two CPUs over TLS | yes |
 
@@ -518,11 +521,11 @@ An address of a tag has the number of the area in place of that of a data block,
 
 - **Sources.** S7CommPlusDriver, s7commplus-python, s7commplus-go and s7commplus-lean have the same numbers. s7commplus-python had 2551 before, and [changed it](https://github.com/gijzelaerr/python-snap7/pull/750) because CPUs refused that.
 - **Reported, over TLS.** A software controller CPU 1507S F with firmware V2: Bool, Byte, Word and Int of all three areas ([python-snap7 #750](https://github.com/gijzelaerr/python-snap7/pull/750)). An S7-1200 with V4.1: Byte, Word and DWord of the bit memory ([#768](https://github.com/gijzelaerr/python-snap7/pull/768)).
-- **Reported, without TLS.** A CPU 1512C-1 PN with V2.5: a Bool of the bit memory and a 32-bit value of the inputs, by name ([s7commplus-python #185](https://github.com/gijzelaerr/s7commplus-python/issues/185)). A CPU 1214C with V4.5, [with oddities](https://github.com/gijzelaerr/python-snap7/issues/735): it closed the connection after the first request for tags, refused an output octet that was 0, and gave an old value for an output that was forced.
-- **The Java server** gives tags of these three areas. On 2027-01-02 a Bool and an Int of the bit memory, a Bool of the inputs and a Byte of the outputs were read by hand, with the values of its fixture.
+- **Reported, without TLS.** A CPU 1512C-1 PN with V2.5: a Bool of the bit memory and a 32-bit value of the inputs, by name ([s7commplus-python #185](https://github.com/gijzelaerr/s7commplus-python/issues/185)). A CPU 1214C with V4.5, [with oddities](https://github.com/gijzelaerr/python-snap7/issues/735): it reset the connection after the first answer with tags, and not after one for a data block, refused an output octet that was 0, and gave an old value for an output that was forced.
+- **The Java server** gives tags of these three areas. A Bool and an Int of the bit memory, a Bool of the inputs and a Byte of the outputs are read, with the values of its fixture. `make plus-harness` repeats it.
 - **No recording** of a CPU has a tag.
 
-If a CPU closes the connection after a request, `Read` returns `ErrDisconnected` and gives no values, also not the ones that came: the check is missing then. It does not connect again. That was reported of two S7-1200, one of them also for data blocks.
+If a CPU closes the connection after a request, `Read` returns `ErrDisconnected` and gives no values, also not the ones that came: the check is missing then. It does not connect again. That was reported of two S7-1200: of the CPU 1214C with V4.5 above for tags, and of the S7-1200 with V4.1 [after the first read of any symbol](https://github.com/gijzelaerr/python-snap7/pull/801), over TLS, the id of the type of a data block included. `Browse` reads these ids too, and would end with `ErrDisconnected` there as well. Neither was tried with this module.
 
 #### Arrays of texts
 
@@ -530,7 +533,7 @@ An array of String or WString gives two numbers for each text. In the recordings
 
 #### The Java server
 
-With v0.2.2 of it, over TLS. `make plus-harness` repeats this, and [its table](interop/harness/known_test.go) has exactly what comes for the last three:
+With v0.2.2 of it, over TLS. `make plus-harness` repeats this, and [its table](interop/harness/known_test.go) has exactly what comes for the arrays of texts:
 
 | What | Result |
 |---|---|
@@ -541,7 +544,7 @@ With v0.2.2 of it, over TLS. `make plus-harness` repeats this, and [its table](i
 | A whole array with one address | refused; read by its elements since v0.2.0 |
 | Structures, arrays of structures and of two dimensions, as a whole | pass |
 | Arrays of texts | refused with an `Err`: [the lengths](#arrays-of-texts) |
-| Tags of the inputs, the outputs and the bit memory | pass, on linux/amd64 |
+| Tags of the inputs, the outputs and the bit memory | pass |
 
 It differs from the server of s7commplus-python in more than that: it has Char as a USInt, and the other one as a Byte; S7CommPlusDriver has a USInt. Where the two differ, neither says what a CPU does.
 

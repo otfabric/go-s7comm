@@ -44,14 +44,16 @@ type Variable struct {
 	parts []*Variable    // what is read in place of it, or nil for one address
 	shape *shape         // with parts only
 	types map[uint32]int // the structures in it, with the number of their members
-	run   int            // this part and the next ones, so many together, go in one request if they can
+	// moments are the positions in parts of the first number of each DTL. A part does
+	// not know that it is one: it can be read by itself.
+	moments []int
 }
 
 // step is a member on the way to a variable.
 type step struct {
-	member   Member // without Struct and Err
-	kind     uint32 // of Struct, or 0
-	index    uint32 // the position of the element, counted from 0
+	member   *Member // without Struct and Err. It is shared by variables, and not changed
+	kind     uint32  // of Struct, or 0
+	index    uint32  // the position of the element, counted from 0
 	hasIndex bool
 }
 
@@ -73,7 +75,7 @@ func (v *Variable) Array() (d Dimension, ok bool) {
 
 func (v *Variable) last() step {
 	if len(v.steps) == 0 {
-		return step{}
+		return step{member: &Member{}}
 	}
 	return v.steps[len(v.steps)-1]
 }
@@ -107,7 +109,8 @@ func (v *Variable) isTag() bool { return v.id>>16 == 0 }
 //
 // The areas have the names in Program.Areas: inputs, outputs and bit memory. The tags
 // of the PLC tag tables are their members. When a data block has the
-// name of an area, the name means the data block.
+// name of an area, the name means the data block, and the tags of that area cannot be
+// given.
 //
 // A name with a point or an opening bracket in it has to be in quotation marks,
 // and every other one may be. One with a quotation mark in it cannot be given. The
@@ -128,7 +131,8 @@ func (v *Variable) isTag() bool { return v.id>>16 == 0 }
 // when the addresses are long. Variable.Parts has them, and there are 4,096 at most.
 //
 // Not read are data blocks and areas as a whole, pointers and the like, and a structure
-// that has such a member or one with an Err: name its other members. Nor are counters
+// that has such a member, one with an Err, or one with a quotation mark in its name:
+// name its other members. Nor are counters
 // and timers: nothing says how their values travel.
 func (p *Program) Variable(name string) (*Variable, error) {
 	v, err := p.variable(name)
@@ -230,7 +234,7 @@ func (t *Type) step(part namePart) (step, *Type, error) {
 		return step{}, nil, err
 	}
 	if part.index != nil {
-		index, err := position(s.member, part.index)
+		index, err := position(*s.member, part.index)
 		if err != nil {
 			return step{}, nil, fmt.Errorf("%w: %q %w", ErrName, part.name, err)
 		}
@@ -245,8 +249,8 @@ func (t *Type) at(i int) (step, *Type, error) {
 	if m.Err != nil {
 		return step{}, nil, fmt.Errorf("member %q: %w", m.Name, m.Err)
 	}
-	in, s := m.Struct, step{member: m}
-	s.member.Struct, s.member.Dimensions = nil, slices.Clone(m.Dimensions)
+	in, s := m.Struct, step{member: &m}
+	m.Struct, m.Dimensions = nil, slices.Clone(m.Dimensions)
 	if in != nil {
 		s.kind = in.ID
 	}
@@ -372,7 +376,7 @@ type Result struct {
 	// number of addresses, and the value is put together from so many parts, which are
 	// not of one moment. That is known before for a variable with Variable.Parts. It is
 	// also so for an array that the CPU refused as a whole: then Read asked for its
-	// elements.
+	// elements, and they are counted, also when the array is in a structure.
 	Parts int
 }
 
@@ -409,9 +413,11 @@ func Value[T any](r Result) (T, error) {
 //
 // A CPU may refuse an array as a whole, and the one public server that has arrays of its
 // own does. Read then asks for its elements in the same call, once, and Result.Parts
-// says so. It does not at AccessNone, where nothing goes around a refusal, nor when
-// there are more elements than the limits allow. The next call asks for the whole again:
-// name the elements to save that.
+// says so. When no value of the call is good, it asks for the access level before, and at
+// AccessNone the refusal stands. A good value shows that the CPU gives some: then the
+// level is not asked for, and the elements are. The refusal also stands when there are
+// more elements than the limits allow. The next call asks for the whole again: name the
+// elements to save that.
 //
 // After the values, Read asks the CPU for the names and types of these
 // variables again, and compares them with what Browse found. That takes one
@@ -478,6 +484,7 @@ type reader struct {
 	results   []Result
 	blocks    map[uint32]*blockNow
 	members   map[*browsed]map[string]int
+	moments   map[int]bool // the positions of the first number of a DTL, with the others behind it
 }
 
 // whole puts the results of the parts of v into one. A structure that has another
@@ -506,16 +513,19 @@ type blockNow struct {
 }
 
 func newReader(s *Session, variables []*Variable) *reader {
-	r := &reader{browser: newBrowser(s), blocks: map[uint32]*blockNow{}, members: map[*browsed]map[string]int{}}
+	r := &reader{browser: newBrowser(s), blocks: map[uint32]*blockNow{}, members: map[*browsed]map[string]int{}, moments: map[int]bool{}}
 	for _, v := range variables {
 		if len(r.variables) > maxReadVariables {
 			break // batches refuses them
 		}
 		if v == nil || v.parts == nil {
 			r.variables = append(r.variables, v)
-		} else {
-			r.variables = append(r.variables, v.parts...)
+			continue
 		}
+		for _, at := range v.moments {
+			r.moments[len(r.variables)+at] = true
+		}
+		r.variables = append(r.variables, v.parts...)
 	}
 	r.results = make([]Result, len(r.variables))
 	return r
@@ -574,8 +584,8 @@ type refusedArray struct {
 }
 
 // elements asks for the elements of every array that the CPU refused as a whole, and
-// puts them behind the variables. It does so once, in this Read only, and not at
-// AccessNone: there the refusal is the answer.
+// puts them behind the variables. It does so once, in this Read only. When nothing is
+// good it asks for the level before: at AccessNone the refusal is the answer.
 func (r *reader) elements(ctx context.Context) (all []refusedArray, err error) {
 	asked := len(r.variables)
 	good := slices.ContainsFunc(r.results, func(r Result) bool { return r.Err == nil })
@@ -657,15 +667,14 @@ func (r *reader) batch(first int) (all [][]int, err error) {
 	return all, nil
 }
 
-// divides reports whether the parts from i on that belong together would be in two
+// divides reports whether the eight numbers of a DTL that begins at i would be in two
 // requests, when they are put in one that has other variables and octets, and would fit
-// into one of their own. So the eight numbers of a DTL are asked for at once.
+// into one of their own. So they are asked for at once.
 func (r *reader) divides(i, others, octets int) bool {
-	run := r.variables[i].run
-	if run == 0 || others == 0 {
+	if !r.moments[i] {
 		return false
 	}
-	size := 0
+	run, size := len(momentMembers), 0
 	for _, v := range r.variables[i : i+run] {
 		size += v.address().Size()
 	}
@@ -842,7 +851,7 @@ func (r *reader) step(ctx context.Context, kind uint32, name string) (step, erro
 	if !ok {
 		return step{}, changed("no member %q", name)
 	}
-	s := step{member: t.result.Members[i]}
+	s := step{member: &t.result.Members[i]}
 	if k, ok := slices.BinarySearchFunc(t.inner, i, func(in innerType, i int) int { return in.member - i }); ok {
 		s.kind = t.inner[k].id
 	}

@@ -33,7 +33,8 @@ type Field struct {
 }
 
 // Member returns the value of the member with a name as a Result, so that Value takes
-// it. Its error matches ErrName when there is none.
+// it. Its error matches ErrName when there is none. Parts is not set in it: only the
+// Result of the whole structure says how many addresses there were.
 //
 //	speed, err := plus.Value[float32](axis.Member("speed"))
 func (s Structure) Member(name string) Result {
@@ -189,24 +190,21 @@ type expander struct {
 	of    *Variable
 	path  []step // the way to what is added now
 	name  []byte // the name of that
-	most  int    // parts
 	names int    // octets of all names
 	parts []*Variable
 	types map[uint32]int // the structures in it, with the number of their members
-}
-
-func (v *Variable) expander(most int) *expander {
-	return &expander{of: v, path: slices.Clone(v.steps), name: []byte(v.name), most: most, types: map[uint32]int{}}
+	// moments are the positions of the first part of each DTL.
+	moments []int
 }
 
 // expand gives v its parts. in is the type of what is in it.
 func (v *Variable) expand(in *Type) error {
-	x := v.expander(maxParts)
+	x := &expander{of: v, path: slices.Clone(v.steps), name: []byte(v.name), types: map[uint32]int{}}
 	s, err := x.add(in)
 	if err != nil {
 		return err
 	}
-	v.shape, v.parts, v.types = s, x.parts, x.types
+	v.shape, v.parts, v.types, v.moments = s, x.parts, x.types, x.moments
 	return nil
 }
 
@@ -223,8 +221,8 @@ func (x *expander) add(in *Type) (*shape, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(x.parts) == x.most {
-		return nil, errManyParts(x.most)
+	if len(x.parts) == maxParts {
+		return nil, errManyParts(maxParts)
 	}
 	if x.names += len(x.name); x.names > maxPartNames {
 		return nil, fmt.Errorf("%w: more than %d octets in the names of the parts", ErrLimit, maxPartNames)
@@ -247,14 +245,14 @@ func (x *expander) elements(in *Type) (*shape, error) {
 		if index[i] = int64(d.Lower); d.Count == 0 {
 			return nil, fmt.Errorf("%w: an array without elements", ErrUnsupported)
 		}
-		if total *= uint64(d.Count); total > uint64(x.most) { // so this does not wrap
-			return nil, errManyParts(x.most)
+		if total *= uint64(d.Count); total > maxParts { // so this does not wrap
+			return nil, errManyParts(maxParts)
 		}
 	}
 	array := &shape{dims: dims}
 	for range total {
 		at := &x.path[len(x.path)-1] // append may have moved it
-		n, err := position(member, index)
+		n, err := position(*member, index)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %q %w", ErrLimit, member.Name, err)
 		}
@@ -293,8 +291,8 @@ func (x *expander) structure(in *Type) (*shape, error) {
 	if len(x.path) >= maxTypeDepth {
 		return nil, fmt.Errorf("%w: more than %d members in each other", ErrLimit, maxTypeDepth)
 	}
-	if len(in.Members) > x.most {
-		return nil, errManyParts(x.most)
+	if len(in.Members) > maxParts {
+		return nil, errManyParts(maxParts)
 	}
 	s := &shape{typ: typeStructure, names: make([]string, len(in.Members)), inner: make([]*shape, len(in.Members))}
 	if x.path[len(x.path)-1].member.DataType == dataTypeDTL {
@@ -310,6 +308,9 @@ func (x *expander) structure(in *Type) (*shape, error) {
 		if err != nil {
 			return nil, err // it names the member
 		}
+		if strings.Contains(m.Name, `"`) { // or the part would have a name that means another one
+			return nil, fmt.Errorf("%w: a structure with a member %q: a name with a quotation mark in it cannot be given; name its other members", ErrUnsupported, m.Name)
+		}
 		s.names[i] = m.Name
 		x.path, x.name = append(x.path, next), append(append(x.name, '.'), quoted(m.Name)...)
 		if s.inner[i], err = x.add(inner); err != nil {
@@ -318,37 +319,63 @@ func (x *expander) structure(in *Type) (*shape, error) {
 		x.path, x.name = x.path[:len(x.path)-1], x.name[:name]
 	}
 	if s.moment {
-		x.parts[first].run = len(momentMembers)
+		x.moments = append(x.moments, first)
 	}
 	return s, nil
 }
 
 // quoted returns a name as Program.Variable takes it.
 func quoted(name string) string {
-	if strings.ContainsAny(name, `.["`) {
+	if strings.ContainsAny(name, `.[`) {
 		return `"` + name + `"`
 	}
 	return name
 }
 
 // byElements returns an array that is read with one address as one that is read by its
-// elements.
+// elements. These have no names: a CPU gives the names of the members, and there may be
+// many such arrays in one Read. partName has them.
 func (v *Variable) byElements(most int) (*Variable, error) {
-	x := v.expander(min(most, maxParts))
-	s, err := x.elements(nil)
+	element := v.last()
+	dims := element.member.Dimensions
+	if dims[0].Count == 0 {
+		return nil, fmt.Errorf("%w: an array without elements", ErrUnsupported)
+	}
+	if most = min(most, maxParts); uint64(dims[0].Count) > uint64(most) {
+		return nil, errManyParts(most)
+	}
+	element.hasIndex = true
+	f, err := element.form()
 	if err != nil {
 		return nil, err
 	}
-	return &Variable{parts: x.parts, shape: s}, nil
+	parts := make([]*Variable, dims[0].Count)
+	for i := range parts {
+		element.index = uint32(i)
+		steps := slices.Clone(v.steps)
+		steps[len(steps)-1] = element
+		parts[i] = &Variable{block: v.block, id: v.id, kind: v.kind, steps: steps, form: f}
+	}
+	return &Variable{name: v.name, parts: parts, shape: &shape{typ: reflect.SliceOf(f.value), dims: dims, inner: []*shape{{typ: f.value}}}}, nil
 }
 
-// together puts the results of the parts of v into one.
+// partName returns the name of a part, also of one that byElements made.
+func (v *Variable) partName(i int) string {
+	if name := v.parts[i].name; name != "" {
+		return name
+	}
+	return fmt.Sprintf("%s[%d]", v.name, int64(v.shape.dims[0].Lower)+int64(i))
+}
+
+// together puts the results of the parts of v into one. A part that was asked for by its
+// elements counts as these.
 func (v *Variable) together(parts []Result) Result {
-	r := Result{Parts: len(parts)}
+	var r Result
 	var missing []error
 	for i, p := range parts {
+		r.Parts += max(1, p.Parts)
 		if p.Err != nil {
-			missing = append(missing, fmt.Errorf("%q: %w", v.parts[i].name, p.Err))
+			missing = append(missing, &missingPart{v, i, p.Err})
 		}
 	}
 	if missing != nil {
@@ -372,3 +399,15 @@ func (e *missingParts) Error() string {
 }
 
 func (e *missingParts) Unwrap() []error { return e.errs }
+
+// missingPart is the error of one part. Its text is made when it is asked for, so that
+// the name is not there once more for each part of a large variable.
+type missingPart struct {
+	of  *Variable
+	at  int
+	err error
+}
+
+func (e *missingPart) Error() string { return fmt.Sprintf("%q: %v", e.of.partName(e.at), e.err) }
+
+func (e *missingPart) Unwrap() error { return e.err }

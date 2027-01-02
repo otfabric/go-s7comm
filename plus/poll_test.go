@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net"
 	"slices"
@@ -186,6 +187,58 @@ func TestPollEnds(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A CPU that does not even take the request of a round ends the session, as it does for
+// Browse: nothing can follow a request that may be half written.
+func TestPollRequestNotTaken(t *testing.T) {
+	p := ints(2)
+	var deaf atomic.Bool
+	p.replied = func() {
+		if log := p.requests(); deaf.Load() && slices.Contains(log, described[len(described)-1]) { // the last one of a round
+			time.Sleep(time.Hour)
+		}
+	}
+	polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+		deaf.Store(true)
+		n, start := 0, time.Now()
+		err := s.Poll(t.Context(), v, PollConfig{Interval: time.Second, RoundTimeout: 2 * time.Second}, func(r PollRound) error {
+			if n++; n > 1 || outcomes(r.Results) != "int16 0; int16 1" {
+				t.Errorf("round %d: %s", n, outcomes(r.Results))
+			}
+			return nil
+		})
+		if n != 1 || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrDisconnected) || s.Err() != errHalfWritten {
+			t.Errorf("%d rounds, %v; the session: %v", n, err, s.Err())
+		}
+		if took := time.Since(start); took != time.Second+2*time.Second+writeGrace {
+			t.Errorf("took %v", took)
+		}
+	})
+}
+
+// The number of the rounds that were left out does not overflow, also not where an int has
+// 32 bits, and the next round is in time.
+func TestPollMissedMany(t *testing.T) {
+	p := ints(2)
+	polled(t, p, func(t *testing.T, s *Session, v []*Variable) {
+		var all []PollRound
+		start := time.Now()
+		err := s.Poll(t.Context(), v, PollConfig{Interval: 7}, func(r PollRound) error {
+			if all = append(all, r); len(all) == 3 {
+				return errEnough
+			}
+			time.Sleep([]time.Duration{time.Hour, 20}[len(all)-1])
+			return nil
+		})
+		if !errors.Is(err, errEnough) || len(all) != 3 || all[1].Missed != math.MaxInt32 || all[2].Missed != 2 {
+			t.Fatalf("%v, %+v", err, all)
+		}
+		hour := (time.Hour + 6) / 7 * 7 // the first time that is due after it
+		if second, third := all[1].Began.Sub(start), all[2].Began.Sub(start); second != hour || third != hour+21 {
+			t.Errorf("%v and %v", second, third)
+		}
+	})
 }
 
 // After ErrStale the caller decides. Nothing is browsed or opened again.

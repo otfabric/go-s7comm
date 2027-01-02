@@ -5,7 +5,6 @@
 package interop
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +20,7 @@ import (
 func browse(t *testing.T, env ...string) (*plus.Program, *plus.Session, *testserver.Server) {
 	t.Helper()
 	s := startServer(t, true, env...)
-	session, err := plus.Dial(t.Context(), s.Address, plus.Config{PinnedSHA256: [][sha256.Size]byte{s.Pin}})
+	session, err := plus.Dial(t.Context(), s.Address, pinned(s))
 	if err != nil {
 		t.Fatal(err)
 	}
