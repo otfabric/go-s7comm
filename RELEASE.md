@@ -2,7 +2,7 @@
 
 ## v0.35.0
 
-**Date:** not released
+**Date:** 2027-01-02
 **Previous release:** v0.34.0
 
 A new package, `permit`, decides from an export of TIA Portal which values a program may write by name. It reads files and writes nothing. `gen` refuses writes that it let through when the files of an export contradict each other, and `typed.Writer` remembers an unknown outcome in one more case. Look at the list under Fixed when you generate writes.
