@@ -370,7 +370,7 @@ func (u *Subscription) prepare() error {
 	n := len(s.subscriptions) + s.strays
 	s.mu.Unlock()
 	if n >= maxSubscriptions {
-		return fmt.Errorf("%w: a session has %d subscriptions at most, with those that the CPU did not say it deleted", ErrLimit, maxSubscriptions)
+		return fmt.Errorf("%w: a session has %d subscriptions at most, with those that the CPU did not say it deleted and those whose id could not be used: a new session has none", ErrLimit, maxSubscriptions)
 	}
 	u.asked, u.number, u.counter = true, s.created, byte(s.created%math.MaxUint8+1)
 	s.created++
@@ -428,7 +428,7 @@ func (u *Subscription) register(id uint32) error {
 		return fmt.Errorf("%w: a new subscription with the id 0x%08X of another object", ErrProtocol, id)
 	}
 	if id < firstID || id > lastID {
-		return fmt.Errorf("%w: a new subscription with the id 0x%08X, which no subscription has", ErrProtocol, id)
+		return fmt.Errorf("%w: a new subscription with the id 0x%08X, and all that are known have one from 0x%08X on: please report it, with the CPU and its firmware", ErrProtocol, id, uint32(firstID))
 	}
 	if s.subscriptions == nil {
 		s.subscriptions = map[uint32]*Subscription{}
@@ -522,6 +522,9 @@ func (u *Subscription) remove(ctx context.Context) (sent bool, err error) {
 	}, func() error { // it is the turn of this request
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if s.closed { // the CPU deletes the subscriptions of a session with it
+			return ErrClosed
+		}
 		sent, u.removing = true, true
 		return nil
 	})

@@ -438,7 +438,33 @@ func TestSubscriptionTwoWait(t *testing.T) {
 		u.queue, u.confirmed, u.marked = append(u.queue, Update{Missed: 1}, Update{Missed: 2}), 2, 2
 		signal(u.news)
 		u.mu.Unlock()
+		start := time.Now()
 		wg.Wait()
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("the second one got its update after %s", waited)
+		}
+	})
+}
+
+// Session.Close deletes the session, and the CPU its subscriptions with it. A deletion that
+// waited for its turn in the meantime is not sent after that.
+func TestSubscriptionNotDeletedAfterTheSession(t *testing.T) {
+	p := &sender{plant: ints(1)}
+	p.subscribed(t, 1, SubscribeConfig{}, func(t *testing.T, s *Session, u *Subscription) {
+		s.turn <- struct{}{} // another request
+		var sent bool
+		var err error
+		var wg sync.WaitGroup
+		wg.Go(func() { sent, err = u.remove(context.Background()) })
+		synctest.Wait()
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		<-s.turn
+		wg.Wait()
+		if log := p.requests(); sent || !errors.Is(err, ErrClosed) || len(log) != 0 {
+			t.Errorf("%v, %v, requests %q", sent, err, log)
+		}
 	})
 }
 

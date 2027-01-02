@@ -32,6 +32,7 @@ It still only reads. Nothing is hardware verified yet: [Compatibility](README.md
 - **Structures, `DTL` and the other variables that are read by their parts** give `ErrUnsupported`. Subscribe to `Variable.Parts`, or to some of them: they come one by one, and two that belong together may come in two updates. An array that the CPU refuses as a whole has the refusal; its elements are not asked for.
 - **The check has the limits of the one of `Read`,** and after a change with the same names and types it is not known what a CPU sends for a subscription that was there before. [What is still true](README.md#when-the-program-changes-during-a-subscription).
 - **No CPU was tried with it.** Two simulators were, which share sources. Recorded are two requests, a deletion and three notifications, by the word of the project that published them, and some of them come from PLCSIM, a simulator of Siemens. Others report subscriptions with CPUs, to a tag of the bit memory too. [Each part with its evidence](README.md#evidence-for-subscriptions).
+- **With an S7-1200 it may fail.** No source says which ids its subscriptions have. With one that is not like those recorded, `Subscribe` gives `ErrProtocol` and deletes nothing. [What to know](README.md#subscribing).
 - **It creates an object in the CPU,** inside the session, and deletes that one only. The module still writes no value, has no login, and has no subscriptions of alarms.
 
 ### What may look different

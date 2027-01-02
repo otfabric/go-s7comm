@@ -342,6 +342,8 @@ What you can rely on:
 
 What you cannot:
 
+- **No certainty with an S7-1200.** Nobody has published the id of a subscription there, and its sessions have small ids. This module takes an id from `0x70000000` on only, as in every recording, because it deletes what has that id. With another one `Subscribe` gives `ErrProtocol`, with the id, and the CPU keeps what it made until the session ends. Please [report it](#reports-from-a-controller).
+- **No place back without a confirmation.** A subscription whose deletion the CPU did not confirm, or whose id was not taken, counts for the limit of 16 until the session ends. Open a new session then.
 - **No variable that is read [by its parts](#structures-dtl-and-arrays)**, such as a structure, a `DTL` or an array of texts: the error is `ErrUnsupported`. Its members change one by one, and a structure made of some new and some old ones would look like a whole one. Subscribe to its parts, `variable.Parts()...`, or to some of them. Each is a variable of its own then, and an update has those that changed. **Two parts that belong together may come in two updates.** If that matters, read the variable, and let the program of the PLC copy it with a number before and after.
 - **No elements in place of an array that the CPU refuses as a whole.** `Read` asks for them; here the array has the refusal. Subscribe to the elements by name.
 - **Not every change.** A value that changes and changes back between two looks of the CPU is not seen. The values of one update need not be of one moment.
