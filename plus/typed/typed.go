@@ -37,7 +37,7 @@ type ReadOnly[T any] struct{ n *name }
 // Motor.Axis[2].Speed, or inputs.Start for a tag.
 func (r ReadOnly[T]) Name() string { return r.n.String() }
 
-func (r ReadOnly[T]) described() *name { return r.n }
+func (r ReadOnly[T]) described() *name { return r.holds(nil) }
 func (r ReadOnly[T]) holds(*T) *name   { return r.n }
 
 // Group is the name of something that is not read as a whole, and has members of type T: a
@@ -47,7 +47,7 @@ func (r ReadOnly[T]) holds(*T) *name   { return r.n }
 type Group[T any] struct{ n *name }
 
 // Name returns the name in the PLC.
-func (g Group[T]) Name() string { return g.n.String() }
+func (g Group[T]) Name() string { return g.holds(nil).String() }
 
 func (g Group[T]) holds(*T) *name { return g.n }
 
