@@ -52,6 +52,34 @@ func TestNothingUsesTheWriteCodec(t *testing.T) {
 		}
 	}
 
+	others := map[string]bool{} // what the other files of package wire declare
+	files, err := filepath.Glob(filepath.Join("internal", "wire", "*.go"))
+	must(err)
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") || slices.Contains(codec, path) {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		must(err)
+		for _, d := range file.Decls {
+			if d, ok := d.(*ast.GenDecl); ok && d.Tok == token.VAR {
+				for _, s := range d.Specs {
+					for _, n := range s.(*ast.ValueSpec).Names {
+						// An error cannot hold a function of the codec.
+						others[n.Name] = !strings.HasPrefix(n.Name, "Err")
+					}
+				}
+			}
+		}
+	}
+	for _, path := range codec {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		must(err)
+		for _, out := range handedOut(file, others) {
+			t.Errorf("%s: %s", path, out)
+		}
+	}
+
 	seen := 0
 	must(filepath.WalkDir(".", func(path string, _ fs.DirEntry, err error) error {
 		if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || slices.Contains(codec, path) {
@@ -75,22 +103,24 @@ func TestNothingUsesTheWriteCodec(t *testing.T) {
 // codecUses is what file uses of the names. In package wire that is the name itself, and
 // elsewhere the name behind that of the package.
 func codecUses(file *ast.File, inWire bool, names map[string]bool) (all []string) {
-	local := ""
+	local := map[string]bool{} // one file may import it twice
 	for _, i := range file.Imports {
 		if path, err := strconv.Unquote(i.Path.Value); err != nil || path != wirePath {
 			continue
 		}
-		if local = "wire"; i.Name != nil {
-			local = i.Name.Name
+		name := "wire"
+		if i.Name != nil {
+			name = i.Name.Name
 		}
-		if local == "." {
+		if name == "." {
 			return []string{"everything of package wire"}
 		}
+		local[name] = true
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.SelectorExpr:
-			if pkg, ok := n.X.(*ast.Ident); ok && !inWire && local != "" && pkg.Name == local && names[n.Sel.Name] {
+			if pkg, ok := n.X.(*ast.Ident); ok && !inWire && local[pkg.Name] && names[n.Sel.Name] {
 				all = append(all, n.Sel.Name)
 			}
 		case *ast.Ident:
@@ -101,6 +131,51 @@ func codecUses(file *ast.File, inWire bool, names map[string]bool) (all []string
 		return true
 	})
 	return all
+}
+
+// handedOut is how a file of the codec could give it to others without their naming it: by
+// code that runs when the program starts, or through a variable of another file.
+func handedOut(file *ast.File, others map[string]bool) (all []string) {
+	for _, d := range file.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil && d.Name.Name == "init" {
+				all = append(all, "a function init")
+			}
+		case *ast.GenDecl:
+			ast.Inspect(d, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					if f, ok := c.Fun.(*ast.Ident); ok {
+						all = append(all, "a declaration calls "+f.Name)
+					}
+				}
+				return true
+			})
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && others[id.Name] {
+			all = append(all, "the variable "+id.Name+" of another file")
+		}
+		return true
+	})
+	return all
+}
+
+func TestHandedOut(t *testing.T) {
+	for in, want := range map[string]string{
+		`func init() { f() }`:                   "a function init",
+		`var _ = register(WriteValue)`:          "a declaration calls register",
+		`func f() { hook = WriteValue }`:        "the variable hook of another file",
+		`func f() { *(&hook) = WriteValue }`:    "the variable hook of another file",
+		`var x = errors.New("x"); func f() { }`: "",
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "", "package p; "+in, 0)
+		must(err)
+		if got := strings.Join(handedOut(file, map[string]bool{"hook": true}), ", "); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
 }
 
 // The check above is no use when it finds nothing.
@@ -114,6 +189,7 @@ func TestCodecUses(t *testing.T) {
 		"a call":                {`import "` + wirePath + `"; func f() { wire.WriteValue(1, 2, 3, wire.Write{}) }`, false, []string{"WriteValue", "Write"}},
 		"handed on":             {`import "` + wirePath + `"; var f = wire.WriteValue`, false, []string{"WriteValue"}},
 		"by another name":       {`import w "` + wirePath + `"; var f = w.WriteValue`, false, []string{"WriteValue"}},
+		"by two names":          {`import (w "` + wirePath + `"; "` + wirePath + `"); var f, g = w.WriteValue, wire.ReadValues`, false, []string{"WriteValue"}},
 		"without a name":        {`import . "` + wirePath + `"; var f = WriteValue`, false, []string{"everything of package wire"}},
 		"in package wire":       {`var f = WriteValue`, true, []string{"WriteValue"}},
 		"a method there":        {`func f(w any) { w.WriteValue() }`, true, []string{"WriteValue"}},

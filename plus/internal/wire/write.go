@@ -22,7 +22,7 @@ var ErrValue = errors.New("no value for this type")
 const dataBlocks = 0x8A0E
 
 // writable has the types of members that NewWrite takes, with the type on the wire. It is
-// the one in which a CPU gives the value, and that is recorded for reading only.
+// the one in which a CPU gives the value. That is reported for reading, and recorded for none.
 //
 // That a CPU takes it is reported by node-red-contrib-s7-plus (README: CPU 1511-1 PN V2.9 and
 // 6ES7 512-1DM03 V4.1, and without the types of 64 bits CPU 1211C V4.7), and recorded for
