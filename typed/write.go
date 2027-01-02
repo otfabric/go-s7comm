@@ -320,10 +320,7 @@ func (w Writable[T]) write(ctx context.Context, wr *Writer, v T) (Outcome, error
 	if err := wr.resolved(r.name); err != nil { // of a write that had the turn before
 		return OutcomeNotSent, err
 	}
-	switch {
-	case wr.changed(r.name) != asked:
-		return OutcomeNotSent, errOvertaken
-	case time.Since(given) > wr.age:
+	if time.Since(given) > wr.age {
 		return OutcomeNotSent, fmt.Errorf("%w: %w: the write waited longer than %s for its turn", ErrNotAuthorized, ErrAuthorizationExpired, wr.age)
 	}
 	// In a smaller PDU the client would cut the value into two requests, and the
