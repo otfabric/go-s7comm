@@ -172,7 +172,9 @@ func (c *client) wholes(ctx context.Context) {
 		}
 	}
 	given := map[string]any{}
-	for i, r := range get(ctx, c.session, p, singles) {
+	got := get(ctx, c.session, p, singles)
+	c.subscribe(ctx, c.session, p, singles, got)
+	for i, r := range got {
 		if r.err == nil {
 			given[singles[i]] = r.value
 		}
@@ -181,7 +183,9 @@ func (c *client) wholes(ctx context.Context) {
 		}
 	}
 	var found []string
-	for i, r := range get(ctx, c.session, p, names) {
+	got = get(ctx, c.session, p, names)
+	c.subscribe(ctx, c.session, p, names, got)
+	for i, r := range got {
 		if slices.ContainsFunc(all[i].leaves(), func(n string) bool { return given[n] == nil }) {
 			if r.err == nil {
 				c.note(names[i]+", as a whole", r.value, nil, want{is: errAbsent})

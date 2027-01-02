@@ -4,6 +4,7 @@ package wire
 
 import (
 	"encoding/binary"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -21,16 +22,19 @@ import (
 // TestNothingUsesTheWriteCodec in module plus holds that no function but those of the tests
 // calls it. SetupSession is the only other use of SetMultiVariables: it completes the
 // session, and has the session itself and attribute 306 as its address.
-// CreateObject and DeleteObject make and delete that session, and nothing else.
+// CreateObject and DeleteObject make and delete that session and its subscriptions of
+// values, and nothing else: TestSubscriptionRequests. ADR 0002 has the subscriptions.
 var requests = map[string]string{
-	"InitSSL":         "FuncInitSSL",
-	"CreateSession":   "FuncCreateObject",
-	"SetupSession":    "FuncSetMultiVariables",
-	"WriteValue":      "FuncSetMultiVariables",
-	"DeleteSession":   "FuncDeleteObject",
-	"Explore":         "FuncExplore",
-	"ReadValues":      "FuncGetMultiVariables",
-	"ReadAccessLevel": "FuncGetVarSubStreamed",
+	"InitSSL":            "FuncInitSSL",
+	"CreateSession":      "FuncCreateObject",
+	"SetupSession":       "FuncSetMultiVariables",
+	"WriteValue":         "FuncSetMultiVariables",
+	"DeleteSession":      "FuncDeleteObject",
+	"Explore":            "FuncExplore",
+	"ReadValues":         "FuncGetMultiVariables",
+	"ReadAccessLevel":    "FuncGetVarSubStreamed",
+	"CreateSubscription": "FuncCreateObject",
+	"DeleteSubscription": "FuncDeleteObject",
 }
 
 // codes are the numbers of the functions. The last two are of replies.
@@ -136,14 +140,14 @@ func TestRequestsThatCanBeSent(t *testing.T) {
 	}
 	// ReadTypeID is ReadValues for one address. The others are parts of a request, and
 	// bytes is for reading.
-	want := append(slices.Collect(maps.Keys(requests)), "ReadTypeID", "append", "appendHeader", "appendObject", "appendQualifier", "appendVLQ", "bytes",
-		"appendValue", "appendSigned", "appendGroups")
+	want := append(slices.Collect(maps.Keys(requests)), "ReadTypeID", "append", "appendAttribute", "appendHeader", "appendObject", "appendQualifier",
+		"appendReference", "appendVLQ", "bytes", "appendValue", "appendSigned", "appendGroups")
 	slices.Sort(want)
 	if slices.Sort(octets); !slices.Equal(octets, want) {
 		t.Errorf("functions that return octets:\n got %q\nwant %q", octets, want)
 	}
 	slices.Sort(imports)
-	pure := []string{`"bytes"`, `"encoding/binary"`, `"errors"`, `"fmt"`, `"io"`, `"math"`, `"math/bits"`, `"sync/atomic"`, `"unicode/utf16"`}
+	pure := []string{`"bytes"`, `"encoding/binary"`, `"errors"`, `"fmt"`, `"io"`, `"math"`, `"math/bits"`, `"strconv"`, `"sync/atomic"`, `"unicode/utf16"`}
 	if imports = slices.Compact(imports); !slices.Equal(imports, pure) { // nothing that connects
 		t.Errorf("imports:\n got %q\nwant %q", imports, pure)
 	}
@@ -162,6 +166,12 @@ func TestFunctionInRequests(t *testing.T) {
 	if got := Function(binary.BigEndian.Uint16(ReadTypeID(1, 2, 3, 4)[3:])); got != FuncGetMultiVariables {
 		t.Errorf("ReadTypeID: %s", got)
 	}
+	if got := Function(binary.BigEndian.Uint16(CreateSubscription(1, 2, 3, Subscription{})[3:])); got != FuncCreateObject {
+		t.Errorf("CreateSubscription: %s", got)
+	}
+	if got := Function(binary.BigEndian.Uint16(DeleteSubscription(1, 2, 3, 4)[3:])); got != FuncDeleteObject {
+		t.Errorf("DeleteSubscription: %s", got)
+	}
 }
 
 // What SetupSession sends back is one value, for attribute 306 of the session.
@@ -170,5 +180,44 @@ func TestSetupSessionAddress(t *testing.T) {
 	f, address := Function(binary.BigEndian.Uint16(b[3:])), b[requestHeaderSize:]
 	if want := unhex(t, "000003b3 01 01 8232 01"); f != FuncSetMultiVariables || string(address[:len(want)]) != string(want) {
 		t.Errorf("%s %x", f, address)
+	}
+}
+
+// CreateSubscription makes one object of the class for subscriptions, of the kind for
+// values, whatever is asked for. No argument gets into the class or the kind.
+func TestSubscriptionRequests(t *testing.T) {
+	for _, s := range []Subscription{{}, {Container: 1<<32 - 1, Number: 1<<32 - 1, Counter: 255, Cycle: 1<<32 - 1}} {
+		for _, a := range [][]Address{nil, {{Block: 1<<32 - 1, Path: []uint32{1<<32 - 1, 0xA1, 0xA3}}}} {
+			b := CreateSubscription(1, 2, 3, s, a...)
+			c := cursor{b: b[requestHeaderSize:]}
+			if container := c.u32(); container != s.Container {
+				t.Errorf("in the object 0x%X", container)
+			}
+			c.bytes(3 + 4)
+			c.vu32() // the number of the request
+			if e, _, class := c.u8(), c.u32(), c.vu32(); e != elemObject || class != 1001 {
+				t.Errorf("element 0x%X with class %d", e, class)
+			}
+			c.bytes(2)
+			attributes := map[uint32]string{}
+			for e := c.u8(); e == elemAttribute && c.err == nil; e = c.u8() {
+				id, from := c.vu32(), c.off
+				if c.b[c.off] == flagsAddresses {
+					c.bytes(2)
+					for range c.vu32() {
+						c.vu32()
+					}
+				} else {
+					c.scalar()
+				}
+				attributes[id] = fmt.Sprintf("%x", c.b[from:c.off])
+			}
+			if end := c.u32(); c.err != nil || end != 0 || c.left() > 0 || c.b[c.off-5] != elemObjectEnd {
+				t.Errorf("%v, and %d octets more", c.err, c.left())
+			}
+			if len(attributes) != 13 || attributes[1082] != "000200" || attributes[1053] != "0007ffff" {
+				t.Errorf("attributes %v", attributes)
+			}
+		}
 	}
 }

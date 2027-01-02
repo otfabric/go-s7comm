@@ -11,9 +11,12 @@ const ClassFunction Class = 2579
 const ClassFunctionBlock Class = 2578
 const ClassProgramCycleOB Class = 2647
 const ClassTechnologyObject Class = 4600
+const DefaultCheckInterval = 10 * time.Second
 const DefaultCloseTimeout = 2 * time.Second
+const DefaultCycle = time.Second
 const DefaultKeepAlive = 30 * time.Second
 const DefaultOpenTimeout = 10 * time.Second
+const DefaultQueue = 16
 const DefaultRoundTimeout = 10 * time.Second
 const FlagAccessible Flags = 0x0200
 const FlagReadOnly Flags = 0x0400
@@ -39,6 +42,8 @@ func (c *tsduConn) Write(p []byte) (int, error)
 func (c Class) String() string
 func (e *CertificateError) Error() string
 func (e *CertificateError) Unwrap() []error
+func (e *LostError) Error() string
+func (e *LostError) Unwrap() error
 func (e *OpenError) Error() string
 func (e *OpenError) Unwrap() error
 func (e *RefusedError) Error() string
@@ -63,7 +68,11 @@ func (s *Session) Info() Info
 func (s *Session) Poll(ctx context.Context, variables []*Variable, config PollConfig, report func(PollRound) error) error
 func (s *Session) Read(ctx context.Context, variables ...*Variable) ([]Result, error)
 func (s Structure) Member(name string) Result
+func (s *Session) Subscribe(ctx context.Context, config SubscribeConfig, variables ...*Variable) (*Subscription, error)
 func (t DataType) String() string
+func (u *Subscription) Close() error
+func (u *Subscription) LastReceived() time.Time
+func (u *Subscription) Next(ctx context.Context) (Update, error)
 func (v *Variable) Array() (d Dimension, ok bool)
 func (v *Variable) DataType() DataType
 func (v *Variable) Dimensions() []Dimension
@@ -93,6 +102,10 @@ type CertificateError struct
 type CertificateError.Certificate *x509.Certificate
 type CertificateError.Err error
 type CertificateError.SHA256 [sha256.Size]byte
+type Change embeds Result
+type Change struct
+type Change.Index int
+type Change.Variable *Variable
 type Class uint32
 type Config struct
 type Config.CloseTimeout time.Duration
@@ -118,6 +131,9 @@ type Info.CipherSuite uint16
 type Info.Device string
 type Info.TLSVersion uint16
 type Listing string
+type LostError struct
+type LostError.Changes int
+type LostError.Err error
 type Member struct
 type Member.BitFlags BitFlags
 type Member.DataType DataType
@@ -151,9 +167,20 @@ type Result.Value any
 type Session struct
 type Stage string
 type Structure []Field
+type SubscribeConfig struct
+type SubscribeConfig.CheckInterval time.Duration
+type SubscribeConfig.Cycle time.Duration
+type SubscribeConfig.Queue int
+type Subscription struct
 type Type struct
 type Type.ID uint32
 type Type.Members []Member
+type Update struct
+type Update.CPUTime time.Time
+type Update.Changes []Change
+type Update.Dropped int
+type Update.Missed uint64
+type Update.Received time.Time
 type Variable struct
 var ErrAuthenticationRequired = errors.New("the CPU advertises no access without a login, and this package does not log in")
 var ErrCertificate = errors.New("the certificate of the CPU is not accepted")
@@ -168,6 +195,7 @@ var ErrNoType = errors.New("the CPU names no type for the block")
 var ErrProtocol = errors.New("unexpected S7commPlus data")
 var ErrSessionKey = errors.New("the CPU sent a frame protected with a session key, which is not supported")
 var ErrStale = errors.New("the CPU no longer describes the variable as it did for Browse")
+var ErrSubscriptionClosed = errors.New("subscription closed")
 var ErrTLSNotOffered = errors.New("the CPU did not start TLS")
 var ErrUnsupported = errors.New("reading this variable is not supported")
 var ErrValue = errors.New("not a value of the type of the variable")

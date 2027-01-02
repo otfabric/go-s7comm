@@ -25,6 +25,20 @@ SHA-256 of `recordings.json`: `baae6ef4d3f6fafff020a482889aee6024d617fc7064a8caf
 
 A bad value was a UInt for a Word or a USInt for a Byte. That project says that it read the members back: each good value was written, and no bad one. There is no whole reply to a request with one value, no request, and no reply that refuses a request as a whole.
 
+## Parts of subscriptions
+
+`subscriptions.json` has six messages of subscriptions from the tests of the same project and commit, under the same licence. SHA-256: `a0dffff5c23fb526d87c62452eaa874ca9a4edaf04c97c86f2be89c4b192ec47`.
+
+| Name here | There | What |
+|---|---|---|
+| `create, S7CommPlusDriver` | `tests/test_s7_subscription.py`, `test_matches_real_plc_reference_trace` | A request with one variable, from its data on. Recorded before the encryption from S7CommPlusDriver, "the working C# reference driver"; the name of the test says that a real PLC was there, and not which |
+| `delete, S7CommPlusDriver` | the same, `test_delete_request_matches_real_plc_reference_trace` | The request that deletes it. Of the same trace, by its ids |
+| `create, TIA Portal` | `tests/fixtures/golden_tia_online_session_20260915.py`, `sub_create_req` | TIA Portal to PLCSIM, a simulator of Siemens, as an S7-1500 V2.9: a subscription for its own diagnosis, without variables |
+| `notification, state of the CPU`, `notification, events` | the same, `notification_cpu_state` and `notification_sub_events` | What PLCSIM sent in that session. They have structures, which this module does not read: the tests compare what is in front of these |
+| `notification, watch table of TIA Portal` | `tests/test_s7_subscription.py`, `test_parses_tia_portal_watch_notification_from_issue_710` | Three values for a watch table. The PLC is not named. Without its frame and the 33 octets in front of it, which belong to a session with a session key |
+
+To the two notifications and the request of 2026-09-15 the four octets were added that end a message. That project got them from a contributor, recorded in a session over TLS through a proxy, and says that it did not verify them. **No reply to the creation is among the six, and no error of a single variable.** Of none it is said that it is from a session over TLS with a CPU.
+
 ## What they show, and what not
 
 - **That project made and published them.** Where they come from is known by its word only.

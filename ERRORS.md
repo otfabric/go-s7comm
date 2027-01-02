@@ -303,7 +303,7 @@ Any other reason is the error of the transport or of the COTP handshake (an ende
 
 Module [plus](plus/README.md) has its own version and its own errors. None of them matches one of this module, also where the names are the same. [plus/README.md](plus/README.md#which-cpus) says what each means and what comes beside it:
 
-`plus.ErrConfig`, `plus.ErrTLSNotOffered`, `plus.ErrSessionKey`, `plus.ErrCertificate`, `plus.ErrProtocol`, `plus.ErrLimit`, `plus.ErrNoType`, `plus.ErrName`, `plus.ErrUnsupported`, `plus.ErrAuthenticationRequired`, `plus.ErrNoAccessLevel`, `plus.ErrEmptyProgram`, `plus.ErrStale`, `plus.ErrValue`, `plus.ErrDisconnected`, `plus.ErrClosed`.
+`plus.ErrConfig`, `plus.ErrTLSNotOffered`, `plus.ErrSessionKey`, `plus.ErrCertificate`, `plus.ErrProtocol`, `plus.ErrLimit`, `plus.ErrNoType`, `plus.ErrName`, `plus.ErrUnsupported`, `plus.ErrAuthenticationRequired`, `plus.ErrNoAccessLevel`, `plus.ErrEmptyProgram`, `plus.ErrStale`, `plus.ErrValue`, `plus.ErrDisconnected`, `plus.ErrClosed`, `plus.ErrSubscriptionClosed`.
 
 ## Detection patterns
 

@@ -33,10 +33,11 @@ import (
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
 
 const (
-	testSession = 0x3B3
-	testDevice  = "1;6ES7 512-1DK01-0AB0 ;V2.9"
+	testSession   = 0x3B3
+	testContainer = 0x5C7 // for its subscriptions
+	testDevice    = "1;6ES7 512-1DK01-0AB0 ;V2.9"
 	// createReply is what follows the return value: the ids and the object.
-	createReply = "02 8733 8734 a1 00000120 821f 00 00 a3 8232 0017 0000013a 823b 0004 05" +
+	createReply = "02 8733 8b47 a1 00000120 821f 00 00 a3 8232 0017 0000013a 823b 0004 05" +
 		"823f 0015 1b 313b36455337203531322d31444b30312d30414230203b56322e39 00 a2 00000000"
 )
 
@@ -104,7 +105,7 @@ type cpu struct {
 	raw    *tsduConn
 	stream net.Conn // raw, or the TLS connection over it
 	in     *wire.Reader
-	last   wire.Function // of the request before
+	scope  scope
 }
 
 type request struct {
@@ -125,10 +126,9 @@ func (p *cpu) read() (request, error) {
 		m.Version, wire.Function(binary.BigEndian.Uint16(m.Data[3:])), binary.BigEndian.Uint16(m.Data[7:]),
 		binary.BigEndian.Uint32(m.Data[9:]), m.Data[13], m.Data[14:],
 	}
-	if err := inScope(p.last, r); err != nil {
+	if err := p.scope.check(r); err != nil {
 		p.t.Error(err) // in every test that has a CPU
 	}
-	p.last = r.function
 	return r, nil
 }
 
@@ -156,6 +156,7 @@ func message(version byte, f wire.Function, seq uint16, payload string) []byte {
 }
 
 func (p *cpu) reply(r request, payload string) {
+	p.scope.replied(r, unhex(payload))
 	p.send(message(r.version, r.function, r.sequence, payload))
 }
 

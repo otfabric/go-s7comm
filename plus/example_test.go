@@ -96,6 +96,50 @@ func ExampleSession_Read() {
 	}
 }
 
+// What changes, with what the CPU left out and what was lost here because this loop was
+// too slow. Read has the values of now, when the last change of a variable may be missing.
+func ExampleSession_Subscribe() {
+	var session *plus.Session // from plus.Dial
+	var program *plus.Program // from session.Browse
+
+	ctx := context.Background()
+	watch := func(names ...string) (err error) {
+		var all []*plus.Variable
+		for _, name := range names {
+			v, err := program.Variable(name)
+			if err != nil {
+				return err
+			}
+			all = append(all, v)
+		}
+		start, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		sub, err := session.Subscribe(start, plus.SubscribeConfig{Cycle: 500 * time.Millisecond}, all...)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, sub.Close()) }()
+		for {
+			update, err := sub.Next(ctx)
+			if errors.Is(err, plus.ErrStale) {
+				return fmt.Errorf("the program was changed, browse again: %w", err)
+			}
+			if err != nil {
+				return err
+			}
+			if update.Missed > 0 || update.Dropped > 0 {
+				fmt.Printf("%d notifications missing, %d older values dropped\n", update.Missed, update.Dropped)
+			}
+			for _, c := range update.Changes {
+				fmt.Printf("%q: %v, %v\n", c.Variable.Name(), c.Value, c.Err)
+			}
+		}
+	}
+	if err := watch("Motor.speed", "Motor.running"); err != nil {
+		log.Print(err)
+	}
+}
+
 func printMembers(t *plus.Type, indent string) {
 	if t == nil {
 		return

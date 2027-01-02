@@ -5,6 +5,7 @@ package plus
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -33,9 +34,30 @@ import (
 // cannot be opened. A list that has to change here is a decision (ADR 0002), and no
 // routine.
 
-// inScope says what is wrong with a request that arrives after one with function last.
-// The CPU of the tests asks it about each request that it receives, in every test.
-func inScope(last wire.Function, r request) error {
+// scope is what the CPU of the tests knows of a session, to say which requests are in
+// order. It is asked about each request that the CPU receives, in every test.
+type scope struct {
+	last wire.Function // of the request before
+	over bool          // the session was deleted
+	own  []uint32      // the ids that the CPU gave to subscriptions, as long as they are there
+}
+
+// subscriptionForm is a request for a subscription of values, in the object that the CPU
+// gave for that, as far as it is the same for every one. The class is 1001 and
+// its kind 0: an alarm has another kind. All else in it is fixed, or a number.
+var subscriptionForm = func() *regexp.Regexp {
+	const number = "(?:[89a-f].)*[0-7]."
+	form := "^000005c7 000400 00000000 " + number + " a1 7fff[c-f]... 8769 00 00" +
+		" a3 8169 0015 17 537562736372697074696f6e5f (?:3.){10} a3 883a 0002 00 a3 876a 0003 0000 a3 876b 0009 00" +
+		" a3 8810 0002 14 a3 8811 0001 01 a3 8818 2004 (?:" + number + ")+ a3 8819 0004 " + number +
+		" a3 881b 0002 00 a3 881c 0002 00 a3 881d 0007 ffff a3 881e 0003 ffff a3 881f 0002 00 a2 00000000$"
+	return regexp.MustCompile(strings.ReplaceAll(form, " ", ""))
+}()
+
+// check says what is wrong with a request.
+func (s *scope) check(r request) error {
+	last := s.last
+	s.last = r.function
 	switch r.function {
 	case wire.FuncExplore, wire.FuncGetMultiVariables, wire.FuncGetVarSubStreamed: // these read
 		return nil
@@ -43,41 +65,102 @@ func inScope(last wire.Function, r request) error {
 		if last == 0 {
 			return nil
 		}
-	case wire.FuncCreateObject: // the session
-		if last == 0 || last == wire.FuncInitSSL {
+	case wire.FuncCreateObject:
+		if last == 0 || last == wire.FuncInitSSL { // the session
+			return nil
+		}
+		if subscriptionForm.MatchString(hex.EncodeToString(r.payload)) {
 			return nil
 		}
 	case wire.FuncSetMultiVariables: // completes the session: attribute 306 of the session itself
 		if last == wire.FuncCreateObject && bytes.HasPrefix(r.payload, unhex("000003b3 01 01 8232 01")) {
 			return nil
 		}
-	case wire.FuncDeleteObject: // the session itself
-		if last != wire.FuncDeleteObject && bytes.HasPrefix(r.payload, unhex("000003b3")) {
+	case wire.FuncDeleteObject: // the session itself, or a subscription that the CPU has for it, once
+		id := binary.BigEndian.Uint32(r.payload)
+		if id == testSession && !s.over {
+			s.over = true
+			return nil
+		}
+		if i := slices.Index(s.own, id); i >= 0 && !s.over {
+			s.own = slices.Delete(s.own, i, i+1)
 			return nil
 		}
 	}
 	return fmt.Errorf("%s with %x, after %s, is no request of this module", r.function, r.payload, last)
 }
 
+// replied notes the id in the reply to a request for a subscription, also when it refuses
+// that. The session and the object for the subscriptions are never one.
+func (s *scope) replied(r request, payload []byte) {
+	if r.function != wire.FuncCreateObject || r.version != wire.Version2 {
+		return
+	}
+	if _, id, err := wire.DecodeCreated(payload); err == nil && id != 0 && id != testSession && id != testContainer {
+		s.own = append(s.own, id)
+	}
+}
+
 // The check above is no use when it lets everything through.
 func TestInScope(t *testing.T) {
 	setup := unhex("000003b3 01 01 8232 01 0017")
+	create := func(change ...string) []byte {
+		b := hex.EncodeToString(wire.CreateSubscription(1, testSession, 1, wire.Subscription{Container: testContainer, Counter: 1, Cycle: 1000},
+			wire.Address{Block: 0x8A0E0001, Path: []uint32{9}})[14:])
+		if len(change) > 0 {
+			if strings.Count(b, change[0]) != 1 {
+				t.Fatalf("%s is not once in %s", change[0], b)
+			}
+			b = strings.Replace(b, change[0], change[1], 1)
+		}
+		return unhex(b)
+	}
+	deletes := func(id string) request {
+		return request{function: wire.FuncDeleteObject, payload: unhex(id)}
+	}
+	has := func(ids ...uint32) scope { return scope{last: wire.FuncExplore, own: ids} }
 	for name, tt := range map[string]struct {
-		last wire.Function
-		r    request
-		ok   bool
+		s  scope
+		r  request
+		ok bool
 	}{
-		"read":                   {wire.FuncExplore, request{function: wire.FuncGetMultiVariables}, true},
-		"setup":                  {wire.FuncCreateObject, request{function: wire.FuncSetMultiVariables, payload: setup}, true},
-		"setup in a session":     {wire.FuncExplore, request{function: wire.FuncSetMultiVariables, payload: setup}, false},
-		"a write":                {wire.FuncCreateObject, request{function: wire.FuncSetMultiVariables, payload: unhex("8a0e0001 01 01 8232 01")}, false},
-		"a second object":        {wire.FuncSetMultiVariables, request{function: wire.FuncCreateObject}, false},
-		"delete another object":  {wire.FuncExplore, request{function: wire.FuncDeleteObject, payload: unhex("8a0e0001")}, false},
-		"start of TLS once more": {wire.FuncExplore, request{function: wire.FuncInitSSL}, false},
-		"another function":       {wire.FuncExplore, request{function: 0x0556}, false},
+		"read":                       {has(), request{function: wire.FuncGetMultiVariables}, true},
+		"setup":                      {scope{last: wire.FuncCreateObject}, request{function: wire.FuncSetMultiVariables, payload: setup}, true},
+		"setup in a session":         {has(), request{function: wire.FuncSetMultiVariables, payload: setup}, false},
+		"a write":                    {scope{last: wire.FuncCreateObject}, request{function: wire.FuncSetMultiVariables, payload: unhex("8a0e0001 01 01 8232 01")}, false},
+		"the session":                {scope{last: wire.FuncInitSSL}, request{function: wire.FuncCreateObject}, true},
+		"a second object":            {scope{last: wire.FuncSetMultiVariables}, request{function: wire.FuncCreateObject}, false},
+		"start of TLS once more":     {has(), request{function: wire.FuncInitSSL}, false},
+		"another function":           {has(), request{function: 0x0556}, false},
+		"a subscription":             {has(), request{function: wire.FuncCreateObject, payload: create()}, true},
+		"one of alarms":              {has(), request{function: wire.FuncCreateObject, payload: create("a3883a000200", "a3883a000202")}, false},
+		"of another class":           {has(), request{function: wire.FuncCreateObject, payload: create("8769", "876a")}, false},
+		"in another object":          {has(), request{function: wire.FuncCreateObject, payload: create("000005c7", "000003b3")}, false},
+		"with a limit of credit":     {has(), request{function: wire.FuncCreateObject, payload: create("a3881d0007ffff", "a3881d0007000a")}, false},
+		"with an object more":        {has(), request{function: wire.FuncCreateObject, payload: create("a200000000", "a17fffc001876900 00a2a200000000")}, false},
+		"delete the session":         {has(), deletes("000003b3"), true},
+		"delete it twice":            {scope{over: true}, deletes("000003b3"), false},
+		"delete another object":      {has(), deletes("8a0e0001"), false},
+		"delete a subscription":      {has(7), deletes("00000007"), true},
+		"delete that of another":     {has(7), deletes("00000008"), false},
+		"delete what contains them":  {has(7), deletes("000005c7"), false},
+		"delete after the session":   {scope{over: true, own: []uint32{7}}, deletes("00000007"), false},
+		"delete before the creation": {has(), deletes("00000007"), false},
 	} {
-		if err := inScope(tt.last, tt.r); (err == nil) != tt.ok {
+		if err := tt.s.check(tt.r); (err == nil) != tt.ok {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	s := has()
+	for _, payload := range []string{"00 01 07", "00 01 8733", "00 01 8b47", "d180b3a08086b9ff89 01 09", "d180b3a08086b9ff89"} {
+		s.replied(request{function: wire.FuncCreateObject, version: 2}, unhex(payload))
+	}
+	if !slices.Equal(s.own, []uint32{7, 9}) {
+		t.Errorf("the ids %d", s.own)
+	}
+	for _, ok := range []bool{true, false} { // once only
+		if err := s.check(deletes("00000007")); (err == nil) != ok {
+			t.Error(err)
 		}
 	}
 }
@@ -181,8 +264,8 @@ func TestExportedAPI(t *testing.T) {
 // TestRequestsThatCanBeSent there has the ones that exist. And there is one place that
 // connects, outside of any loop, and nothing that calls Dial or Open again.
 func TestPlacesThatSend(t *testing.T) {
-	builders := []string{"InitSSL", "CreateSession", "SetupSession", "DeleteSession", "Explore", "ReadTypeID", "ReadValues", "ReadAccessLevel"}
-	watched := []string{"Write", "WriteTSDU", "Frames", "request", "send", "Dial", "DialContext", "Open", "open", "Connect", "Client"}
+	builders := []string{"InitSSL", "CreateSession", "SetupSession", "DeleteSession", "CreateSubscription", "DeleteSubscription", "Explore", "ReadTypeID", "ReadValues", "ReadAccessLevel"}
+	watched := []string{"Write", "WriteTSDU", "Frames", "request", "ask", "send", "Dial", "DialContext", "Open", "open", "Connect", "Client"}
 	var got []string
 	for _, f := range source(t) {
 		for _, d := range f.Decls {
@@ -228,7 +311,7 @@ func TestPlacesThatSend(t *testing.T) {
 					}
 					_, unchanged := parent.(*ast.ReturnStmt)
 					if call, ok := parent.(*ast.CallExpr); ok {
-						unchanged = slices.Contains([]string{"Frames", "request", "read"}, calledBy(call))
+						unchanged = slices.Contains([]string{"Frames", "request", "ask", "read"}, calledBy(call))
 					}
 					if !unchanged {
 						t.Errorf("%s does something with the request %s", name, n.Sel.Name)
@@ -265,14 +348,17 @@ func TestPlacesThatSend(t *testing.T) {
 		"Open calls open",
 		"Write calls WriteTSDU in a loop", // of tsduConn, for a write of crypto/tls that is longer than a TSDU
 		"access builds ReadAccessLevel",
+		"ask calls Frames",
 		"create builds CreateSession", "create calls request",
 		"explore builds Explore",
 		"items builds ReadValues", "items calls send",
 		"open calls Client", "open calls Connect", "open calls open", // crypto/tls and cotp, once each
 		"read calls send",
-		"request calls Frames",
+		"remove builds DeleteSubscription", "remove calls request",
+		"request calls ask",
 		"send calls request",
 		"setup builds SetupSession", "setup calls request",
+		"start builds CreateSubscription", "start calls ask",
 		"startTLS builds InitSSL", "startTLS calls Frames in a loop", "startTLS calls Write in a loop", // for each frame
 		"typeOf builds ReadTypeID",
 		"write calls Write in a loop", // the same

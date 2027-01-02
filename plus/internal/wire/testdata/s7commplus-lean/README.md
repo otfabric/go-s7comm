@@ -19,6 +19,10 @@ The kinds for browsing are made in the same way, with names and ids that no CPU 
 
 `TestCorpus` compares the remaining kinds, and lists where this module is stricter on purpose.
 
+## Notifications of subscriptions
+
+`notification.json` has the 235 cases of the kind `notification` of the same file, in the same form. SHA-256: `5805bd5d93e4db0df973933165825364a916c0aed39911a74fd29a86c3c73c92`. They are made up like the others, 71 with values, errors and numbers, and 164 that are refused. `TestCorpusNotifications` compares them all. This module refuses 23 that the project accepts: one has a variable twice, and 22 have arrays of octet strings or sparse arrays, which no variable here is.
+
 ## Recorded replies to reads
 
 `multiread-partial-failure.json` is `fixtures/s7-1500-v2.9-multiread-partial-failure.json` of the same project and commit, unchanged. SHA-256: `75dff23bc0415fd416aa3e827738b28076ba1980dc0e92de34d9ee57b10a4500`. It has four replies of a CPU 1512SP-1 PN (6ES7 512-1CK01-0AB0) with firmware V2.9, in which some items are refused. The name and the order number do not go together: s7commplus-python has 6ES7 512-1CK01-0AB0 as a CPU 1512C-1 PN. So it may be the same type of CPU, or the same CPU, as in the [recorded replies for browsing](../s7commplus-python/README.md). The file says that they are from a session over TLS with a password, and names an issue of s7commplus-python as its source. The addresses in the requests were offsets, not names.

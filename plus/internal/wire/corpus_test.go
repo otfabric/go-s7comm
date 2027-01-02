@@ -31,7 +31,12 @@ type corpusCase struct {
 
 func loadCorpus(t testing.TB) map[string][]corpusCase {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/s7commplus-lean/decode.json")
+	return loadCases(t, "testdata/s7commplus-lean/decode.json")
+}
+
+func loadCases(t testing.TB, file string) map[string][]corpusCase {
+	t.Helper()
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}

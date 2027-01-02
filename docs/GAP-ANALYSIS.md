@@ -212,7 +212,7 @@ At the baseline nothing of it existed in the three repositories; slice 1 is in m
 | X2 | Browsing of names and types | slice 2 |
 | X3 | Typed reads by name | slice 3 |
 | X4 | The access level of a CPU; login with a password | slice 4: the level is [reported](../plus/README.md#access), from two recorded replies without TLS and a simulator. The login is deferred, and neither supported nor excluded: [what would reopen it](../plus/ACCESS.md#what-would-reopen-the-login) |
-| X5 | Polling; subscriptions if two implementations show the same | slice 5: polling is [`Session.Poll`](../plus/README.md#polling). Subscriptions are open: the server and the second client that have them are from one maintainer ([what is there](../plus/README.md#not-settled)) |
+| X5 | Polling; subscriptions if two implementations show the same | slice 5: polling is [`Session.Poll`](../plus/README.md#polling). Subscriptions of values are [there](../plus/README.md#subscribing), not tested with a CPU. Two servers of two maintainers have them, which share sources ([evidence](../plus/README.md#evidence-for-subscriptions)) |
 | X6 | The names of a project for optimized data blocks; generated code | slice 6: an [example](../plus/examples/project/README.md) compares and reads names. The generator is open, with [three conditions](adr/0002-s7commplus-profile.md) |
 | X7 | A second suite in the harness | with slice 1 |
 | X8 | An S7commPlus face of the twin | M3 |
