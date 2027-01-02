@@ -21,7 +21,8 @@
 //   - the export has ProgrammingLanguage "DB" for the data block. Every other word, and
 //     none, can be one of a safety program;
 //   - nothing in the data block or in a type of it was not understood, no other file says
-//     something else of it, and each list of the members of a type is that of the type;
+//     something else of it, and each list of the members of a type is that of the type
+//     (an empty one counts as none);
 //   - each restriction in it, also of another value, is true or false and no other word;
 //   - neither the data block nor a type of it has a Namespace: what its names are in the
 //     controller is not known then;

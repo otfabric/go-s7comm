@@ -19,7 +19,7 @@ The rules are those of ADR 0004, and package gen has the same ones from the same
   - it is a Bool, an integer, a bit string, a Real, LReal, Time or LTime, also as an element of an array or a member of a structure;
   - nothing in the project restricts it, or anything it lies in;
   - the export has ProgrammingLanguage "DB" for the data block. Every other word, and none, can be one of a safety program;
-  - nothing in the data block or in a type of it was not understood, no other file says something else of it, and each list of the members of a type is that of the type;
+  - nothing in the data block or in a type of it was not understood, no other file says something else of it, and each list of the members of a type is that of the type (an empty one counts as none);
   - each restriction in it, also of another value, is true or false and no other word;
   - neither the data block nor a type of it has a Namespace: what its names are in the controller is not known then;
   - the data block has a number, and says whether its access is optimized;

@@ -376,7 +376,7 @@ func (x *xmlReader) leaveObject(e xml.StartElement, pos Position) error {
 	}
 	if strings.HasPrefix(e.Name.Local, "SW.Types.") {
 		x.lose(pos, l.kind, l.name)
-	} else {
+	} else if !noBlock(e.Name.Local) {
 		x.left = append(x.left, l)
 	}
 	return x.issueAt(pos, "", ReasonLeftOut, text)

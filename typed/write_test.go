@@ -759,6 +759,17 @@ func TestAuthorizationGetsOld(t *testing.T) {
 			t.Errorf("%d writes", n)
 		}
 	})
+	t.Run("too long while the block is checked", func(t *testing.T) {
+		p := sim(t, false)
+		wr := typed.NewWriter(p.c, always)
+		p.tap.asked = func() { typed.SetAge(wr, -1) }
+		defer func() { p.tap.asked = nil }()
+		o, err := set.Write(t.Context(), wr, 1)
+		old(t, result{o, err})
+		if all, n := p.tap.all.Load(), p.tap.writes.Load(); all == 0 || n != 0 {
+			t.Errorf("%d requests, %d writes", all, n)
+		}
+	})
 	t.Run("a refusal is no old answer", func(t *testing.T) {
 		p := sim(t, false)
 		_, err := set.Write(t.Context(), typed.NewWriter(p.c, nil), 1)

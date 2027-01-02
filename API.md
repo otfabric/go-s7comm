@@ -1336,7 +1336,7 @@ LayoutMarker : Array[0..4] of DWord;
 |---|---|
 | Encode the value: no NaN, no infinity, nothing that does not fit exactly | `typed.ErrValue` |
 | Ask the function of the `Writer`; without one nothing can be written | `typed.ErrNotAuthorized` |
-| The answer is still good just before the write is sent: no other write of the value was sent or tried and no `Resolve` was called for it since the function was asked, and the write waited 10 seconds at most for its turn | `typed.ErrNotAuthorized` with `typed.ErrAuthorizationExpired` |
+| The answer is still good just before the write is sent: no other write of the value was sent or tried and no `Resolve` was called for it since the function was asked, and its answer is 10 seconds old at most | `typed.ErrNotAuthorized` with `typed.ErrAuthorizationExpired` |
 | Ask the controller for the length of the data block. Another length refuses, and so does a controller that does not tell it, for whatever reason. The right one permits nothing | `typed.ErrBlock`, `typed.ErrUnverified` |
 | Read the marker and compare it | `typed.ErrMarker`, `typed.ErrUnverified` |
 | Send one request with this value alone; a Bool as one bit | |
