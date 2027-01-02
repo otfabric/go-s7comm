@@ -5,10 +5,11 @@ package gen
 import (
 	"fmt"
 	"go/token"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/otfabric/go-s7comm/internal/marker"
 )
 
 // goName returns the exported Go name for a name of the PLC: UT_Motor is UTMotor,
@@ -82,7 +83,7 @@ func (g *generator) renames(names map[string]string) error {
 	return nil
 }
 
-func fold(name string) string { return strings.ToLower(name) }
+func fold(name string) string { return marker.Fold(name) }
 
 // key adds a name to a key, in quotation marks when it could be read as more than one.
 func key(within, name string) string {
@@ -95,15 +96,4 @@ func key(within, name string) string {
 	return within + name
 }
 
-// quoted returns a name of the PLC for a comment or an error: as it is, unless it has
-// something that would end the line or that nobody can see.
-func quoted(name string) string {
-	const most = 200
-	if len(name) > most {
-		name = strings.ToValidUTF8(name[:most], "") + "…"
-	}
-	if name == "" || strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) {
-		return strconv.Quote(name)
-	}
-	return name
-}
+func quoted(name string) string { return marker.Quoted(name) }

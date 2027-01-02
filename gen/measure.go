@@ -8,6 +8,7 @@ import (
 	"iter"
 	"slices"
 
+	"github.com/otfabric/go-s7comm/internal/marker"
 	"github.com/otfabric/go-s7comm/internal/plctype"
 	"github.com/otfabric/go-s7comm/project"
 )
@@ -112,11 +113,4 @@ func (m *measures) element(t *project.Type, next nextValue) (project.Offset, err
 	return v.Offset, nil
 }
 
-func membersOf(p *project.Project, t *project.Type) []project.Member {
-	if t.Kind == project.KindUser {
-		if u := p.Type(t.Name); u != nil {
-			return u.Members
-		}
-	}
-	return t.Members
-}
+func membersOf(p *project.Project, t *project.Type) []project.Member { return marker.MembersOf(p, t) }
