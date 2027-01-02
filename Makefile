@@ -3,7 +3,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet vet-386 clean test-interop interop plus plus-coverage plus-example plus-interop docs-check generate generate-check openness-schemas openness-generate openness-check
+.PHONY: help all check test test-race coverage coverage-check coverage-pkg-check cover e2e fuzz fuzz-targets cross bench bench-smoke lint lint-ci vuln fmt vet vet-386 clean test-interop interop plus plus-coverage plus-example plus-interop plus-harness plus-harness-images docs-check generate generate-check openness-schemas openness-generate openness-check
 
 # Parent otfabric/go.work may pin older modules; isolate toolchain commands.
 export GOWORK := off
@@ -199,3 +199,28 @@ interop: test-interop ## Alias for test-interop
 plus-interop: ## Run the interop suites of module plus and of its example against s7commplus-python (Docker)
 	@cd plus && S7PLUS_INTEROP_REQUIRE_DOCKER=1 go test -tags=$(INTEROP_TAGS) -count=1 -race -v ./interop
 	@cd $(PLUS_EXAMPLE) && S7PLUS_INTEROP_REQUIRE_DOCKER=1 go test -tags=$(INTEROP_TAGS) -count=1 -race -v .
+
+# The two S7comm-plus servers of s7comm-interop. That repository does not publish their
+# images, so they are built here, from the release below and only from that commit. To
+# take another one is a change to review: the tables in plus/interop/harness say what
+# each server does. retry.sh builds again only after an error of a registry or the network.
+PLUS_HARNESS_REPO := https://github.com/otfabric/s7comm-interop
+PLUS_HARNESS_TAG := v0.12.0
+PLUS_HARNESS_COMMIT := 61ca8f3de788eea57b23addc2b90fcbfccd286b0
+PLUS_HARNESS_DIR ?= .s7comm-interop
+PLUS_HARNESS_JAVA_IMAGE := go-s7comm-plus-harness-java:$(PLUS_HARNESS_TAG)
+PLUS_HARNESS_PYTHON_IMAGE := go-s7comm-plus-harness-python:$(PLUS_HARNESS_TAG)
+
+plus-harness-images: ## Fetch s7comm-interop at the pinned release and build its two S7comm-plus servers (Docker)
+	@test -d "$(PLUS_HARNESS_DIR)/.git" || git init -q "$(PLUS_HARNESS_DIR)"
+	@git -C "$(PLUS_HARNESS_DIR)" fetch -q --depth 1 "$(PLUS_HARNESS_REPO)" "refs/tags/$(PLUS_HARNESS_TAG)"
+	@test "$$(git -C "$(PLUS_HARNESS_DIR)" rev-parse 'FETCH_HEAD^{commit}')" = "$(PLUS_HARNESS_COMMIT)" || { echo "$(PLUS_HARNESS_TAG) of s7comm-interop is not $(PLUS_HARNESS_COMMIT)"; exit 1; }
+	@git -C "$(PLUS_HARNESS_DIR)" -c advice.detachedHead=false checkout -q "$(PLUS_HARNESS_COMMIT)"
+	@test -z "$$(git -C "$(PLUS_HARNESS_DIR)" status --porcelain)" || { echo "$(PLUS_HARNESS_DIR) has local changes"; exit 1; }
+	@"$(PLUS_HARNESS_DIR)/scripts/retry.sh" $(MAKE) -C "$(PLUS_HARNESS_DIR)" java plus-python BUILD_PLATFORM="linux/$$(go env GOARCH)" \
+		JAVA_IMAGE="$(PLUS_HARNESS_JAVA_IMAGE)" PLUS_PYTHON_IMAGE="$(PLUS_HARNESS_PYTHON_IMAGE)"
+
+plus-harness: plus-harness-images ## Run module plus against the two S7comm-plus servers of s7comm-interop (Docker)
+	@cd plus && S7PLUS_INTEROP_REQUIRE_DOCKER=1 S7PLUS_HARNESS_DIR="$(abspath $(PLUS_HARNESS_DIR))" \
+		S7PLUS_HARNESS_JAVA_IMAGE="$(PLUS_HARNESS_JAVA_IMAGE)" S7PLUS_HARNESS_PLUS_PYTHON_IMAGE="$(PLUS_HARNESS_PYTHON_IMAGE)" \
+		go test -tags=$(INTEROP_TAGS) -count=1 -race -v ./interop/harness

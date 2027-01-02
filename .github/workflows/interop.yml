@@ -77,3 +77,17 @@ jobs:
         with:
           go-version: "1.26.x"
       - run: make plus-interop
+
+  # Module plus against the two S7comm-plus servers of s7comm-interop. Their images are
+  # not published: they are built here, from the release and the commit that the Makefile
+  # has, and are gone with the runner.
+  plus-harness:
+    name: S7commPlus (s7comm-interop, java + plus-python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - run: make plus-harness

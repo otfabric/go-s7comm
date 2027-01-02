@@ -17,6 +17,7 @@
 | Module [plus](plus/README.md): linters, tests, coverage | `make plus` | none | `ci.yml` (go-ci with `module-dir: plus`, and `make plus-coverage`), 386 too; fuzzing in `extended.yml` |
 | Its example with the names of a project, a module that is not released | `make plus-example`, part of `make plus` | none | `ci.yml` (go-ci with `module-dir: plus/examples/project`), 386 too |
 | Interoperability of module plus and of that example | `make plus-interop` | Docker; without it it fails (`S7PLUS_INTEROP_REQUIRE_DOCKER=1`) | `interop.yml`, every pull request |
+| Module plus against the two S7comm-plus servers of s7comm-interop | `make plus-harness` | Docker, and the network to build the servers; without one of them it fails (the same switch) | `interop.yml`, every pull request |
 
 `make check` runs formatting, both linters, govulncheck, vet (including a compile of `interop/`), `test` and `coverage-pkg-check`, and the same for module plus (`plus`). It does not start Docker.
 
@@ -30,12 +31,27 @@ Module [plus](plus/README.md) has its own tests, with the same gates. To repeat 
 |---|---|---|
 | Linters, vulnerabilities, vet, tests with the race detector, coverage of 90 % in total and for each package | `make plus` | `ci.yml`, jobs `plus` (Go 1.26 and 1.27) and `Per-package coverage`, every pull request |
 | Interoperability with the test server of s7commplus-python v0.11.0 | `make plus-interop`, Docker. The image is built from `python:3.13-slim`, pinned by digest, and packages pinned by version and hash ([Dockerfile](plus/interop/testdata/python/Dockerfile), [requirements.txt](plus/interop/testdata/python/requirements.txt)). A test that cannot start it fails | `interop.yml`, every pull request, on linux/amd64 and linux/arm64 |
+| Interoperability with the two S7comm-plus servers of s7comm-interop, and [the known differences](#the-two-servers-of-s7comm-interop) | `make plus-harness`, Docker | `interop.yml`, every pull request, on linux/amd64 |
 | Each fuzz target | `make fuzz MODULES=plus FUZZTIME=5m` | `ci.yml` for 10 seconds; `extended.yml` for 5 minutes, one job for each |
 | 32 bits | `cd plus && GOARCH=386 go test -count=1 ./...`, on a machine that runs linux/386 | `ci.yml`, `extended.yml` |
 | That the output of `plus-report` has no names and addresses, also when there is no session | `cd plus && go test -count=1 -run 'Report|Text|Device|Usage|EndedEarly' . ./internal/report`; against the test server, `TestReport` in `plus/interop` | with the tests above |
 | That the module only reads, has no password, checks certificates by default and tries nothing else | `cd plus && go test -count=1 ./...`; [the tests by name](plus/README.md#what-is-held-by-tests) | with the tests above |
 
 `extended.yml` runs every night, and by hand for a commit that is to be released. `make fuzz-targets` lists the targets that it finds.
+
+### The two servers of s7comm-interop
+
+`make plus-harness` fetches s7comm-interop v0.12.0 into `.s7comm-interop`, checks that the tag is the commit that the [Makefile](Makefile) has, and builds the images of its adapters `java` and `plus-python` there. They are not published, and nothing of them or of the fixtures is in this repository. Then each fixture of `fixtures/s7commplus` is asked of each server, in one container after the other. `PLUS_HARNESS_DIR` names another directory for the checkout. Without Docker, the checkout or an image the suite fails, and with a plain `go test -tags=interop` it is skipped.
+
+What a fixture expects has to come. [known_test.go](plus/interop/harness/known_test.go) has the five differences that are accepted, each with the server, the fixture, the step, the name, and exactly what comes: the value, the kind of the error, its return value and its text. Everything else in the same fixture has to pass. The suite fails as well when
+
+- a known difference is gone, is another one, or is of nothing that came,
+- a fixture is new or gone, or has a field, a step or an outcome that the suite does not know,
+- a server declares other capabilities than the list in [harness_test.go](plus/interop/harness/harness_test.go) has. That list says which fixtures a server is not asked, and why, so a capability that is lost cannot hide there.
+
+A fixture about the type of one block passes in two ways: module plus asks for a type by its id, and for all types when that is refused. The suite also checks which of the two it was, from the debug log of the session. So a fault in the first way shows, although the second would hide it.
+
+Both servers are simulators, and [share sources](plus/README.md#what-this-rests-on). That they agree with each other and with module plus is no independent validation of the protocol.
 
 **An input that failed.** `FuzzDecodeValues` stopped on 2026-12-31 in an extended run. The decoder was right: the test took three octets for the least that an answer needs, and a refusal needs two. The input is kept in `plus/internal/wire/testdata/fuzz`.
 

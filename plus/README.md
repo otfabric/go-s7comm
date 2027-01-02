@@ -458,7 +458,7 @@ An array of String or WString gives two numbers for each text. In the recordings
 
 #### The Java server
 
-With v0.2.2 of it, over TLS, on linux/arm64:
+With v0.2.2 of it, over TLS. `make plus-harness` repeats this, and [its table](interop/harness/known_test.go) has exactly what comes for the last three:
 
 | What | Result |
 |---|---|
@@ -622,6 +622,7 @@ What is asked for is known before a request is sent: `Read` fails with `ErrLimit
 | `make fuzz` | Every fuzz target of both modules |
 | `make plus-example` | The same for the example with a project. Part of `make plus` |
 | `make plus-interop` | Against the test server of s7commplus-python v0.11.0, in a container that is built from pinned parts. Needs Docker |
+| `make plus-harness` | Against the two servers of s7comm-interop v0.12.0, the Java server and s7commplus-python, with the fixtures of that repository. It builds both images. Needs Docker. [What it compares](../TESTING.md#the-two-servers-of-s7comm-interop) |
 
 Results: [INTEROPERABILITY.md](../INTEROPERABILITY.md#s7commplus-module-plus).
 

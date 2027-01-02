@@ -45,7 +45,7 @@ This repository follows **otfabric/engineering policy 1.12**, profile **protocol
 | interop-relevant behaviour | `make interop` (Docker; images pinned in the Makefile) |
 | `gen/` or its samples | `make generate generate-check` |
 | `project/xml.go`, `project/grammar.go` or the pinned schemas (`OPENNESS_REF`) | `make openness-schemas openness-generate openness-check` (needs access to the private repository, and `xmllint`) |
-| `plus/` | `make plus`, `make plus-interop` (Docker) |
+| `plus/` | `make plus`, `make plus-interop`, `make plus-harness` (Docker) |
 
 ## Definition of Done
 
