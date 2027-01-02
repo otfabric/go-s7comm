@@ -79,8 +79,8 @@ plus-coverage: ## Tests of module plus with the race detector; fail below COVER_
 	@cd plus && $(PKG_COVERAGE) coverage.out
 	@cd plus && go tool cover -func=coverage.out | awk -v m="$(COVER_MIN)" '/^total:/ { sub("%", "", $$3); printf "plus: coverage %.1f%%\n", $$3; exit ($$3+0 < m+0) }'
 
-# A module of its own, so that neither release takes it along: it needs package project
-# of the root module, which module plus does not.
+# A module of its own, so that no release takes it along. It is built against the two modules
+# beside it.
 PLUS_EXAMPLE := plus/examples/project
 
 plus-example: ## Lint, vulnerabilities, vet and tests of the example with a TIA Portal project
@@ -147,12 +147,15 @@ docs-check: ## Check that the documents agree with the code (docsync)
 	@go run github.com/otfabric/docsync@$(DOCSYNC_VERSION) check .
 
 # The generated code that is kept to be compiled and tested (TEST-011).
-GENERATED := internal/gentest/plant internal/gentest/truth internal/gentest/truth300 internal/gentest/writes internal/gentest/writes300
+GENERATED := internal/gentest/plant internal/gentest/truth internal/gentest/truth300 internal/gentest/writes internal/gentest/writes300 \
+	plus/internal/gentest $(PLUS_EXAMPLE)/typed
 
-generate: ## Write the kept generated code again with package gen
+generate: ## Write the kept generated code again with package gen, and with plus/gen
 	@go test -count=1 -run '^TestKept$$' ./gen -update
+	@cd plus && go test -count=1 -run '^TestKept$$' ./gen -update
+	@cd $(PLUS_EXAMPLE) && go test -count=1 -run '^TestKept$$' ./generate -update
 
-generate-check: generate ## Fail when the kept generated code is not what package gen writes
+generate-check: generate ## Fail when the kept generated code is not what the generators write
 	@git diff --exit-code --stat -- $(GENERATED) || { echo "The kept code is out of date: run make generate and commit the result."; exit 1; }
 
 # Siemens' schemas of TIA Portal Openness, in the private repository
@@ -198,7 +201,7 @@ interop: test-interop ## Alias for test-interop
 # skipping (TEST-007). It uses free ports and containers of its own.
 plus-interop: ## Run the interop suites of module plus and of its example against s7commplus-python (Docker)
 	@cd plus && S7PLUS_INTEROP_REQUIRE_DOCKER=1 go test -tags=$(INTEROP_TAGS) -count=1 -race -v ./interop
-	@cd $(PLUS_EXAMPLE) && S7PLUS_INTEROP_REQUIRE_DOCKER=1 go test -tags=$(INTEROP_TAGS) -count=1 -race -v .
+	@cd $(PLUS_EXAMPLE) && S7PLUS_INTEROP_REQUIRE_DOCKER=1 go test -tags=$(INTEROP_TAGS) -count=1 -race -v . ./typed
 
 # The two S7comm-plus servers of s7comm-interop. That repository does not publish their
 # images, so they are built here, from the release below and only from that commit. To
