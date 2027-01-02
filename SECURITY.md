@@ -108,6 +108,8 @@ Before the first write to a controller, somebody who is responsible for it follo
 
 ### Project files
 
+Package `permit` decides from an export which values may be written by name, and writes nothing. It believes the export, so keep that as you keep the source of the program. Put the list and the fingerprint into the source: from a configuration they protect nothing ([API.md](API.md#permit)). An export has names and comments of the plant; a program that reads one when it starts has them with it.
+
 Package `gen` puts names of a project into Go code: into strings and tags with quotation, and into comments with everything that could end a line escaped. A name cannot add code. Its output has a limit too (`gen.Options.Size`, 8 MiB); more is a `gen.ErrLimit`. Look at generated code like at other code before it is used.
 
 Package `project` parses text that may come from anybody. It opens no file, connects to nothing and runs nothing of the program; it does not read `.ap*` projects or protected blocks. A source over a limit is refused with `project.ErrLimit`:

@@ -2,7 +2,7 @@
 
 ## What this is
 
-Pure Go client for the classic Siemens S7 communication protocol on [go-cotp](https://github.com/otfabric/go-cotp): read/write, discovery, rack/slot probing, SZL diagnostics and block upload. Package `server` is an in-memory S7 server for tests (setup, Read Var, Write Var, with the Siemens item and error codes). Package `project` reads data blocks, types and tags from TIA Portal exports, offline; package `gen` writes Go code from that, and generated code reads, and writes listed values, with package `typed` (ADR 0004). Package `twin` makes a simulated controller for tests from a project (ADR 0005). Module `plus/` (own `go.mod` and version) opens S7commPlus sessions over TLS; the classic packages and it do not import each other. Consumed by [s7commctl](https://github.com/otfabric/s7commctl). Profile: **protocol-library**. Nothing is certified; see LIMITATIONS.md.
+Pure Go client for the classic Siemens S7 communication protocol on [go-cotp](https://github.com/otfabric/go-cotp): read/write, discovery, rack/slot probing, SZL diagnostics and block upload. Package `server` is an in-memory S7 server for tests (setup, Read Var, Write Var, with the Siemens item and error codes). Package `project` reads data blocks, types and tags from TIA Portal exports, offline; package `gen` writes Go code from that, and generated code reads, and writes listed values, with package `typed` (ADR 0004). Package `permit` decides from an export which values may be written by name, and writes nothing ([ADR 0006](docs/adr/0006-s7commplus-writes.md)). Package `twin` makes a simulated controller for tests from a project (ADR 0005). Module `plus/` (own `go.mod` and version) opens S7commPlus sessions over TLS; the classic packages and it do not import each other. Consumed by [s7commctl](https://github.com/otfabric/s7commctl). Profile: **protocol-library**. Nothing is certified; see LIMITATIONS.md.
 
 ## Organisation standards
 
@@ -45,6 +45,7 @@ This repository follows **otfabric/engineering policy 1.12**, profile **protocol
 | interop-relevant behaviour | `make interop` (Docker; images pinned in the Makefile) |
 | `gen/` or its samples | `make generate generate-check` |
 | `project/xml.go`, `project/grammar.go` or the pinned schemas (`OPENNESS_REF`) | `make openness-schemas openness-generate openness-check` (needs access to the private repository, and `xmllint`) |
+| `permit/testdata/line/` or the digests of `permit` | `python3 -I permit/testdata/reference.py --enter`, and look at what changed |
 | `plus/` | `make plus`, `make plus-interop`, `make plus-harness` (Docker) |
 
 ## Definition of Done

@@ -10,6 +10,7 @@ Generated from the source of `github.com/otfabric/go-s7comm` with `docsync api`;
 | [github.com/otfabric/go-s7comm/gen](gen.md) | Package gen writes Go code from a Siemens PLC project: a structure for each data block and PLC data type, and a typed name for each data block, each of its members and each PLC tag. |
 | [github.com/otfabric/go-s7comm/model](model.md) | Package model defines shared S7 data types used by client and wire. |
 | [github.com/otfabric/go-s7comm/model/codec](model-codec.md) | Package codec converts between Go values and the bytes of the S7 data types, big-endian. |
+| [github.com/otfabric/go-s7comm/permit](permit.md) | Package permit decides from an export of TIA Portal which values of data blocks a program may write (ADR 0006). |
 | [github.com/otfabric/go-s7comm/project](project.md) | Package project reads the data blocks and user-defined types of a Siemens PLC project from files that TIA Portal exported. |
 | [github.com/otfabric/go-s7comm/server](server.md) | Package server is an S7 communication server for tests: it holds data blocks, inputs, outputs, markers, timers and counters in memory and answers classic S7 clients on ISO-on-TCP (RFC 1006, COTP TP0 through go-cotp). |
 | [github.com/otfabric/go-s7comm/twin](twin.md) | Package twin makes a simulated controller from a Siemens project, for tests of programs that talk to one. |

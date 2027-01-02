@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: MIT
 
-// Package marker has the marker of a layout: five double words at the end of a data
-// block, which say for which layout, with which restrictions, a client may write to it
-// (ADR 0004). Package gen
-// compares it with the project and package typed with the controller, so it is here
-// once. It finds accidents. It is no signature: everybody can compute it.
+// Package marker has the rules for what may be written to a data block, and the markers
+// that stand for them in a controller. Each thing is here once, because several packages
+// need the same answer.
+//
+//   - Refuses, Find and Follow are the rules of ADR 0004, and Policy has what a project says
+//     about who may write. Packages gen and permit ask them.
+//   - Of is the marker of a layout (ADR 0004): five double words at the end of a data
+//     block, which say for which layout, with which restrictions, a client may write to it.
+//     Package gen compares it with the project, and package typed with the controller.
+//   - Binding is the marker of a description by names (ADR 0006), for data blocks that
+//     have no layout.
+//
+// A marker finds accidents. It is no signature: everybody can compute it.
 package marker
 
 import (
@@ -12,6 +20,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 )
 
 const (
@@ -55,4 +66,34 @@ func Compare(b []byte, digest, policy string) error {
 		}
 	}
 	return nil
+}
+
+// Entered reports whether the start values of a marker, as the sources write them, are
+// these words.
+func Entered(starts []string, want [Words]uint32) bool {
+	return slices.EqualFunc(starts, want[:], func(s string, w uint32) bool {
+		got, ok := doubleWord(s)
+		return ok && got == w
+	})
+}
+
+// Text writes the words of a marker as a person enters them in TIA Portal.
+func Text(words [Words]uint32) string {
+	var out []string
+	for _, w := range words {
+		out = append(out, fmt.Sprintf("16#%08X", w))
+	}
+	return strings.Join(out, ", ")
+}
+
+// doubleWord reads a start value such as 16#53374D01.
+func doubleWord(s string) (uint32, bool) {
+	s = strings.ToUpper(strings.ReplaceAll(s, "_", ""))
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "DWORD#"), "DW#")
+	base := 10
+	if hex, ok := strings.CutPrefix(s, "16#"); ok {
+		s, base = hex, 16
+	}
+	n, err := strconv.ParseUint(s, base, 32)
+	return uint32(n), err == nil
 }

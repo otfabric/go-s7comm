@@ -305,7 +305,10 @@ func (r *reader) namedTypes(pos Position) (ok bool, err error) {
 		return true, err
 	}
 	for _, name := range names {
-		r.lose(name)
+		if err := r.part(); err != nil {
+			return true, err
+		}
+		r.lose(pos, "TYPE", name)
 	}
 	return true, r.issue(pos, ReasonLeftOut, "TYPE with named values "+strconv.Quote(cut(strings.Join(names, ", ")))+": "+cut(why))
 }

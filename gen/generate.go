@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/otfabric/go-s7comm/internal/marker"
 	"github.com/otfabric/go-s7comm/internal/plctype"
 	"github.com/otfabric/go-s7comm/project"
 )
@@ -103,6 +104,7 @@ func Generate(p *project.Project, m *project.Manifest, o Options) (*Code, error)
 	}
 	g := &generator{
 		policy: newPolicy(p),
+		ways:   marker.NewWays(p),
 		p:      p, left: o.Size, done: map[*project.Member]*structure{},
 		measures: measures{p: p, members: map[*project.Member]project.Offset{}, steps: map[*project.Type][]project.Offset{}},
 		scope:    scope{"the package", map[string]string{}},
@@ -179,6 +181,7 @@ type generator struct {
 	used     map[string]bool
 	scope    scope
 	policy   *policy
+	ways     *marker.Ways
 	left     int                            // of Options.Size
 	done     map[*project.Member]*structure // by the first member
 	time     bool                           // the code has a type of package time

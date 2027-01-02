@@ -243,12 +243,23 @@ What is well formed and not understood is no error. It is in `Project.Issues`, a
 | `typed.ErrUnverified` | `Block.Check`, `Block.CheckMarker` and `Write`: not known. The controller did not tell (the error also matches that of the client), or its answer can mean both: see [API.md](API.md#gen-and-typed). Not a match, and not a mismatch |
 | `typed.ErrMarker` | `Block.CheckMarker` and `Write`: the data block of the controller has no layout marker, that of another layout, that of the same layout with other restrictions, or one of another version |
 | `typed.ErrNotAuthorized` | `Write`: the function of the `Writer` refused it (its error matches too), or there is none, or its answer got old (next row). Nothing was sent |
-| `typed.ErrAuthorizationExpired` | `Write`, beside `ErrNotAuthorized`: the function permitted the write, and before it was sent another write of the value was sent or tried, `Resolve` was called for it, or the write waited more than 10 seconds for its turn. No refusal by the function: call `Write` again, which asks it again. Nothing was sent |
-| `typed.ErrUnresolved` | `Write`: an earlier write of this value with this `Writer` had an unknown outcome, and nobody called `Writer.Resolve`. Another `Writer` does not know of it |
+| `typed.ErrAuthorizationExpired` | `Write`, beside `ErrNotAuthorized`: the function permitted the write, and before it was sent another write of the value was sent or tried, `Resolve` was called for it, or more than 10 seconds had passed since its answer. No refusal by the function: call `Write` again, which asks it again. Nothing was sent |
+| `typed.ErrUnresolved` | `Write`: an earlier write of this value with this `Writer` had an unknown outcome, or did not return because code of the program panicked within it, and nobody called `Writer.Resolve`. Another `Writer` does not know of it |
 
 `typed.Writable.Write` returns an `Outcome` with every error: `refused`, `unknown` or `not-sent`. Only `unknown` matches `client.ErrOutcomeUnknown`. After it, do not write again before you know what happened. The table is in [API.md](API.md#writes-from-generated-code).
 
 An error of the client comes out of `typed.ReadOnly.Read` wrapped, with the name of the value before it.
+
+### Permissions to write by name (`permit`)
+
+`permit.Read` returns no `Permit` with an error, and `permit.Marker` no values. The text has every reason. Files that are no export give an error of package `project`, wrapped.
+
+| Sentinel | Meaning |
+|---|---|
+| `permit.ErrNotWritable` | A value of the list cannot be written, the list is empty, a file is no export in XML, or a data block has no marker or a stale one. The text has the start values to enter when only they are wrong |
+| `permit.ErrFingerprint` | `Read`: nothing else is wrong, and the program has no fingerprint or another one. The text has the right one. It is for a person who looks at what changed, and not for the program |
+
+The two never come together.
 
 ### Simulated controller (`twin`)
 

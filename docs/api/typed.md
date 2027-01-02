@@ -319,7 +319,7 @@ Each call does this, in this order, and stops at the first thing that fails, wit
  4. It compares the layout marker in the data block: ErrMarker, or ErrUnverified when it cannot be read.
  5. It sends one request with this value alone.
 
-Nothing is sent twice. After OutcomeUnknown every other write of the value with this Writer is refused with ErrUnresolved, until Writer.Resolve. That is a memory of this one Writer and no more: see NewWriter.
+Nothing is sent twice. After OutcomeUnknown every other write of the value with this Writer is refused with ErrUnresolved, until Writer.Resolve. So it is when Write does not return, because code of the program panicked in the client, such as a context of its own. That is a memory of this one Writer and no more: see NewWriter.
 
 What changes the data block between 4 and 5 is not seen. And no part of this says that the write is safe: that is for the program of the PLC and its interlocks.
 
@@ -345,7 +345,7 @@ A Writer remembers the values with an unknown outcome, and it alone does. Anothe
 
 authorize runs on the goroutine of the write and holds up no other one. The checks of the data block come after it, so it can take its time, for example to ask somebody.
 
-What it says is for the moment in which it was asked. The write is not sent, and the error matches ErrAuthorizationExpired, when another write of the same value was sent or tried since authorize was called, when Resolve was called for it since then, or when the write had to wait more than 10 seconds for its turn after the answer. Call Write again, which asks again. So a value that something else writes all the time with this Writer cannot be written by a person who takes longer to answer than the time between two of these writes: stop the other one first. And a long queue of slow writes runs into the 10 seconds, also when every value in it is another one.
+What it says is for the moment in which it was asked. The write is not sent, and the error matches ErrAuthorizationExpired, when another write of the same value was sent or tried since authorize was called, when Resolve was called for it since then, or when more than 10 seconds have passed since the answer, also when the computer slept in between. They count until the write is sent: the wait for its turn and the checks of the data block are in them. Call Write again, which asks again. So a value that something else writes all the time with this Writer cannot be written by a person who takes longer to answer than the time between two of these writes: stop the other one first. And a long queue of slow writes runs into the 10 seconds, also when every value in it is another one.
 
 #### func (Writer) Resolve
 

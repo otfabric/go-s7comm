@@ -309,7 +309,6 @@ func (x *xmlReader) object(e xml.StartElement) error {
 	if err := x.part(); err != nil {
 		return err
 	}
-	name := ""
 	switch e.Name.Local {
 	case "SW.Blocks.GlobalDB":
 		b, err := x.block(e, pos)
@@ -337,19 +336,50 @@ func (x *xmlReader) object(e xml.StartElement) error {
 		}
 		return err
 	}
+	return x.leaveObject(e, pos)
+}
+
+// leaveObject leaves out an object, and keeps its name and number: it can be the same thing
+// as one that is read.
+func (x *xmlReader) leaveObject(e xml.StartElement, pos Position) error {
+	l := leftOut{pos: pos, kind: cut(e.Name.Local)}
+	names, numbers := 0, 0
 	err := x.within("AttributeList", func(a xml.StartElement) error {
-		if a.Name.Local != "Name" {
-			return x.leave()
+		switch a.Name.Local {
+		case "Name":
+			names++
+			return x.name(e.Name.Local, &l.name)
+		case "Number":
+			numbers++
+			text, err := x.text()
+			if n, ok := number(text); ok && n != 0 {
+				l.number = n
+			} else {
+				l.number = anyNumber
+			}
+			return err
 		}
-		return x.name(e.Name.Local, &name)
+		return x.leave()
 	})
 	if err != nil {
 		return err
 	}
-	if strings.HasPrefix(e.Name.Local, "SW.Types.") {
-		x.lose(name)
+	text := l.kind + " " + strconv.Quote(cut(l.name))
+	if names > 1 { // which of them counts is not known
+		l.name = ""
 	}
-	return x.issueAt(pos, "", ReasonLeftOut, cut(e.Name.Local)+" "+strconv.Quote(cut(name)))
+	if numbers > 1 {
+		l.number = anyNumber
+	}
+	if codeBlocks[e.Name.Local] {
+		l.number = 0
+	}
+	if strings.HasPrefix(e.Name.Local, "SW.Types.") {
+		x.lose(pos, l.kind, l.name)
+	} else if !noBlock(e.Name.Local) {
+		x.left = append(x.left, l)
+	}
+	return x.issueAt(pos, "", ReasonLeftOut, text)
 }
 
 // issuesIn says what the issues are in: the name comes after the members.
@@ -696,7 +726,8 @@ func (x *xmlReader) member(e xml.StartElement, depth int, inside bool) (m Member
 			return err
 		case "Sections": // of another type
 			return x.sectionsIn(e, "", func(e xml.StartElement) error {
-				_, err := x.member(e, depth+1, true)
+				of, err := x.member(e, depth+1, true)
+				m.Type.listed = append(m.Type.listed, of)
 				return err
 			})
 		}
@@ -754,6 +785,11 @@ func (x *xmlReader) mainAttribute(m *Member, a xml.Attr) error {
 			return nil
 		}
 	}
+	if unclear(a.Name.Local, a.Value) {
+		if err := x.note(ReasonAttribute, cut(a.Name.Local)+" := "+quote(cut(a.Value))); err != nil {
+			return err
+		}
+	}
 	return x.addAttribute(&m.Attributes, a.Name.Local, a.Value)
 }
 
@@ -784,6 +820,9 @@ var restricting = map[string]bool{
 	"externalaccessible": true, "externalvisible": true, "externalwritable": true,
 	"userreadonly": true, "hmireadonly": true, "codereadonly": true,
 }
+
+// unclear reports whether a member says neither that it is restricted nor that it is not.
+func unclear(name, value string) bool { return restricting[fold(name)] && !textBoolean.valid(value) }
 
 // leftOut reports the restrictions among attributes that the model has no place for:
 // those of one element of an array, and those of a member of a type where the type is
@@ -820,7 +859,7 @@ func (x *xmlReader) memberAttribute(m *Member, e xml.StartElement) error {
 	if err != nil {
 		return err
 	}
-	if is := grammar[e.Name.Local].text; is.valid(text) {
+	if is := grammar[e.Name.Local].text; is.valid(text) && !unclear(name, text) {
 		text = is.canonical(text)
 	} else if err := x.note(ReasonAttribute, cut(e.Name.Local)+" "+cut(name)+" := "+quote(cut(text))); err != nil {
 		return err

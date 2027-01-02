@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -461,6 +462,57 @@ func TestWriteUnknown(t *testing.T) {
 	written(t, p, wr, set, 2, 0, []byte{0x40, 0, 0, 0}, 0xFF)
 }
 
+// hostile is a context of the program itself, whose code runs within a write.
+type hostile struct {
+	context.Context
+	end func()
+}
+
+func (h hostile) Err() error {
+	h.end()
+	return h.Context.Err()
+}
+
+// When code of the program panics after the octets have left, or ends the goroutine, Write
+// does not return, and the value has no outcome. The program goes on, as an HTTP server
+// does.
+func TestWriteDoesNotReturn(t *testing.T) {
+	for name, end := range map[string]func(){"panic": func() { panic("of the program") }, "goexit": runtime.Goexit} {
+		t.Run(name, func(t *testing.T) {
+			p := sim(t, false, client.WithRequestTimeout(0))
+			wr := typed.NewWriter(p.c, always)
+			ctx := hostile{context.Background(), func() {
+				if p.tap.writes.Load() > 0 {
+					end()
+				}
+			}}
+			done := make(chan bool)
+			go func() {
+				returned := false
+				defer func() {
+					_ = recover()
+					done <- returned
+				}()
+				_, _ = set.Write(ctx, wr, 1)
+				returned = true
+			}()
+			if <-done {
+				t.Fatal("the client caught it: this test shows nothing")
+			}
+			if got := wr.Unresolved(); !slices.Equal(got, []string{"Valve.Set"}) {
+				t.Errorf("%v", got)
+			}
+			if err := p.c.Connect(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			refused(t, "again", p, wr, set, 2, typed.ErrUnresolved)
+			written(t, p, wr, high, 5, 8, []byte{0, 5}, 0xFF) // the turn was given back
+			wr.Resolve(set.Name())
+			written(t, p, wr, set, 2, 0, []byte{0x40, 0, 0, 0}, 0xFF)
+		})
+	}
+}
+
 // The controller carries the write out, and its answer says nothing about that. The
 // outcome is unknown, as when no answer came, and the next write of this value is not
 // sent until somebody has looked and says so. An S7 answer to a write has its reference
@@ -705,6 +757,17 @@ func TestAuthorizationGetsOld(t *testing.T) {
 		old(t, result{o, err})
 		if n := p.tap.writes.Load(); n != 0 {
 			t.Errorf("%d writes", n)
+		}
+	})
+	t.Run("too long while the block is checked", func(t *testing.T) {
+		p := sim(t, false)
+		wr := typed.NewWriter(p.c, always)
+		p.tap.asked = func() { typed.SetAge(wr, -1) }
+		defer func() { p.tap.asked = nil }()
+		o, err := set.Write(t.Context(), wr, 1)
+		old(t, result{o, err})
+		if all, n := p.tap.all.Load(), p.tap.writes.Load(); all == 0 || n != 0 {
+			t.Errorf("%d requests, %d writes", all, n)
 		}
 	})
 	t.Run("a refusal is no old answer", func(t *testing.T) {

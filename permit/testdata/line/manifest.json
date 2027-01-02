@@ -1,0 +1,26 @@
+{
+  "format": "s7-manifest/1",
+  "source": "worked out by hand for the tests",
+  "family": "S7-1500",
+  "blocks": {
+    "Tank": {
+      "number": 42,
+      "size": 64,
+      "offsets": {
+        "Level": "0.0",
+        "Limits": "2.0",
+        "Limits.High": "2.0",
+        "Limits.Low": "6.0",
+        "Limits.Checked": "10.0",
+        "Inner": "12.0",
+        "Inner.Deep": "12.0",
+        "Inner.Deep.Value": "12.0",
+        "Row": "14.0",
+        "Row[1]": "16.0",
+        "Name": "18.0",
+        "BindingMarker": "24.0",
+        "LayoutMarker": "44.0"
+      }
+    }
+  }
+}

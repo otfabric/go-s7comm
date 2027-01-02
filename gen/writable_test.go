@@ -147,6 +147,33 @@ func TestNotWritable(t *testing.T) {
 	}
 }
 
+// The marker for writes by name (ADR 0006) is no value to write either, in any spelling.
+// The code of a data block that has both can write everything else, and read it.
+func TestBindingMarkerNotWritable(t *testing.T) {
+	for _, spelling := range []string{"BindingMarker", "bindingmarker"} {
+		m := manifest(t, "m.json", []byte(`{"format": "s7-manifest/1", "source": "a test", "family": "S7-1500", "blocks": {"A": {"number": 5, "size": 42, "offsets": {"n": "0.0", "`+spelling+`": "2.0", "LayoutMarker": "22.0"}}}}`))
+		words := ""
+		for i := range 5 {
+			words += fmt.Sprintf(`<Subelement Path="%d"><StartValue>0</StartValue></Subelement>`, i)
+		}
+		in := []project.Input{{Name: "a.xml", Data: []byte(`<Document><SW.Blocks.GlobalDB ID="0"><AttributeList><Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5"><Section Name="Static">` +
+			`<Member Name="n" Datatype="Int" /><Member Name="` + spelling + `" Datatype="Array[0..4] of DWord" /><Member Name="LayoutMarker" Datatype="Array[0..4] of DWord">` + words + `</Member>` +
+			`</Section></Sections></Interface><MemoryLayout>Standard</MemoryLayout><Name>A</Name><Number>5</Number><ProgrammingLanguage>DB</ProgrammingLanguage></AttributeList></SW.Blocks.GlobalDB></Document>`)}}
+		marker, err := gen.Marker(read(t, in), m, "A")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := read(t, mark(t, in, marker))
+		generate(t, p, m, gen.Options{Writable: []string{"A.n"}})
+		for _, name := range []string{"A.BindingMarker", "A.BindingMarker[0]", "a.bindingmarker[4]", `"A"."BindingMarker"[2]`, "A.LayoutMarker[0]"} {
+			code, err := gen.Generate(p, m, gen.Options{Writable: []string{"A.n", name}})
+			if code != nil || !errors.Is(err, gen.ErrNotWritable) || !strings.Contains(err.Error(), "it is the marker") {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	}
+}
+
 // A restriction of the project cannot be passed by, wherever it is: each case has one,
 // and the value, which nothing else restricts, can no longer be written. In every case
 // the marker is the one of that project, so that it is not the reason: see TestPolicy.

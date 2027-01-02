@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Types.PlcStruct ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="None">
+    <Member Name="Open" Datatype="Bool" />
+    <Member Name="Position" Datatype="&quot;UT_Limits&quot;" />
+    <Member Name="Steps" Datatype="Array[-1..1] of &quot;UT_Limits&quot;" />
+    <Member Name="Label" Datatype="WString[12]" />
+  </Section>
+</Sections></Interface>
+      <Name>UT_Valve</Name>
+    </AttributeList>
+  </SW.Types.PlcStruct>
+</Document>

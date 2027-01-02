@@ -1,5 +1,45 @@
 # go-s7comm Releases
 
+## v0.35.0
+
+**Date:** not released
+**Previous release:** v0.34.0
+
+A new package, `permit`, decides from an export of TIA Portal which values a program may write by name. It reads files and writes nothing. `gen` refuses writes that it let through when the files of an export contradict each other, and `typed.Writer` remembers an unknown outcome in one more case. Look at the list under Fixed when you generate writes.
+
+### Added
+
+- **Package `permit`** ([ADR 0006](docs/adr/0006-s7commplus-writes.md), step 2). It is for writes by name, which data blocks with optimized access need. No package writes with it yet.
+  - `permit.Read` takes a fingerprint, the list of values and the files of an export, and gives a `Permit`, or every reason why not. What may be listed follows the rules for generated writes ([ADR 0004](docs/adr/0004-writes-from-generated-code.md)), from the same code. Everything is read from the export: a program cannot state that a data block is no safety block.
+  - `permit.Marker` gives the start values for the member `BindingMarker` that such a data block needs. It is not the `LayoutMarker` of generated writes, and a data block can have both.
+  - **Every file has to be an export in XML,** also those with the types. Source files are refused.
+  - The fingerprint and the list of names belong in the source of the program: see [API.md](API.md#permit).
+  - `permit.Member` has `ExternalAccessible`, `ExternalVisible` and `ExternalWritable`, as the export says them of the member itself.
+- `project.ReasonOtherType`, for an issue: the use of a type lists other members than the type has.
+
+Everything here is offline. Nothing in this release was validated with a physical Siemens controller. The marker is made against accidents, and is no signature. [LIMITATIONS.md](LIMITATIONS.md#permissions-to-write-by-name) has what the package cannot see.
+
+### Fixed
+
+- **`gen` made writes for a data block that another file of the export contradicts.** Package `project` leaves out what is no global data block. So an instance data block, an array data block or another object with the same name or number was ignored, also when it was one of a safety program (`F_DB`). The same for a type that was left out and has the name of one in the data block. Such a data block is refused for writes now, with the reason. Affected: v0.29.0 to v0.34.0, `gen.Generate` with `Options.Writable`.
+  - Who notices: a program that gives `project.Read` files of two controllers, or old files beside new ones. One export of one controller has no such thing, unless two software units have a block with the same name. Watch tables, force tables and screens do not count. Functions, function blocks and organisation blocks have numbers of their own, so only their names count.
+  - Migration: read the files of one controller, exported at one moment. Reading, and code that only reads, works as before, with the issue in the list.
+- **`typed.Writer` forgot a write when code of the program panicked within it,** after the request had left. Such code is a context of the program's own, in a client with `WithRequestTimeout(0)`. A program that recovered from the panic could then write the value again without `Resolve`. The value is blocked until `Resolve` now, as after every other unknown outcome. `runtime.Goexit` in that place is the same. Affected: v0.29.0 to v0.34.0.
+- **The 10 seconds that an authorization holds stood still while the computer slept,** and ended when the write got its turn. They go on now, by the clock on the wall too, until the write is sent. Affected: v0.34.0.
+  - Who notices: a program whose controller takes long to answer the two questions before each write, for its length and its marker. Their time counts now. And one whose clock is set forward just then. The write is not sent, the error matches `ErrAuthorizationExpired`, and `Write` can be called again.
+- `gen.Generate` with a long `Options.Writable` took a time that grew with the list times the members of the data block. 2,000 values of 32,000 members took 2.3 seconds on one machine, and take 0.3 seconds now.
+
+### Changed
+
+- **`project` compares the members that a use of a type lists in an XML export with the type.** When the names, types, dimensions, order or number of them differ, one of the two files is older, and a restriction can be missing. That is an issue now (`ReasonOtherType`), in `Project.Issues`. So are members listed for what is no PLC data type. Reading goes on; `gen` refuses to write to such a data block. All 24 lists in the exports of real projects in this repository agree with their types.
+  - Affected: v0.29.0 to v0.34.0, `gen.Generate` with `Options.Writable`, which made writes from such files.
+  - Who notices: a program that takes an empty `Project.Issues` as a condition, and one that generates writes from files that do not belong together.
+- **A restriction in an XML export that is neither true nor false is an issue,** wherever it stands, such as `ExternalWritable="maybe"`. Before it was one only as a `BooleanAttribute`. The value itself was refused for writes, and now the whole data block is, because one that nobody understands can mean more.
+- **`gen` refuses `BindingMarker` as a value to write,** in any spelling, as it refuses `LayoutMarker`. This is a direct member of the data block with that name, which is the marker for writes by name from now on.
+- The rules of `gen` for values to write moved to an internal package, which `permit` uses as well. But for that name and what is above, the code that `gen` writes, its errors and its markers are the same: kept code, tests and some 117,000 answers from before and after were compared, for files that agree with each other.
+
+---
+
 ## v0.34.0
 
 **Date:** 2027-01-02

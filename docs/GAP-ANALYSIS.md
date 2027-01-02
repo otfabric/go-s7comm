@@ -219,6 +219,7 @@ At the baseline nothing of it existed in the three repositories; slice 1 is in m
 | X9 | How a session is deleted: S7CommPlusDriver and the family of s7commplus-python send different requests | needs a recording or a test with a CPU |
 | X10 | Whether a quiet session lasts, and what keeps it: no source has a keep-alive message | the same; or a read at an interval after slice 3 |
 | X11 | Whether a CPU sends COTP data units without data: go-cotp refuses them, and the session ends | the same |
+| X12 | Writes by name, which data blocks with optimized access need | slice 8, [ADR 0006](adr/0006-s7commplus-writes.md). Which values may be written is decided offline, by package [`permit`](../API.md#permit), from an export. Nothing exported writes yet, and nothing was tested with a CPU |
 
 ### Further sources of recorded traffic and decoders
 

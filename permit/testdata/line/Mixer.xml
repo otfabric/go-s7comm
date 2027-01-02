@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Blocks.GlobalDB ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="Static">
+    <Member Name="Speed" Datatype="Real"><StartValue>1.5</StartValue></Member>
+    <Member Name="Torque" Datatype="Real" />
+    <Member Name="Start" Datatype="Bool">
+      <Comment><MultiLanguageText Lang="en-US">of the operator</MultiLanguageText></Comment>
+    </Member>
+    <Member Name="BindingMarker" Datatype="Array[0..4] of DWord">
+      <AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>
+      <Subelement Path="0"><StartValue>16#53375001</StartValue></Subelement>
+      <Subelement Path="1"><StartValue>16#86594493</StartValue></Subelement>
+      <Subelement Path="2"><StartValue>16#FEE89DD5</StartValue></Subelement>
+      <Subelement Path="3"><StartValue>16#C1A84FF1</StartValue></Subelement>
+      <Subelement Path="4"><StartValue>16#B7F0D710</StartValue></Subelement>
+    </Member>
+    <Member Name="Valve" Datatype="Array[1..2] of &quot;UT_Valve&quot;" />
+    <Member Name="Grid" Datatype="Array[0..1, -1..1] of Int" />
+    <Member Name="Größe [l]" Datatype="Struct">
+      <Member Name="Soll" Datatype="LReal" />
+      <Member Name="a.b" Datatype="Struct">
+        <Member Name="Time" Datatype="LTime" />
+      </Member>
+    </Member>
+    <Member Name="Status" Datatype="Struct">
+      <AttributeList><BooleanAttribute Name="ExternalWritable" SystemDefined="true">false</BooleanAttribute></AttributeList>
+      <Member Name="Running" Datatype="Bool" />
+    </Member>
+    <Member Name="Changed" Datatype="DTL" />
+    <Member Name="Drive" Datatype="HW_IO" />
+    <Member Name="Name" Datatype="String[20]" />
+    <Member Name="Hold" Datatype="Time"><StartValue>T#5s</StartValue></Member>
+  </Section>
+</Sections></Interface>
+      <MemoryLayout>Optimized</MemoryLayout>
+      <Name>Mixer</Name>
+      <Number>41</Number>
+      <ProgrammingLanguage>DB</ProgrammingLanguage>
+    </AttributeList>
+  </SW.Blocks.GlobalDB>
+</Document>

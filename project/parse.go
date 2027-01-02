@@ -75,6 +75,7 @@ type reader struct {
 	parts int
 	texts map[string]string // of each block and type, by kind and folded name
 	lost  map[string]bool   // folded names of the types that were left out
+	left  []leftOut
 }
 
 func (r *reader) fail(kind error, format string, args ...any) error {
@@ -97,6 +98,12 @@ func (r *reader) issueAt(pos Position, member string, reason Reason, text string
 	}
 	r.p.Issues = append(r.p.Issues, Issue{Pos: pos, In: r.in, Member: member, Reason: reason, Text: text})
 	return nil
+}
+
+// issueOf adds an issue about the block or type that r.in names, and not about a member. The
+// limit is for the paths of members, so that this one always has a place.
+func (r *reader) issueOf(pos Position, reason Reason, text string) {
+	r.p.Issues = append(r.p.Issues, Issue{Pos: pos, In: r.in, Reason: reason, Text: text})
 }
 
 // part counts something that takes memory in the model.
@@ -254,9 +261,12 @@ func (r *reader) skip(pos Position, what, end string) error {
 	if err := r.part(); err != nil {
 		return err
 	}
+	l := leftOut{pos: pos, kind: what}
 	if t := r.peek(); t.kind == tokName || t.kind == tokWord {
+		l.name = t.text
 		what += " " + strconv.Quote(cut(t.text))
 	}
+	r.left = append(r.left, l)
 	for {
 		switch t := r.take(); {
 		case t.kind == tokEOF:
@@ -331,7 +341,8 @@ func (r *reader) dataBlock(pos Position) (b DataBlock, err error) {
 
 // lose keeps the name of a type that is left out: the project has one, and nothing about
 // it is known.
-func (r *reader) lose(name string) {
+func (r *reader) lose(pos Position, kind, name string) {
+	r.left = append(r.left, leftOut{pos: pos, kind: kind, name: name, isType: true})
 	if r.lost == nil {
 		r.lost = map[string]bool{}
 	}
@@ -376,7 +387,7 @@ func (r *reader) userType(pos Position) (u UserType, ok bool, err error) {
 			return u, false, r.fail(ErrSyntax, "a type without a structure")
 		}
 		r.in = ""
-		r.lose(u.Name)
+		r.lose(pos, "TYPE", u.Name)
 		if _, err := r.leaveType(pos); err != nil {
 			return u, false, err
 		}

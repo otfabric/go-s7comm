@@ -1,0 +1,47 @@
+{
+  "files": {
+    "Mixer.xml": "95a01680ac2de43a19cafb68f1b9bf4de894a7adbb8c1fe92d0d2211cfea5061",
+    "Tank.xml": "ff6dcc5b1ed0824759af61b325ffcf8057720b1c4161dc4eb20a11d3f9dbbc98",
+    "UT_Limits.xml": "ded7449da188c8f1e703dfffaee147d5b116d541f6a1f3fe67424de532e7be06",
+    "UT_Valve.xml": "358cd0f90317ded8044d48f1a284f8ac9304a5076afdae1a11748d76af149870"
+  },
+  "blocks": {
+    "Mixer": {
+      "names": "7f294500ab83b9ab036cce50eeec7a1c2ec5a2ecfc50b2ca7533f5052d71f1cf",
+      "policy": "d96cebe8b628e47c3f287e2017eb56324870777bfb7d0b49d75d74dc8c269b85",
+      "marker": [
+        "53375001",
+        "86594493",
+        "fee89dd5",
+        "c1a84ff1",
+        "b7f0d710"
+      ]
+    },
+    "Tank": {
+      "names": "4d282c092585b83f12c0b70f738b81b8ce31cfcaa4a6568615d5b6cc7754a6ac",
+      "policy": "bf894674f576e465af15857705c69ea672a0fd71fceaf1ec980f572221214e16",
+      "marker": [
+        "53375001",
+        "db35334f",
+        "833d673d",
+        "6f499953",
+        "05d55aeb"
+      ]
+    }
+  },
+  "values": [
+    "Mixer.Speed",
+    "Mixer.Start",
+    "Mixer.Valve[2].Open",
+    "Mixer.Valve[1].Position.High",
+    "Mixer.Valve[1].Steps[-1].Low",
+    "Mixer.Grid[1,-1]",
+    "Mixer.\"Größe [l]\".Soll",
+    "Mixer.\"Größe [l]\".\"a.b\".Time",
+    "Mixer.Hold",
+    "Tank.Level",
+    "Tank.Limits.High"
+  ],
+  "fingerprint": "cf1c61841f3f7e83f90a0aaf1b5f364a58037ad72c8ad4f2cb19f0a44e164452",
+  "others": "4e96cfcb82c7787052b489569c9ce2ddb071f3353e6357e798a53a1ab556cd74"
+}
