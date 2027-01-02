@@ -95,6 +95,7 @@ type target struct {
 func (g *generator) writables(names []string, blocks []*block) error {
 	var errs []error
 	refused := map[*block]bool{} // each is named once, and not for each of its values
+	taken := map[string]bool{}
 	for _, name := range names {
 		b, steps, why := g.find(name, blocks)
 		if why == "" && !b.asked {
@@ -111,13 +112,14 @@ func (g *generator) writables(names []string, blocks []*block) error {
 		if why == "" {
 			t, why = g.follow(b, steps)
 		}
-		if why == "" && slices.ContainsFunc(b.writable, func(o target) bool { return o.name == t.name }) {
+		if why == "" && taken[t.name] {
 			why = "it is there twice"
 		}
 		if why != "" {
 			errs = append(errs, fmt.Errorf("%w: %s: %s", ErrNotWritable, quoted(name), why))
 			continue
 		}
+		taken[t.name] = true
 		b.writable = append(b.writable, t)
 	}
 	for _, b := range blocks {
@@ -197,7 +199,7 @@ func (g *generator) stale(b *block) string {
 
 // follow goes from a data block to one value in it, and adds up where that lies.
 func (g *generator) follow(b *block, steps []marker.Step) (target, string) {
-	way, why := marker.Follow(g.p, b.decl, b.typ, steps, marker.Reserved(b.decl)...)
+	way, why := g.ways.Follow(b.decl, b.typ, steps)
 	if why != "" {
 		return target{}, why
 	}

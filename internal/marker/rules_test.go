@@ -36,6 +36,7 @@ func read(t *testing.T, text string) *project.Project {
 
 func TestFollow(t *testing.T) {
 	p := read(t, plant)
+	ways := marker.NewWays(p)
 	for name, want := range map[string]string{
 		`"my BLOCK".t[2].A`:           `"My block".t[2].a Int`,
 		`"My block".T[1]."C.D"[1][0]`: `"My block".t[1]."c.d"[1,0] Real`,
@@ -62,7 +63,7 @@ func TestFollow(t *testing.T) {
 		b, steps, why := marker.Find(p, name)
 		var way marker.Way
 		if why == "" {
-			way, why = marker.Follow(p, b, &project.Type{Kind: project.KindStruct, Members: b.Members}, steps, marker.Reserved(b)...)
+			way, why = ways.Follow(b, &project.Type{Kind: project.KindStruct, Members: b.Members}, steps)
 		}
 		if why == "" {
 			why = way.Name + " " + way.Text()
@@ -74,10 +75,14 @@ func TestFollow(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, why, want)
 		}
 	}
-	// Without a list of markers only the types decide.
-	b, steps, _ := marker.Find(p, `"My block".layoutmarker`)
-	if _, why := marker.Follow(p, b, &project.Type{Kind: project.KindStruct, Members: b.Members}, steps); why != "" {
-		t.Error(why)
+	// Only a direct member is a marker, and a structure can have no members.
+	p = read(t, "DATA_BLOCK B STRUCT s : Struct LayoutMarker : DWord; bindingmarker : DWord; END_STRUCT; e : Struct END_STRUCT; END_STRUCT; END_DATA_BLOCK")
+	ways = marker.NewWays(p)
+	for name, want := range map[string]string{"B.s.LayoutMarker": "", "B.s.BindingMarker": "", "B.e.x": "there is no member x"} {
+		b, steps, _ := marker.Find(p, name)
+		if _, why := ways.Follow(b, &project.Type{Kind: project.KindStruct, Members: b.Members}, steps); why != want {
+			t.Errorf("%s: %q", name, why)
+		}
 	}
 }
 

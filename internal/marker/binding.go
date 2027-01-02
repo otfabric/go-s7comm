@@ -43,16 +43,9 @@ func FindBinding(b *project.DataBlock) *project.Member {
 	return &b.Members[i]
 }
 
-// Reserved returns the direct members of a data block that are there for a marker of
-// either kind, whatever their types are.
-func Reserved(b *project.DataBlock) (ms []*project.Member) {
-	for i := range b.Members {
-		if name := Fold(b.Members[i].Name); name == Fold(Name) || name == Fold(BindingName) {
-			ms = append(ms, &b.Members[i])
-		}
-	}
-	return ms
-}
+// reserved reports whether a direct member of a data block is there for a marker of either
+// kind, whatever its type is.
+func reserved(name string) bool { return Fold(name) == Fold(Name) || Fold(name) == Fold(BindingName) }
 
 // Names works out the digests of what data blocks are made of: names and types, without
 // offsets and start values. The documentation of package permit has the exact text.

@@ -50,7 +50,7 @@ func Read(fingerprint string, names []string, export ...project.Input) (*Permit,
 	for _, name := range names {
 		b, steps, why := marker.Find(r.p, name)
 		if why == marker.NoBlock {
-			if parts, _ := marker.Split(name); r.instance(*parts[0].Name) {
+			if parts, _ := marker.Split(name); r.instances[instance(*parts[0].Name)] {
 				why = anInstance
 			}
 		}
@@ -62,7 +62,7 @@ func Read(fingerprint string, names []string, export ...project.Input) (*Permit,
 				errs = append(errs, err)
 				permit.blocks = append(permit.blocks, Block{p: r.p, b: b, marker: words})
 			}
-			way, why = marker.Follow(r.p, b, &project.Type{Kind: project.KindStruct, Members: b.Members}, steps, marker.Reserved(b)...)
+			way, why = r.ways.Follow(b, &project.Type{Kind: project.KindStruct, Members: b.Members}, steps)
 		}
 		if k, _ := key(way.Name); why == "" {
 			if _, twice := permit.index[k]; twice {
@@ -114,7 +114,7 @@ func Marker(block string, export ...project.Input) ([5]uint32, error) {
 	}
 	b := r.p.Block(block)
 	if b == nil {
-		if r.instance(block) {
+		if r.instances[instance(block)] {
 			return [5]uint32{}, fmt.Errorf("%w: the data block %s: %s", ErrNotWritable, marker.Quoted(block), anInstance)
 		}
 		return [5]uint32{}, fmt.Errorf("%w: the project has no data block %s", ErrNotWritable, marker.Quoted(block))
@@ -131,9 +131,11 @@ func Marker(block string, export ...project.Input) ([5]uint32, error) {
 
 // reader has an export, with the digests of its data blocks.
 type reader struct {
-	p      *project.Project
-	names  *marker.Names
-	policy *marker.Policy
+	p         *project.Project
+	names     *marker.Names
+	policy    *marker.Policy
+	ways      *marker.Ways
+	instances map[string]bool // the instance data blocks that were left out, by instance
 }
 
 func open(export []project.Input) (*reader, error) {
@@ -141,7 +143,13 @@ func open(export []project.Input) (*reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("permit: %w", err)
 	}
-	return &reader{p: p, names: marker.NewNames(p), policy: marker.NewPolicy(p)}, nil
+	r := &reader{p: p, names: marker.NewNames(p), policy: marker.NewPolicy(p), ways: marker.NewWays(p), instances: map[string]bool{}}
+	for _, i := range p.Issues {
+		if i.In == "" && i.Reason == project.ReasonLeftOut {
+			r.instances[marker.Fold(i.Text)] = true
+		}
+	}
+	return r, nil
 }
 
 // sources refuses what is no export in XML. A data block of a source file has no word about
@@ -159,14 +167,10 @@ func (r *reader) sources() error {
 
 const anInstance = "it is an instance data block. Only values of global data blocks can be written"
 
-// instance reports whether a data block that the project does not have is an instance data
-// block. Package project leaves those out, and has their names among the issues. One that
-// was too long for that is not recognised.
-func (r *reader) instance(name string) bool {
-	text := marker.Fold("SW.Blocks.InstanceDB " + strconv.Quote(name))
-	return slices.ContainsFunc(r.p.Issues, func(i project.Issue) bool {
-		return i.Reason == project.ReasonLeftOut && marker.Fold(i.Text) == text
-	})
+// instance returns how an instance data block is among the issues of package project, which
+// leaves those out. A name that was too long for that is not found.
+func instance(name string) string {
+	return marker.Fold("SW.Blocks.InstanceDB " + strconv.Quote(name))
 }
 
 func refused(b *project.DataBlock, why string) error {

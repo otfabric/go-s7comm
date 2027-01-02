@@ -186,12 +186,43 @@ func (w Way) Text() string {
 	return plctype.Text(project.Type{Kind: w.typ.Kind, Name: w.typ.Name, Length: w.typ.Length})
 }
 
+// Ways finds the ways to values. It keeps the members that it has looked at by their names,
+// because a data block can have very many, and a list too. It is for one goroutine.
+type Ways struct {
+	p       *project.Project
+	members map[*project.Member]map[string]int // of a list, by its first one and by folded name
+}
+
+// NewWays returns the ways of a project.
+func NewWays(p *project.Project) *Ways {
+	return &Ways{p: p, members: map[*project.Member]map[string]int{}}
+}
+
+// member returns the member with a name, or nil.
+func (w *Ways) member(ms []project.Member, name string) *project.Member {
+	if len(ms) == 0 {
+		return nil
+	}
+	names, ok := w.members[&ms[0]]
+	if !ok {
+		names = make(map[string]int, len(ms))
+		for i := range ms {
+			names[Fold(ms[i].Name)] = i // project.Read takes no two of one name
+		}
+		w.members[&ms[0]] = names
+	}
+	if i, ok := names[Fold(name)]; ok {
+		return &ms[i]
+	}
+	return nil
+}
+
 // Follow goes from a data block, which is of type typ, to one value in it. Each member on
-// the way, and each type, can restrict it. None of the markers can be written.
-func Follow(p *project.Project, b *project.DataBlock, typ *project.Type, steps []Step, markers ...*project.Member) (Way, string) {
-	w := Way{Name: PathName(b.Name)}
+// the way, and each type, can restrict it. Neither of the markers can be written.
+func (ways *Ways) Follow(b *project.DataBlock, typ *project.Type, steps []Step) (Way, string) {
+	p, w := ways.p, Way{Name: PathName(b.Name)}
 	index := 0 // how many dimensions of typ have an index
-	for _, s := range steps {
+	for k, s := range steps {
 		if s.Name == nil {
 			if index == len(typ.Dimensions) {
 				return w, "an index for what is no array"
@@ -210,13 +241,11 @@ func Follow(p *project.Project, b *project.DataBlock, typ *project.Type, steps [
 		if index < len(typ.Dimensions) {
 			return w, "a member of an array, without the index of the element"
 		}
-		ms := MembersOf(p, typ)
-		i := slices.IndexFunc(ms, func(m project.Member) bool { return Fold(m.Name) == Fold(*s.Name) })
-		if i < 0 {
+		m := ways.member(MembersOf(p, typ), *s.Name)
+		if m == nil {
 			return w, "there is no member " + Quoted(*s.Name)
 		}
-		m := &ms[i]
-		if slices.Contains(markers, m) {
+		if k == 0 && reserved(m.Name) {
 			return w, "it is the marker"
 		}
 		w.Name += "." + PathName(m.Name)
