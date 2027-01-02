@@ -379,7 +379,7 @@ The two share sources. That both agree with this module is interoperability, and
 | Reading String, WString, and a whole array of DWord | Recorded traffic verified |
 | Reading Char | Simulator verified, with one of the two |
 | Reading whole arrays of other small elements with one address | Not yet verified |
-| Reading structures, arrays of structures and arrays of any other kind, by their parts | Simulator verified, [by hand](#structures-and-arrays-by-their-parts) |
+| Reading structures, arrays of structures and arrays of any other kind, by their parts | [Simulator verified](#structures-and-arrays-by-their-parts) |
 | Reading `DTL`, by its eight members | Not yet verified: no reference server has one |
 | Reading the elements of an array that the CPU refuses as a whole | Simulator verified |
 | Reading tags of the inputs, the outputs and the bit memory | Simulator verified, [with one of the two](#tags-of-the-areas) |
@@ -407,7 +407,7 @@ These are different things, and none stands for another:
 | Recording of a whole session over TLS | **none** that we know of |
 | Recorded single replies of CPUs, by the word of the projects that published them | seven for browsing, of one CPU, cut, TLS not known ([provenance](internal/wire/testdata/s7commplus-python/README.md)); nine for reading, of four CPUs, four of them said to be over TLS ([provenance](internal/wire/testdata/s7commplus-lean/README.md#recorded-replies-to-reads)); two with an access level, of two CPUs, both in sessions with a session key ([provenance](ACCESS.md#the-access-level)). They end with four zero octets; that a level without them is accepted too rests on the simulator alone |
 | Interoperability with a simulator: the test server of s7commplus-python | tested; no independent evidence, because of the common origin |
-| Interoperability with a second simulator: [s7comm-java-server](https://github.com/monindo/s7comm-java-server) of monindo, v0.2.2 | tried by hand on 2027-01-01, in no suite of this repository yet; [what came of it](#the-java-server). It shares sources with the first one, and its own documents say that no CPU was tried with it. So it shows nothing about a CPU |
+| Interoperability with a second simulator: [s7comm-java-server](https://github.com/monindo/s7comm-java-server) of monindo, v0.2.2 | `make plus-harness`, in every pull request; [what came of it](#the-java-server). It shares sources with the first one, and its own documents say that no CPU was tried with it. So it shows nothing about a CPU |
 | What other projects say that they saw on CPUs, without the traffic | used, and named as such |
 | Source code of other implementations, and made-up cases of s7commplus-lean | used, and named as such |
 | Own tests, against a CPU that the tests imitate | tested |
@@ -487,7 +487,7 @@ No row was validated with a real controller. The columns are different kinds of 
 | Element of an array of more dimensions | no | two dimensions | the numbers in TIA Portal, for one array of Bool with standard access on that CPU | 278 made-up positions of s7commplus-lean |
 | Rows of Bool in it are filled up to eight | the number of an element: no. The room that a matrix takes fits it (d) | one element; the number is from this suite | the same numbers in TIA Portal; elements read and written, for standard access only | yes |
 | Member of a structure and of an element | no | one level | no | 64 made-up addresses of s7commplus-lean |
-| Structure, `DTL`, array of more dimensions, by their parts: [the evidence](#structures-and-arrays-by-their-parts) | no | recorded types that the server replays, by hand; no `DTL` | PLCSIM: each of them, by its leaves; ground truth: three values of `DTL` by its members | yes |
+| Structure, `DTL`, array of more dimensions, by their parts: [the evidence](#structures-and-arrays-by-their-parts) | no | the Java server declares them, and this one replays one structure; more of its recorded types by hand; no `DTL` | PLCSIM: each of them, by its leaves; ground truth: three values of `DTL` by its members | yes |
 | Tags of the inputs, the outputs and the bit memory: [the evidence](#tags-of-the-areas) | no | the server has none. Java server: yes | four CPUs, two of them over TLS | they agree |
 | Tags of counters and timers: **left out** | no | neither server has one | no | no: S7CommPlusDriver has it as not done |
 | The types of several data blocks in one request | no | both servers, by hand | two CPUs over TLS | yes |
@@ -512,7 +512,7 @@ So the form stays, and for the other types with one, two or four octets it is co
 
 - **Each part** is a variable with an address of its own, as in the rows above. That an address of this form is right for a member or an element is their evidence, and nothing new is asked of the CPU.
 - **That it is done this way** rests on other implementations. s7commplus-python [reads a structure, a user-defined type, a `DTL` and an array by all its leaves](https://github.com/gijzelaerr/s7commplus-python/pull/102), and says that this was tried with PLCSIM Advanced V8, which is a simulator of Siemens. s7-ground-truth says that "a DTL is read through its eight members".
-- **The simulators.** On 2027-01-02 both servers of s7comm-interop were read by hand. The Java server declares an `Array[1..2, 0..1] of DInt`, an `Array[0..9] of Bool`, a structure in a structure, and an `Array[1..2] of Struct`. The server of s7commplus-python replays recorded types: an `Array[1..2, 1..3] of DInt` and an `Array[0..2] of Struct`. For the second one the fixture was extended by hand, with a value for each element. All had the values of the fixtures. Neither has a `DTL`.
+- **The simulators.** The Java server declares an `Array[1..2, 0..1] of DInt`, an `Array[0..9] of Bool`, a structure in a structure, and an `Array[1..2] of Struct`. The server of s7commplus-python replays recorded types, and has the values of one structure. `make plus-harness` reads each of these as a whole, and compares it with its single values. By hand, on 2027-01-02, an `Array[1..2, 1..3] of DInt` and an `Array[0..2] of Struct` of the recorded types were read too, with a fixture that was extended by a value for each element. All had the values of the fixtures. Neither has a `DTL`.
 - **A packed structure** is a form in which the sources read a whole structure at once. It is not used. No recording that we have shows one, and where its members are would have to be computed.
 
 #### Tags of the areas

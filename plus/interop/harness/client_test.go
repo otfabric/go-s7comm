@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/otfabric/go-s7comm/plus"
 )
@@ -64,7 +65,7 @@ func ask(ctx context.Context, address string, pin [sha256.Size]byte, f *fixture,
 }
 
 func (c *client) dial(ctx context.Context, pin [sha256.Size]byte, log *slog.Logger) (*plus.Session, error) {
-	return plus.Dial(ctx, c.address, plus.Config{PinnedSHA256: [][sha256.Size]byte{pin}, Logger: log})
+	return plus.Dial(ctx, c.address, plus.Config{PinnedSHA256: [][sha256.Size]byte{pin}, Logger: log, OpenTimeout: time.Minute})
 }
 
 func (c *client) open(ctx context.Context) {
