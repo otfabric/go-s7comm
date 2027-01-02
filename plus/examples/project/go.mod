@@ -9,7 +9,7 @@ replace (
 )
 
 require (
-	github.com/otfabric/go-s7comm v0.0.0-00010101000000-000000000000
+	github.com/otfabric/go-s7comm v0.34.0
 	github.com/otfabric/go-s7comm/plus v0.0.0-00010101000000-000000000000
 )
 
