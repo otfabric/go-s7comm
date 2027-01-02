@@ -1317,7 +1317,8 @@ func (b typed.Block) CheckMarker(ctx context.Context, c *client.Client) error //
 - a restriction on the value, or on anything it lies in: a structure, an array, a type, the data block. `ExternalWritable := 'False'` on a structure holds for every value in it;
 - no word that the data block is no part of a safety program. An export in XML has it (`ProgrammingLanguage`, which has to be `DB`). **A source file (`.db`) does not, so its data blocks can be read and not written;**
 - something in the data block, or in a type in it, that `project` did not understand (`Project.Issues`);
-- a whole data block, a structure, an array, a string, a date, a PLC tag.
+- a whole data block, a structure, an array, a string, a date, a PLC tag;
+- one of the two markers, `LayoutMarker` or `BindingMarker` (see [permit](#permit)).
 
 **The marker.** A data block with values to write ends with this member, always:
 
@@ -1358,7 +1359,7 @@ LayoutMarker : Array[0..4] of DWord;
 import "github.com/otfabric/go-s7comm/permit"
 ```
 
-`permit` decides from an export of TIA Portal in XML which values of data blocks a program may write by name (ADR 0006). It reads files, and has no connection and no way to write. What it gives is for a package that writes by name, which has to compare it with the controller before each write. There is no such package yet.
+`permit` decides from an export of TIA Portal in XML which values of data blocks a program may write by name ([ADR 0006](docs/adr/0006-s7commplus-writes.md)). It reads files, and has no connection and no way to write. What it gives is for a package that writes by name, which has to compare it with the controller before each write. There is no such package yet.
 
 ```go
 p, err := permit.Read(fingerprint, []string{"Mixer.Speed", "Mixer.Valve[1].Open"}, files...)
@@ -1381,7 +1382,7 @@ A `Permit` has no exported field, and nothing fills one in but `Read`. Its zero 
 
 - data blocks with optimized access too, because nothing here needs an offset;
 - **every file has to be an export in XML,** also those with the types. A source file (`.db`, `.udt`) is refused;
-- another marker, in another member. Neither `BindingMarker` nor `LayoutMarker` can be listed.
+- another marker, in another member. Neither `BindingMarker` nor `LayoutMarker` can be listed, here and in `gen`.
 
 **The marker.** A data block with values to write has this direct member, anywhere in it:
 

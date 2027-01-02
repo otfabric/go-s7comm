@@ -5,11 +5,11 @@
 **Date:** not released
 **Previous release:** v0.34.0
 
-A new package, `permit`, decides from an export of TIA Portal which values a program may write by name. It reads files and writes nothing. Nothing that was there before changes.
+A new package, `permit`, decides from an export of TIA Portal which values a program may write by name. It reads files and writes nothing.
 
 ### Added
 
-- **Package `permit`** (ADR 0006, step 2). It is for writes by name, which data blocks with optimized access need. No package writes with it yet.
+- **Package `permit`** ([ADR 0006](docs/adr/0006-s7commplus-writes.md), step 2). It is for writes by name, which data blocks with optimized access need. No package writes with it yet.
   - `permit.Read` takes a fingerprint, the list of values and the files of an export, and gives a `Permit`, or every reason why not. What may be listed follows the rules for generated writes ([ADR 0004](docs/adr/0004-writes-from-generated-code.md)), from the same code. Everything is read from the export: a program cannot state that a data block is no safety block.
   - `permit.Marker` gives the start values for the member `BindingMarker` that such a data block needs. It is not the `LayoutMarker` of generated writes, and a data block can have both.
   - **Every file has to be an export in XML,** also those with the types. Source files are refused.
@@ -19,7 +19,8 @@ Everything here is offline. Nothing in this release was validated with a physica
 
 ### Changed
 
-- The rules of `gen` for values to write moved to an internal package, which `permit` uses as well. The code that `gen` writes, its errors and its markers are the same: kept code, tests and some 117,000 answers from before and after were compared.
+- **`gen` refuses `BindingMarker` as a value to write,** in any spelling, as it refuses `LayoutMarker`. This is a direct member of the data block with that name, which is the marker for writes by name from now on.
+- The rules of `gen` for values to write moved to an internal package, which `permit` uses as well. But for that name, the code that `gen` writes, its errors and its markers are the same: kept code, tests and some 117,000 answers from before and after were compared.
 
 ---
 
