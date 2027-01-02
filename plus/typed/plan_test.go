@@ -222,6 +222,9 @@ func TestResultIsACopy(t *testing.T) {
 // What is left after an error that nobody looked at is an error again, and no panic.
 func TestNothingThere(t *testing.T) {
 	level := Member[uint16](DataBlock[declaredBlock]("inputs", 100), "Level")
+	if v := (*Bound)(nil).Variables(); v != nil {
+		t.Errorf("a nil Bound has %v", v)
+	}
 	if b, err := Bind(nil, level); b != nil || !errors.Is(err, plus.ErrConfig) || !strings.Contains(err.Error(), "no Program") {
 		t.Error(b, err)
 	}

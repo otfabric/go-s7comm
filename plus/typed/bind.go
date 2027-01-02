@@ -90,7 +90,13 @@ func Bind(program *plus.Program, names ...Readable) (*Bound, error) {
 }
 
 // Variables returns what the names are for package plus, in the order of Bind, each once.
-func (b *Bound) Variables() []*plus.Variable { return slices.Clone(b.variables) }
+// A nil Bound has none.
+func (b *Bound) Variables() []*plus.Variable {
+	if b == nil {
+		return nil
+	}
+	return slices.Clone(b.variables)
+}
 
 type binder struct {
 	program *plus.Program

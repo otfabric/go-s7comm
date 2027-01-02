@@ -661,13 +661,13 @@ What the simulators share with the other projects is said [above](#what-this-res
 | Comparison of a project with the types that a CPU sends | twelve arrays of `GT_Array_Opt`, of one CPU 1512C-1 PN, against the public source of that data block, by the word of the project that published both. Three others are not in the recording, or without their type, and `Bind` refuses them | both servers, against files that we wrote | a CPU that the tests imitate, made from the project with one difference each |
 | Values of scalars and texts | as in [reading](#evidence-for-reading) | both servers; Char with one of the two | every type with a value |
 | Values of structures, arrays of them, and two dimensions | none | the Java server; recorded types with values of our own, with s7commplus-python | yes |
-| Values of user-defined types | none | no server declares one; a recorded type with values of our own, replayed by s7commplus-python | yes |
+| Values of user-defined types | none | none: no server declares one. `FlagWordArr` of the example is one in our own file only, and which type it has in the recording is not known | yes |
 | Tags | none | the Java server: four | yes |
 | `DTL`, dates, times, types of the system | none | no server declares them in these tests | yes |
 | Subscriptions | as [above](#evidence-for-subscriptions) | the first values, both servers | yes |
 | Code for public exports: it compiles, and has the names of the other generator | | | nine sets of files, 848 names with a value or a group |
 
-The two servers [share sources](#what-this-rests-on). Neither declares a user-defined type: for these there is only what one of them replays from a recording. What a CPU sends for a tag with a user-defined type, a data block that is an array, or a member of a type of the system is not known, so there is no name for these. **No CPU was tried.**
+The two servers [share sources](#what-this-rests-on). Neither declares a user-defined type; one of them replays one from a recording, for browsing. No value of one was read with generated code. What a CPU sends for a tag with a user-defined type, a data block that is an array, or a member of a type of the system is not known, so there is no name for these. **No CPU was tried.**
 
 #### Whole arrays
 
