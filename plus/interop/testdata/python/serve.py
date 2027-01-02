@@ -66,7 +66,11 @@ SYMBOLS = {
     41: {(0x12,): ("DInt", 0, 0), (0x28, 9): ("Bool", 4, 1), (0x29, 0): ("Int", 6, 0), (0x2A, 5): ("Int", 8, 0),
          (0x2C, 8): ("Bool", 5, 0), (0x2C, 0x14): ("Bool", 5, 4), (0x2D,): ("Int", 10, 0)},
     105: {(9, 3): ("Int", 6, 0), (0xC, 5): ("DInt", 0, 0), (0xB, 1): ("Real", 12, 0), (0x16, 0xA): ("Bool", 4, 1),
-          (0x17, 1, 1, 9): ("Bool", 5, 4), (0x18, 2, 1, 0xA): ("Word", 8, 0), (0x19, 5, 1, 0xA): ("Byte", 10, 0)},
+          (0x18, 2, 1, 0xA): ("Word", 8, 0),
+          # These two arrays have a value for every member of every element.
+          **{(0x17, i, 1, 9): ("Bool", 5, 4 * (i == 1)) for i in range(3)},
+          **{(0x19, i, 1, 9): ("Bool", 5, 4 * (i % 2)) for i in range(6)},
+          **{(0x19, i, 1, 0xA): ("Byte", 15 - i, 0) for i in range(6)}},
 }
 DATA = struct.pack(">iBBhhhf", -70000, 0b10, 0b10000, -2, 12, 0x7FFE, -2.5).ljust(1024, b"\0")
 for replayed in filter(None, os.environ.get("S7PLUS_BLOCKS", "").split(",")):

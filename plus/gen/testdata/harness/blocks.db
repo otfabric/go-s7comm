@@ -1,0 +1,55 @@
+TYPE "UT_Valve"
+VERSION : 0.1
+   STRUCT
+      Open : Bool;
+      Code : Word;
+   END_STRUCT;
+END_TYPE
+
+DATA_BLOCK "Scalars"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      Bool0 : Bool;
+      Bool1 : Bool;
+      "Byte" : Byte;
+      "Char" : Char;
+      "Word" : Word;
+      "Int" : Int;
+      "DWord" : DWord;
+      "DInt" : DInt;
+      "Real" : Real;
+      "LReal" : LReal;
+      "USInt" : USInt;
+      "UInt" : UInt;
+      "UDInt" : UDInt;
+      "SInt" : SInt;
+      "ULInt" : ULInt;
+      "LInt" : LInt;
+      "LWord" : LWord;
+      "String" : String;
+      "WString" : WString;
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "Recorded"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      FlagArr : Array[0..2] of Struct
+         Flag : Bool;
+      END_STRUCT;
+      FlagWordArr : Array[0..2] of Struct
+         Flag : Bool;
+         Code : Word;
+      END_STRUCT;
+      FlagMatrix : Array[0..1, 0..2] of Struct
+         Flag : Bool;
+         Tag : Byte;
+      END_STRUCT;
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK

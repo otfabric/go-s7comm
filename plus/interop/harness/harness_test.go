@@ -147,21 +147,28 @@ func declared(t *testing.T, image string) (all []string) {
 
 var certificate = regexp.MustCompile(`"certificate_sha256": *"([0-9a-f]{64})"`)
 
-func (s server) run(t *testing.T, image, dir string, f *fixture) {
+// start starts the server in an image with a fixture, and returns where it is and the digest
+// of its certificate.
+func start(t *testing.T, image, dir, fixture string) (address string, pin [sha256.Size]byte) {
+	t.Helper()
 	var container testserver.Server
-	container.Run(t, `"server_ready"`, "-e", "SNAP_INTEROP_PORT=1102", "-e", "SNAP_INTEROP_FIXTURE=/fixtures/"+f.ID+".json", "-v", dir+":/fixtures:ro", image)
+	container.Run(t, `"server_ready"`, "-e", "SNAP_INTEROP_PORT=1102", "-e", "SNAP_INTEROP_FIXTURE=/fixtures/"+fixture+".json", "-v", dir+":/fixtures:ro", image)
 	match := certificate.FindStringSubmatch(container.Log(t))
 	if match == nil {
 		t.Fatal("the server does not say which certificate it has")
 	}
-	pin, err := hex.DecodeString(match[1])
+	digest, err := hex.DecodeString(match[1])
 	if err != nil {
 		t.Fatal(err)
 	}
+	return container.Address, [sha256.Size]byte(digest)
+}
 
+func (s server) run(t *testing.T, image, dir string, f *fixture) {
+	address, pin := start(t, image, dir, f.ID)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	results := ask(ctx, container.Address, [sha256.Size]byte(pin), f, s)
+	results := ask(ctx, address, pin, f, s)
 	differences := 0
 	for _, r := range results {
 		t.Logf("step %d, %s: %s", r.step, r.name, r.got)

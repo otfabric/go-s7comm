@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Blocks.GlobalDB ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="Static">
+    <Member Name="Ints" Datatype="Array[-1..2] of Int" />
+    <Member Name="Matrix" Datatype="Array[1..2, 0..1] of DInt" />
+    <Member Name="Flags" Datatype="Array[0..9] of Bool" />
+    <Member Name="Pump" Datatype="Struct">
+      <Member Name="On" Datatype="Bool" />
+      <Member Name="Drive" Datatype="Struct">
+        <Member Name="Speed" Datatype="Real" />
+      </Member>
+    </Member>
+    <Member Name="Valves" Datatype="Array[1..2] of &quot;UT_Valve&quot;" />
+  </Section>
+</Sections></Interface>
+      <MemoryLayout>Optimized</MemoryLayout>
+      <Name>Plant</Name>
+      <Number>20</Number>
+      <ProgrammingLanguage>DB</ProgrammingLanguage>
+    </AttributeList>
+  </SW.Blocks.GlobalDB>
+</Document>

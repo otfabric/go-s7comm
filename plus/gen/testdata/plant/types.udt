@@ -1,0 +1,18 @@
+TYPE "UT_Axis"
+VERSION : 0.1
+   STRUCT
+      Ready : Bool;
+      Speed : Real;   // mm/s
+      "Last error" : Int;
+      Label : String[10];
+   END_STRUCT;
+END_TYPE
+
+TYPE "UT_Drive"
+VERSION : 0.1
+   STRUCT
+      Current : Real;
+      Ramp : IEC_TIMER;
+      Module : HW_IO;
+   END_STRUCT;
+END_TYPE

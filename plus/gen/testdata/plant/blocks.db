@@ -1,0 +1,93 @@
+DATA_BLOCK "Motor"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      Speed : Real;
+      Running : Bool;
+      "Speed, set" : Real := 25.5;
+      Counts : Array[1..4] of Int;
+      Grid : Array[0..1, -1..1] of Bool;
+      Axis : Array[1..2] of "UT_Axis";
+      Limits : Struct
+         Low : Int := -10;
+         High : Int := 10;
+         "a.b" : DInt;
+      END_STRUCT;
+      Started : DTL;
+      Name : String[20] := 'M1';
+      Names : Array[1..2] of WString[4];
+      Drive : "UT_Drive";
+      Drives : Array[0..1] of "UT_Drive";
+      Delay : IEC_TIMER;
+      Log : Array[0..4999] of Struct
+         Code : Word;
+      END_STRUCT;
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "Data block.1" "UT_Axis"
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "Curve"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+Array[0..3] of Real
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "Legacy"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      Count : Int;
+      Valve : "UT_Valve";
+      Open : Array[0..#LAST] of Bool;
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "All types"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   STRUCT
+      mBool : Bool;
+      mByte : Byte;
+      mWord : Word;
+      mDWord : DWord;
+      mLWord : LWord;
+      mSInt : SInt;
+      mInt : Int;
+      mDInt : DInt;
+      mLInt : LInt;
+      mUSInt : USInt;
+      mUInt : UInt;
+      mUDInt : UDInt;
+      mULInt : ULInt;
+      mReal : Real;
+      mLReal : LReal;
+      mS5Time : S5Time;
+      mTime : Time;
+      mLTime : LTime;
+      mDate : Date;
+      mTOD : Time_Of_Day;
+      mLTOD : LTime_Of_Day;
+      mDT : Date_And_Time;
+      mLDT : LDT;
+      mDTL : DTL;
+      mChar : Char;
+      mWChar : WChar;
+      mString : String;
+      mWString : WString[8];
+      mHW : HW_PWM;
+      mOB : OB_ANY;
+      mConn : CONN_OUC;
+      mEvent : EVENT_ANY;
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK
