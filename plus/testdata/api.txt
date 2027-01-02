@@ -134,6 +134,7 @@ type Listing string
 type LostError struct
 type LostError.Changes int
 type LostError.Err error
+type LostError.Missed uint64
 type Member struct
 type Member.BitFlags BitFlags
 type Member.DataType DataType

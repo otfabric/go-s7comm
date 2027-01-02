@@ -332,12 +332,13 @@ What you can rely on:
 
 - **Every value is checked before you get it,** as `Read` does it, [with one limit more](#when-the-program-changes-during-a-subscription).
 - **A gap is told.** Every notification has a number. What is missing between two of them is in `Update.Missed`, also when nothing else came. What it had is not known, and a change in it does not come again: read the variables then.
-- **A slow program is told what it lost.** `SubscribeConfig.Queue` updates are kept, 16 by default and 3 at least, with those that wait for their check. When there are more, two of the oldest become one: of each variable the newest value stays, and `Update.Dropped` counts the older ones. A slow program never delays the session.
+- **A slow program is told what it lost.** `SubscribeConfig.Queue` updates are kept, 16 by default and 3 at least, with those that wait for their check. When there are more, two of the oldest become one: of each variable the newest value stays, and `Update.Dropped` counts the older ones. A slow program never delays the session. A full queue takes 16 MiB at most, so with large values `Queue` has to be smaller, and `Subscribe` says how large it can be (`ErrLimit`): 43 for an array of 16,000 Date, which are 375 KiB in Go. For 40 numbers it can be 1,024.
 - **An error of one variable** is in its `Change.Err`, and the others go on.
 - **Tags** of the inputs, the outputs and the bit memory come like members of data blocks. [The evidence](#evidence-for-subscriptions) has one report of a CPU, for the bit memory.
 - **It ends with a reason, and does not begin again by itself.** With `Close`; with the session, whose error it has; with `ErrStale`; with the error of a check that could not be made, or that took more than a minute; with `ErrProtocol` when something comes that cannot be right, such as a number that goes back or a variable that was not asked for; and with `ErrLimit` when a notification was too large to keep. The session goes on, unless it was the one that ended. Nothing reconnects.
-- **`Close` has the CPU delete it,** asks once, and returns an error when the CPU did not say that it did. Then it may still be there until the session ends. When `Subscribe` fails, it deletes what it may have created.
-- **What you did not get is told at the end.** When updates were held back for their check at that moment, they are lost, and the error of `Next` is a `LostError` with the number of changes in them. Updates that had passed their check are given first, except after `Close`, where they are in that number.
+- **`Close` has the CPU delete it,** asks once, and returns an error when the CPU did not say that it did. Then it may still be there until the session ends. When another request of the session is under way for longer than `Config.CloseTimeout`, such as one of a long `Browse`, the deletion is sent after that one: the error says so, and nobody has to call again. When `Subscribe` fails, it deletes what it may have created.
+- **Only a subscription is deleted.** An id that no subscription is known to have is not taken from the CPU: `Subscribe` fails with `ErrProtocol`, and nothing is deleted. [Which ids](#evidence-for-subscriptions).
+- **What you did not get is told at the end.** When updates were held back for their check at that moment, they are lost, and the error of `Next` is a `LostError` with the number of changes in them, and of the notifications that the CPU had left out before them. Updates that had passed their check are given first, except after `Close`, where they are in that number.
 
 What you cannot:
 
@@ -408,7 +409,7 @@ TLS is the only kind of session here. When it cannot be opened, the program gets
 | `ErrName`, `ErrUnsupported` | From `Program.Variable`: there is no such variable, or this module does not read it |
 | `ErrStale`, `ErrValue` | In a `Result`: the CPU does not describe the variable as it did for `Browse`; or what came is no value of its type. `ErrStale` ends a [subscription](#subscribing) |
 | `ErrSubscriptionClosed` | From `Next` of a subscription that `Close` ended |
-| `LostError` | From `Next` when the [subscription](#subscribing) has ended, around the reason: changes had come, and were not given. It has their number |
+| `LostError` | From `Next` when the [subscription](#subscribing) has ended, around the reason: changes had come, and were not given. It has their number, and that of the notifications that the CPU had left out |
 | `ErrDisconnected` | The connection ended, and not by `Close`. In `StageTLS`, a CPU that has TLS switched off is one possible reason |
 | `ErrProtocol`, `ErrLimit` | The CPU sent something that cannot be read, or that is too large, or too much was asked for. In a field `Err`, it concerns that item only |
 | `ErrConfig` | The configuration cannot be used. Nothing was sent |
@@ -592,7 +593,10 @@ No row was validated with a real controller by this project. *Recorded* is by th
 | The object that has the subscriptions: the second id in the reply that opens the session | a CPU 1215C V4.2, without TLS. The request of TIA Portal to PLCSIM is for such an object | no | both | that one, and no other |
 | Request | of TIA Portal to PLCSIM as an S7-1500 V2.9, for its diagnosis, without variables; of S7CommPlusDriver, with one variable, to a PLC that is not named | s7commplus-python: a CPU 1214C and a CPU 1215C, both V4.2 and without TLS; node-red-contrib-s7-plus: S7-1200 V4.7, S7-1500 V2.9 and V4.1; s7commplus-rs v0.3.0: a CPU 1516-3 PN/DP V2.9.4, and not whether over TLS | both take it | the same octets, but for the ids, the cycle and the credit |
 | Tags of the areas in it, with 3736 in place of 2550 | **no** | of the bit memory: s7commplus-rs names the CPU 1516-3 PN/DP above in its changelog, and the [test that it has for that](https://github.com/huishuo-infotech/s7commplus-rs/blob/1b9ebe3fd452b9eeb3e84041a31d9ef2fdd47646/tests/live_subscription.rs) subscribes to a clock of the bit memory. Of inputs and outputs nobody reports it | the Java server, all three areas; the other one has no tags | the same form as S7CommPlusDriver, OpenPEData, s7commplus-python, s7commplus-go and s7commplus-rs |
-| Reply to it | **no** | node-red-contrib-s7-plus: the ids, and no object | the ids | only the return value and the ids are used |
+| Reply to it | **no** | node-red-contrib-s7-plus: the ids, and no object | the ids | only the return value and the first id are used |
+| The id | `0x70400025`, TIA Portal, PLC not named; `0x7000103F` and `0x70001040`, PLCSIM | node-red-contrib-s7-plus has `0x70000C8A` in a test for a fault with an S7-1500 V4.1 | from `0x70000001` on, and from `0x70000380` to `0x7FFFBFFF` | `0x70000000` to `0x7FFFBFFF`. Another one is `ErrProtocol`, and is never deleted: data blocks, types, areas and the objects of a CPU have such ids. No source has the id of a subscription in an S7-1200, whose sessions have small ones |
+| An object beside a refusal | **no** | S7CommPlusDriver: "the object is still created and should be deleted. At least deleting it, gives no error"; s7commplus-rs deletes it too | no id | deleted when the refusal has exactly one id, in the range above |
+| A notification before the reply | no | no | no, both send it after that | kept until the id is known |
 | Notification: number, counter, values | of TIA Portal, a watch table, PLC not named; two of PLCSIM | as for the request | both | `TestDecodeNotificationRecordings` |
 | The time in it | two of PLCSIM | no | neither sends one | `Update.CPUTime`. Of which moment it is, no source says |
 | First notification with every variable | no | S7CommPlusDriver, in a table of its tests | both | `Subscribe` waits for all of them, also in several notifications |
@@ -788,8 +792,9 @@ This module has no function that records. We can say in the issue what fits your
 | Requests of the check in one `Read` | one for each block, one for the types of each 20 blocks, and one for each type on the way to a variable that gave a value. When the CPU refuses the types of several blocks together, one more for each of them |
 | Requests for all types or all blocks | one of each in a call, and one for the access level before the first of them |
 | Replies, types and members in one `Read` | as for one `Browse` |
-| One subscription | the variables that fit in a request of 900 octets, about 40; values of 32 KiB together; a queue of 3 to 1,024 updates, 16 by default, each with a variable once |
-| Subscriptions of one session | 16 |
+| One subscription | the variables that fit in a request of 900 octets, about 40; values of 32 KiB together; a queue of 3 to 1,024 updates, 16 by default, each with a variable once, and of 16 MiB in memory: each variable is counted with 256 octets and its largest value in Go |
+| Subscriptions of one session | 16. One that was closed counts until the CPU has said that it deleted it, and so does one that the CPU gave an unusable id. In memory that is 256 MiB at most, when all queues are full of large values |
+| Notifications before the reply to the creation | 4 are kept, of 64 KiB each at most; the numbers of the others are told as `Missed` |
 | Checks of a subscription | one at a time, with one request at a time, whatever the CPU sends; none when nothing came, apart from the one every `CheckInterval`; each may take one minute |
 | Opening | `Config.OpenTimeout`, 10 s by default |
 | Closing | `Config.CloseTimeout`, 2 s by default |

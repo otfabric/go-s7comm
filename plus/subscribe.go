@@ -33,6 +33,18 @@ const (
 	// maxNotified bounds the values of one notification, so that it fits in a message.
 	maxNotified = 32 << 10
 	recordHead  = 16 // the most octets in front of a value there
+	// maxQueued bounds what the values of a full queue take in memory. A Date has 2 octets
+	// in the notification and 24 here, so maxNotified alone would not do.
+	maxQueued  = 16 << 20
+	changeHead = 256 // a Change without its value, or with an error in its place
+	// maxEarly is how many notifications are kept that come before the reply to the
+	// creation. None has more than maxMessage octets.
+	maxEarly = 4
+	// The ids that a subscription can have. Every recorded one begins with 0x70. Both
+	// simulators count from there too, and the one of monindo up to lastID. Blocks, types,
+	// areas and the objects of the CPU have other ones, and must never be deleted.
+	firstID = 0x70000000
+	lastID  = 0x7FFFBFFF
 )
 
 // SubscribeConfig says how a CPU looks after the values of a subscription, and what is
@@ -53,7 +65,8 @@ type SubscribeConfig struct {
 
 	// Queue is how many updates are kept until Next takes them, from 3 to 1024. 0 is
 	// DefaultQueue. Those that wait for their check count too. When there are more, two
-	// of the oldest become one, and Update.Dropped counts what was lost by that.
+	// of the oldest become one, and Update.Dropped counts what was lost by that. With large
+	// values fewer are possible: a full queue has 16 MiB at most.
 	Queue int
 }
 
@@ -135,16 +148,23 @@ func (u Update) then(next Update) Update {
 	return next
 }
 
-// LostError is the error of Subscription.Next when the subscription has ended, and changes
+// LostError is the error of Subscription.Next when the subscription has ended, and updates
 // that had come before were not given. Err is why it has ended.
 type LostError struct {
 	// Changes is how many there were, with those that Update.Dropped would have counted.
 	Changes int
-	Err     error
+	// Missed is what Update.Missed of these updates would have said: how many numbers the
+	// CPU had left out.
+	Missed uint64
+	Err    error
 }
 
 func (e *LostError) Error() string {
-	return fmt.Sprintf("%v; changes that had come and were not given: %d", e.Err, e.Changes)
+	text := fmt.Sprintf("%v; changes that had come and were not given: %d", e.Err, e.Changes)
+	if e.Missed > 0 {
+		text += fmt.Sprintf("; notifications that the CPU had left out: %d", e.Missed)
+	}
+	return text
 }
 
 func (e *LostError) Unwrap() error { return e.Err }
@@ -174,6 +194,10 @@ type Subscription struct {
 	// Set before answered is closed.
 	id    uint32 // 0 when there is none that can be deleted
 	wrong error  // what is wrong with the reply
+	// early has what came before the reply. It belongs to the goroutine that receives.
+	early []wire.Response
+	// removing is set when the deletion is sent. It is guarded by the mutex of the session.
+	removing bool
 
 	closing  sync.Once
 	closeErr error
@@ -181,6 +205,7 @@ type Subscription struct {
 	mu      sync.Mutex
 	err     error // set before stop is called
 	lost    int   // the changes that were not given
+	missed  uint64
 	started bool
 	last    uint32 // the number of the last notification
 	heard   time.Time
@@ -224,8 +249,9 @@ type Subscription struct {
 // its elements are not asked for, as Read does.
 //
 // The variables have to fit in one request, which is about 40, and a session has 16
-// subscriptions at most. Otherwise, and when the values are too large, the error matches
-// ErrLimit. A CPU has limits of its own, and refuses with a RefusedError.
+// subscriptions at most. One that was closed counts until the CPU has said that it deleted
+// it. Otherwise, and when the values are too large, also for SubscribeConfig.Queue, the
+// error matches ErrLimit. A CPU has limits of its own, and refuses with a RefusedError.
 //
 // A variable that the CPU refuses has an error in the first update, and does not keep the
 // others from coming. When there is no value of any variable, Subscribe fails with the first
@@ -258,7 +284,7 @@ func newSubscription(s *Session, config SubscribeConfig, variables []*Variable) 
 	if len(variables) == 0 {
 		return nil, fmt.Errorf("%w: no variable", ErrConfig)
 	}
-	request, values := wire.SubscriptionOverhead, 0
+	request, values, kept := wire.SubscriptionOverhead, 0, 0
 	for i, v := range variables {
 		switch {
 		case v == nil || len(v.steps) == 0:
@@ -275,6 +301,11 @@ func newSubscription(s *Session, config SubscribeConfig, variables []*Variable) 
 		if values += recordHead + v.form.size; values > maxNotified {
 			return nil, fmt.Errorf("%w: the values of a subscription can have more than %d octets together", ErrLimit, maxNotified)
 		}
+		kept += changeHead + v.form.kept
+	}
+	if most := maxQueued / kept; config.Queue > most {
+		return nil, fmt.Errorf("%w: a queue of %d updates with up to %d octets each, which is more than %d together; the most for these variables is %d",
+			ErrLimit, config.Queue, kept, maxQueued, most)
 	}
 	ended, stop := context.WithCancel(context.Background())
 	return &Subscription{
@@ -288,7 +319,7 @@ func newSubscription(s *Session, config SubscribeConfig, variables []*Variable) 
 // start creates the subscription, and waits for the first values.
 func (u *Subscription) start(ctx context.Context) error {
 	s := u.s
-	_, _, err := s.ask(ctx, &exchange{function: wire.FuncCreateObject, arrived: u.arrived}, wire.Version2, func(seq uint16) []byte {
+	_, _, err := s.ask(ctx, &exchange{function: wire.FuncCreateObject, arrived: u.arrived, early: u.keep}, wire.Version2, func(seq uint16) []byte {
 		return wire.CreateSubscription(seq, s.id, s.change(), wire.Subscription{
 			Container: s.container, Number: u.number, Counter: u.counter, Cycle: uint32(u.config.Cycle / time.Millisecond),
 		}, u.addresses()...)
@@ -336,14 +367,23 @@ func (u *Subscription) prepare() error {
 		return fmt.Errorf("%w: the CPU named no object for the subscriptions of the session", ErrProtocol)
 	}
 	s.mu.Lock()
-	n := len(s.subscriptions)
+	n := len(s.subscriptions) + s.strays
 	s.mu.Unlock()
 	if n >= maxSubscriptions {
-		return fmt.Errorf("%w: a session has %d subscriptions at most", ErrLimit, maxSubscriptions)
+		return fmt.Errorf("%w: a session has %d subscriptions at most, with those that the CPU did not say it deleted", ErrLimit, maxSubscriptions)
 	}
 	u.asked, u.number, u.counter = true, s.created, byte(s.created%math.MaxUint8+1)
 	s.created++
 	return nil
+}
+
+// keep gets the notifications that come before the reply to the creation, when no id is
+// known yet. No source says whether a CPU sends one. When there are too many, the first ones
+// are kept, and the numbers of the others are missing in Update.Missed.
+func (u *Subscription) keep(m wire.Response) {
+	if len(u.early) < maxEarly {
+		u.early = append(u.early, m)
+	}
 }
 
 // arrived gets the reply to the creation. Notifications can be right behind it, so the id
@@ -354,32 +394,58 @@ func (u *Subscription) arrived(reply wire.Response) {
 	if reply.Function != wire.FuncCreateObject {
 		return // an error of the CPU, which has no id
 	}
-	_, id, err := wire.DecodeCreated(reply.Payload)
+	value, id, err := wire.DecodeCreated(reply.Payload)
 	if err != nil {
-		u.wrong = readError(err)
+		err = readError(err)
+	} else {
+		err = u.register(id)
+	}
+	if err != nil {
+		if !value.Failed() { // else the refusal says enough
+			u.wrong = err
+			u.s.mu.Lock()
+			u.s.strays++
+			u.s.mu.Unlock()
+		}
 		return
 	}
-	if id == 0 {
-		return // refused
+	for _, m := range u.early {
+		if m.Subscription == id {
+			u.receive(m)
+		}
 	}
+	u.early = nil
+}
+
+// register takes id for that of the subscription, unless it cannot be: then nothing with
+// this id may be deleted.
+func (u *Subscription) register(id uint32) error {
 	s := u.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if id == s.id || id == s.container || s.subscriptions[id] != nil {
-		// Nothing with this id may be deleted.
-		u.wrong = fmt.Errorf("%w: a new subscription with the id 0x%08X of another object", ErrProtocol, id)
-		return
+	// When the deletion of another one was sent, and this is its id again, that one is gone.
+	if other := s.subscriptions[id]; id == s.id || id == s.container || other != nil && !other.removing {
+		return fmt.Errorf("%w: a new subscription with the id 0x%08X of another object", ErrProtocol, id)
+	}
+	if id < firstID || id > lastID {
+		return fmt.Errorf("%w: a new subscription with the id 0x%08X, which no subscription has", ErrProtocol, id)
 	}
 	if s.subscriptions == nil {
 		s.subscriptions = map[uint32]*Subscription{}
 	}
 	s.subscriptions[id], u.id = u, id
+	return nil
 }
 
-// nothing returns an error when no variable has a value: the first refusal, or the first error.
+// nothing returns an error when no variable has a value: the first refusal, or the first
+// error. What came behind the first values may have ended the subscription already, and then
+// it is the reason of that, and the queue is empty.
 func (u *Subscription) nothing() error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if u.err != nil {
+		return u.err
+	}
 	if slices.Contains(u.good, true) {
 		return nil
 	}
@@ -412,8 +478,7 @@ func (u *Subscription) discard(ctx context.Context, err error) error {
 		u.s.background(func() {
 			select {
 			case <-u.answered:
-				removed := u.remove(context.Background())
-				u.s.log.Debug("s7commplus: subscription deleted after the end of the context", "error", removed)
+				u.removeLater()
 			case <-u.s.done:
 			}
 		})
@@ -422,40 +487,75 @@ func (u *Subscription) discard(ctx context.Context, err error) error {
 	return join(err, u.delete())
 }
 
-// delete has the CPU delete the subscription, within the time for closing.
+// delete has the CPU delete the subscription, within the time for closing. When another
+// request is under way all that time, the deletion is sent after it, without waiting.
 func (u *Subscription) delete() error {
 	ctx, cancel := context.WithTimeout(context.Background(), u.s.closeTimeout)
 	defer cancel()
-	if err := u.remove(ctx); err != nil {
+	sent, err := u.remove(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case !sent && u.s.background(u.removeLater):
+		return fmt.Errorf("the subscription is still in the CPU, and the request that deletes it is sent when the one before it is answered: %w", err)
+	default:
 		return fmt.Errorf("the subscription may be in the CPU until the session ends: %w", u.s.endOr(ctx, err))
 	}
-	return nil
 }
 
-// remove asks the CPU once to delete the subscription. It is not asked again, whatever
-// came: the id may be that of another subscription by then.
-func (u *Subscription) remove(ctx context.Context) error {
+// removeLater is remove for the background: it ends with the session at the latest.
+func (u *Subscription) removeLater() {
+	_, err := u.remove(context.Background())
+	u.s.log.Debug("s7commplus: subscription deleted in the background", "error", err)
+}
+
+// remove asks the CPU to delete the subscription, and reports whether that was sent. Once it
+// was, it must not be called again, whatever came: the id may be that of another
+// subscription by then.
+func (u *Subscription) remove(ctx context.Context) (sent bool, err error) {
 	s := u.s
 	if u.id == 0 {
-		return nil
+		return false, nil
 	}
-	_, value, err := s.request(ctx, wire.FuncDeleteObject, wire.Version2, func(seq uint16) []byte {
+	_, value, err := s.ask(ctx, &exchange{function: wire.FuncDeleteObject, arrived: u.removed}, wire.Version2, func(seq uint16) []byte {
 		return wire.DeleteSubscription(seq, s.id, u.id, s.change())
+	}, func() error { // it is the turn of this request
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		sent, u.removing = true, true
+		return nil
 	})
 	if err == nil && value != 0 { // it says something, and not that it did it
 		err = &RefusedError{Request: wire.FuncDeleteObject.String(), Return: uint64(value)}
 	}
+	return sent, err
+}
+
+// removed gets the reply to the deletion, also when nobody waits for it any more. Only when
+// the CPU says that it deleted the subscription, there is room for another one.
+func (u *Subscription) removed(reply wire.Response) {
+	if value, err := accepted(wire.FuncDeleteObject, reply); err != nil || value != 0 {
+		return
+	}
+	s := u.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.subscriptions, u.id)
-	return err
 }
 
 // notified hands a notification to its subscription. It never waits for a program.
 func (s *Session) notified(m wire.Response) {
 	s.mu.Lock()
+	var early func(wire.Response)
 	u := s.subscriptions[m.Subscription]
+	if x := s.pending; x != nil && (u == nil || u.removing) { // the id may be a new one's
+		early = x.early
+	}
 	s.mu.Unlock()
+	if early != nil {
+		early(m)
+		return
+	}
 	if u == nil {
 		s.log.Debug("s7commplus: notification ignored", "subscription", m.Subscription)
 		return
@@ -584,7 +684,8 @@ func (u *Subscription) shorten() {
 // When a variable is another one now, is not there or is not understood, the subscription
 // ends with ErrStale. When the check does not come to an end, which is so after one minute
 // too, it ends with that error. What was held back is not given then, nor after any other
-// end: the error is a LostError with the number of these changes. What had passed its check
+// end: the error is a LostError with the number of these changes, and of the gaps that the
+// updates would have told. What had passed its check
 // is given first, except after Close, where it is lost too.
 //
 // That nothing comes does not show that nothing changed: a CPU that forgets a subscription
@@ -613,8 +714,8 @@ func (u *Subscription) take() (update Update, ok bool, err error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.confirmed == 0 {
-		if u.lost > 0 {
-			return Update{}, false, &LostError{Changes: u.lost, Err: u.err}
+		if u.lost > 0 || u.missed > 0 {
+			return Update{}, false, &LostError{Changes: u.lost, Missed: u.missed, Err: u.err}
 		}
 		return Update{}, false, u.err
 	}
@@ -746,6 +847,7 @@ func (u *Subscription) endLocked(err error) {
 	}
 	for _, update := range u.queue[u.confirmed:] {
 		u.lost += len(update.Changes) + update.Dropped
+		u.missed += update.Missed
 	}
 	// A check that is under way finds nothing that it could let through.
 	u.queue, u.marked = slices.Delete(u.queue, u.confirmed, len(u.queue)), u.confirmed
@@ -756,7 +858,9 @@ func (u *Subscription) endLocked(err error) {
 // says that it did. Otherwise the subscription may still be there, until the session ends:
 // the CPU refused, or did not answer within Config.CloseTimeout, or the session ended
 // before. What the CPU still sends for it is ignored. Close asks once, and every later call
-// returns the same.
+// returns the same. When another request of the session is under way for all that time, such
+// as one of Browse, the deletion could not be sent yet: the error says so, and it is sent
+// after that one without a further call.
 //
 // Session.Close needs no Close of the subscriptions before it: they are inside the session.
 func (u *Subscription) Close() error {

@@ -3,9 +3,11 @@
 package plus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -1005,6 +1007,25 @@ func TestReadCost(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The return value with which a CPU refused a whole array is in the log: the result has the
+// elements then, and nothing of the refusal.
+func TestReadWholeArrayRefusedLog(t *testing.T) {
+	p := oneBlock(decl{name: "a", id: 9, typ: 5, dims: []Dimension{{0, 2}}}, decl{name: "b", id: 10, typ: 5, dims: []Dimension{{0, 1}}})
+	p.values["1.9"], p.values["1.10"] = "!"+vlq(0x8020AB001992FF01, false), "!"+vlq(0x8020AB001992FF02, false)
+	p.values["1.9.0"], p.values["1.9.1"], p.values["1.10.0"] = "00070005", "00070006", "00070007"
+	s, program := p.browsed(t)
+	var log bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	results, err := s.Read(t.Context(), variables(t, program, "D1.a", "D1.b")...)
+	if err != nil || results[0].Err != nil || results[0].Parts != 2 || results[1].Parts != 1 {
+		t.Errorf("%s, %v", outcomes(results), err)
+	}
+	const want = `msg="s7commplus: whole arrays refused, asking for their elements" arrays=2 elements=3 refusal="the CPU refused GetMultiVariables with return value 0x8020AB001992FF01 (code -255)"`
+	if !strings.Contains(log.String(), want) || strings.Count(log.String(), "refused") != 2 {
+		t.Errorf("%s", log.String())
 	}
 }
 

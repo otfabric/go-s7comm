@@ -91,12 +91,13 @@ func (s *scope) check(r request) error {
 }
 
 // replied notes the id in the reply to a request for a subscription, also when it refuses
-// that. The session and the object for the subscriptions are never one.
+// that and has one id. Recorded ids begin with 0x70, and the server of monindo goes on up to
+// 0x7FFFBFFF. Blocks, types and the objects of the CPU are never one.
 func (s *scope) replied(r request, payload []byte) {
 	if r.function != wire.FuncCreateObject || r.version != wire.Version2 {
 		return
 	}
-	if _, id, err := wire.DecodeCreated(payload); err == nil && id != 0 && id != testSession && id != testContainer {
+	if _, id, err := wire.DecodeCreated(payload); err == nil && id>>28 == 7 && id < 0x7FFFC000 && !slices.Contains(s.own, id) {
 		s.own = append(s.own, id)
 	}
 }
@@ -152,14 +153,15 @@ func TestInScope(t *testing.T) {
 		}
 	}
 	s := has()
-	for _, payload := range []string{"00 01 07", "00 01 8733", "00 01 8b47", "d180b3a08086b9ff89 01 09", "d180b3a08086b9ff89"} {
+	for _, payload := range []string{"00 01 8780808007", "00 01 8733", "00 01 8b47", "00 01 88d0b88001", "00 01 03", "00 01 87ffffff00",
+		"d180b3a08086b9ff89 01 8780808009", "d180b3a08086b9ff89 8780808009", "d180b3a08086b9ff89"} {
 		s.replied(request{function: wire.FuncCreateObject, version: 2}, unhex(payload))
 	}
-	if !slices.Equal(s.own, []uint32{7, 9}) {
+	if !slices.Equal(s.own, []uint32{0x70000007, 0x70000009}) {
 		t.Errorf("the ids %d", s.own)
 	}
 	for _, ok := range []bool{true, false} { // once only
-		if err := s.check(deletes("00000007")); (err == nil) != ok {
+		if err := s.check(deletes("70000007")); (err == nil) != ok {
 			t.Error(err)
 		}
 	}
@@ -354,7 +356,7 @@ func TestPlacesThatSend(t *testing.T) {
 		"items builds ReadValues", "items calls send",
 		"open calls Client", "open calls Connect", "open calls open", // crypto/tls and cotp, once each
 		"read calls send",
-		"remove builds DeleteSubscription", "remove calls request",
+		"remove builds DeleteSubscription", "remove calls ask",
 		"request calls ask",
 		"send calls request",
 		"setup builds SetupSession", "setup calls request",

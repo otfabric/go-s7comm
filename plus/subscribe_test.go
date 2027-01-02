@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -51,25 +52,29 @@ func (p *sender) serve(c *cpu) {
 			return
 		}
 		id := binary.BigEndian.Uint32(append(bytes.Clone(r.payload), 0, 0, 0, 0))
+		var create func(int, uint32) string
+		var remove func(uint32) string
+		var silent bool
+		p.change(func() { create, remove, silent = p.create, p.remove, p.silent })
 		switch {
 		case r.function == wire.FuncCreateObject:
 			var n int
 			p.change(func() { p.created = append(p.created, hex.EncodeToString(r.payload)); n = len(p.created) })
 			id, answer := uint32(firstSubscription+n-1), ""
-			if p.create == nil {
+			if create == nil {
 				answer = created(id)
-			} else if answer = p.create(n, id); answer == "" {
+			} else if answer = create(n, id); answer == "" {
 				continue
 			}
 			c.reply(r, answer)
-			if !p.silent && strings.HasPrefix(answer, "00") {
+			if !silent && strings.HasPrefix(answer, "00") {
 				p.notify(id, 1, byte(n), p.first(r.payload))
 			}
 		case r.function == wire.FuncDeleteObject && id != testSession:
 			p.change(func() { p.deleted = append(p.deleted, fmt.Sprintf("%08x", id)) })
 			answer := "00" + vlq(uint64(id), false) + "05 00000000"
-			if p.remove != nil {
-				if answer = p.remove(id); answer == "" {
+			if remove != nil {
+				if answer = remove(id); answer == "" {
 					continue
 				}
 			}
@@ -673,6 +678,85 @@ func TestSubscriptionCount(t *testing.T) {
 	})
 }
 
+// A subscription has its place until the CPU says that it deleted it, and so has an object
+// that the CPU may have created and that cannot be deleted. Otherwise a program that begins
+// again each time would fill the CPU.
+func TestSubscriptionCountUnconfirmed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		set    func(*sender)
+		closes bool // Close says that it was deleted
+		frees  bool // after a time
+	}{
+		"refused":         {func(p *sender) { p.remove = func(uint32) string { return noSuch } }, false, false},
+		"no clear answer": {func(p *sender) { p.remove = func(uint32) string { return "11" } }, false, false},
+		"a late answer": {func(p *sender) {
+			p.remove = func(id uint32) string {
+				time.Sleep(2 * DefaultCloseTimeout)
+				return "00" + vlq(uint64(id), false) + "05 00000000"
+			}
+		}, false, true},
+		"a late refusal": {func(p *sender) {
+			p.remove = func(uint32) string { time.Sleep(2 * DefaultCloseTimeout); return noSuch }
+		}, false, false},
+		"deleted":            {func(*sender) {}, true, true},
+		"a refused creation": {func(p *sender) { p.create = func(int, uint32) string { return noSuch + "00 05 00000000" } }, false, true},
+		"no id":              {func(p *sender) { p.create = func(int, uint32) string { return "00 00" } }, false, false},
+		"an id of a type":    {func(p *sender) { p.create = func(int, uint32) string { return created(0x92000001) } }, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &sender{plant: ints(1)}
+			tt.set(p)
+			p.bubble(t, func(t *testing.T, s *Session, program *Program) {
+				v := variables(t, program, numbered(1)...)
+				for range maxSubscriptions {
+					u, err := s.Subscribe(t.Context(), SubscribeConfig{}, v...)
+					if err == nil {
+						err = u.Close()
+					}
+					if (err == nil) != tt.closes || errors.Is(err, ErrLimit) {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(time.Minute)
+				p.change(func() { p.create, p.remove = nil, nil })
+				u, err := s.Subscribe(t.Context(), SubscribeConfig{}, v...)
+				if (err == nil) != tt.frees || !tt.frees && (!errors.Is(err, ErrLimit) || len(p.sent(0)) != maxSubscriptions) {
+					t.Errorf("%v, %d created", err, len(p.sent(0)))
+				}
+				if u != nil {
+					_ = u.Close()
+				}
+			})
+		})
+	}
+}
+
+// The CPU gives an id again. When the deletion of the other subscription was sent, that one
+// is gone, whatever the CPU said, and the new one takes its place.
+func TestSubscribeIDAgain(t *testing.T) {
+	p := &sender{plant: ints(1), silent: true}
+	p.create = func(n int, _ uint32) string {
+		p.notify(firstSubscription, 1, byte(n), "92 00000001 0007 0000") // not for the closed one
+		return created(firstSubscription)
+	}
+	p.remove = func(uint32) string { return noSuch }
+	p.bubble(t, func(t *testing.T, s *Session, program *Program) {
+		v := variables(t, program, numbered(1)...)
+		for i := range byte(3) {
+			u, err := s.Subscribe(endsAt(t, time.Second), SubscribeConfig{}, v...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = now(t, u)
+			p.notify(firstSubscription, 2, i+1, "92 00000001 0007 0009")
+			expect(t, now(t, u), "0 D1.m0: int16 9")
+			if err := u.Close(); !isRefusal(err) || len(p.sent(1)) != int(i)+1 || len(s.subscriptions) != 1 {
+				t.Errorf("%v, deleted %q, %d left", err, p.sent(1), len(s.subscriptions))
+			}
+		}
+	})
+}
+
 // The change counter goes from 255 to 1, and is never 0.
 func TestSubscriptionCounter(t *testing.T) {
 	p := &sender{plant: ints(1), silent: true}
@@ -760,6 +844,107 @@ func TestSubscribeFails(t *testing.T) {
 				}
 				if len(s.subscriptions) > 0 || s.Err() != nil {
 					t.Errorf("%d subscriptions are left, %v", len(s.subscriptions), s.Err())
+				}
+			})
+		})
+	}
+}
+
+// An id that no subscription has is not taken for one, and nothing with it is deleted: not
+// after a creation, and not after a refusal with something behind it.
+func TestSubscribeForeignID(t *testing.T) {
+	for id, ok := range map[uint32]bool{
+		firstID: true, 0x70000C8A: true, 0x70400025: true, lastID: true,
+		3: false, 82: false, 537: false, 0xFFFF: false, 0x10000: false, firstID - 1: false, lastID + 1: false, 0x7FFFFFFF: false,
+		0x8A0E0001: false, 0x90000001: false, 0x92000001: false, 0xFFFFFFFF: false, testSession: false, testContainer: false,
+	} {
+		for refused, head := range map[bool]string{false: "00 01", true: noSuch + "01"} {
+			p := &sender{plant: ints(1), silent: true}
+			p.create = func(int, uint32) string {
+				p.notify(id, 1, 1, "92 00000001 0007 0000")
+				return head + vlq(uint64(id), false) + "05 00000000"
+			}
+			p.bubble(t, func(t *testing.T, s *Session, program *Program) {
+				u, err := s.Subscribe(t.Context(), SubscribeConfig{}, variables(t, program, numbered(1)...)...)
+				if (err == nil) != (ok && !refused) || refused != isRefusal(err) || !ok && !refused && !errors.Is(err, ErrProtocol) {
+					t.Errorf("0x%08X, %t: %v", id, refused, err)
+				}
+				if u != nil {
+					_ = u.Close()
+				}
+				if got := p.sent(1); ok && !slices.Equal(got, []string{fmt.Sprintf("%08x", id)}) || !ok && len(got) > 0 {
+					t.Errorf("0x%08X, %t: deleted %q", id, refused, got)
+				}
+			})
+		}
+	}
+	for _, behind := range []string{"8734 00000000", "00 8780808001", "02 8780808001 8780808002", "8780808001"} {
+		p := &sender{plant: ints(1)}
+		p.create = func(int, uint32) string { return noSuch + behind }
+		p.bubble(t, func(t *testing.T, s *Session, program *Program) {
+			_, err := s.Subscribe(t.Context(), SubscribeConfig{}, variables(t, program, numbered(1)...)...)
+			if !isRefusal(err) || len(p.sent(1)) > 0 {
+				t.Errorf("%s: %v, deleted %q", behind, err, p.sent(1))
+			}
+		})
+	}
+}
+
+// Notifications may come before the reply to the creation. Those for the new subscription
+// are kept, up to a limit, and what is beyond it is told as missed.
+func TestSubscribeEarly(t *testing.T) {
+	p := &sender{plant: ints(1), silent: true}
+	p.create = func(_ int, id uint32) string {
+		p.notify(id+1, 1, 1, "92 00000001 0007 0063") // of no subscription that is known
+		for i := range uint32(maxEarly + 1) {
+			p.notify(id, i+1, 1, fmt.Sprintf("92 00000001 0007 %04x", i))
+		}
+		return created(id)
+	}
+	p.bubble(t, func(t *testing.T, s *Session, program *Program) {
+		v := variables(t, program, numbered(1)...)
+		u, err := s.Subscribe(endsAt(t, time.Second), SubscribeConfig{}, v...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range maxEarly - 1 {
+			expect(t, now(t, u), fmt.Sprintf("0 D1.m0: int16 %d", i))
+		}
+		p.says(maxEarly+2, "92 00000001 0007 0009")
+		expect(t, now(t, u), "0 D1.m0: int16 9 missed 2")
+		_ = u.Close()
+
+		// Without the reply nothing of them is used.
+		p.change(func() {
+			p.create = func(_ int, id uint32) string { p.notify(id, 1, 2, "92 00000001 0007 0001"); return "" }
+		})
+		if _, err := s.Subscribe(endsAt(t, time.Second), SubscribeConfig{}, v...); !errors.Is(err, context.DeadlineExceeded) || len(s.subscriptions) > 0 {
+			t.Errorf("%v, %d", err, len(s.subscriptions))
+		}
+	})
+}
+
+// What comes right behind the first values can end the subscription before Subscribe has
+// looked at them. Here both come before the reply, so that it is always so.
+func TestSubscribeEndsBehindFirstValues(t *testing.T) {
+	for name, records := range map[string]string{"refused": "13 00000001", "good": "92 00000001 0007 0000"} {
+		t.Run(name, func(t *testing.T) {
+			p := &sender{plant: ints(1), silent: true}
+			p.create = func(_ int, id uint32) string {
+				p.notify(id, 1, 1, records)
+				p.notify(id, 1, 1, "") // the same number again
+				return created(id)
+			}
+			p.bubble(t, func(t *testing.T, s *Session, program *Program) {
+				for range 12 {
+					p.change(func() { s.created = 0 }) // for the counter
+					u, err := s.Subscribe(t.Context(), SubscribeConfig{}, variables(t, program, numbered(1)...)...)
+					if u != nil || !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "notification 1 after 1") {
+						t.Fatal(err)
+					}
+				}
+				if len(p.sent(1)) != 12 || s.Err() != nil {
+					t.Errorf("deleted %q, %v", p.sent(1), s.Err())
 				}
 			})
 		})
@@ -921,6 +1106,70 @@ func TestSubscriptionClose(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Another request is under way for longer than Close waits. The deletion is sent after it,
+// once, and the error says that it was not sent yet.
+func TestSubscriptionCloseBusy(t *testing.T) {
+	const text = "the subscription is still in the CPU, and the request that deletes it is sent when the one before it is answered: "
+	const busy = 5 * time.Second
+	hold := func(t *testing.T, p *sender, s *Session) {
+		p.change(func() { p.wait = busy })
+		go func() { _, _ = s.Access(t.Context()) }()
+		synctest.Wait()
+	}
+	after := func(t *testing.T, p *sender, s *Session, err error) {
+		t.Helper()
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), text) || len(p.sent(1)) > 0 {
+			t.Errorf("%v, deleted %q", err, p.sent(1))
+		}
+		time.Sleep(busy)
+		synctest.Wait()
+		if !slices.Equal(p.sent(1), []string{"70001040"}) || len(s.subscriptions) > 0 || s.Err() != nil {
+			t.Errorf("deleted %q, %d left, %v", p.sent(1), len(s.subscriptions), s.Err())
+		}
+	}
+	t.Run("Close", func(t *testing.T) {
+		p := &sender{plant: ints(1)}
+		p.subscribed(t, 1, SubscribeConfig{}, func(t *testing.T, s *Session, u *Subscription) {
+			hold(t, p, s)
+			began := time.Now()
+			err := u.Close()
+			if took := time.Since(began); took != DefaultCloseTimeout {
+				t.Errorf("after %v", took)
+			}
+			after(t, p, s, err)
+			if again := u.Close(); again != err || len(p.sent(1)) != 1 {
+				t.Errorf("%v, deleted %q", again, p.sent(1))
+			}
+		})
+	})
+	t.Run("a Subscribe that fails", func(t *testing.T) {
+		p := &sender{plant: ints(1), silent: true}
+		p.bubble(t, func(t *testing.T, s *Session, program *Program) {
+			go func() {
+				time.Sleep(time.Second)
+				hold(t, p, s)
+				p.send(1, "9999") // nothing that can be read
+			}()
+			_, err := s.Subscribe(t.Context(), SubscribeConfig{}, variables(t, program, numbered(1)...)...)
+			if !errors.Is(err, ErrProtocol) {
+				t.Error(err)
+			}
+			after(t, p, s, err)
+		})
+	})
+	t.Run("and the session ends first", func(t *testing.T) {
+		p := &sender{plant: ints(1)}
+		p.subscribed(t, 1, SubscribeConfig{}, func(t *testing.T, s *Session, u *Subscription) {
+			hold(t, p, s)
+			_ = u.Close()
+			_ = s.Close()
+			if len(p.sent(1)) > 0 {
+				t.Errorf("deleted %q", p.sent(1))
+			}
+		})
+	})
 }
 
 // Close from many goroutines, with a Next that waits, and with what the CPU still sends.
@@ -1429,6 +1678,93 @@ func TestSubscriptionLost(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Gaps are told at the end as well, also when there is nothing else to tell.
+func TestSubscriptionLostMissed(t *testing.T) {
+	p := &sender{plant: ints(1)}
+	p.subscribed(t, 1, SubscribeConfig{}, func(t *testing.T, s *Session, u *Subscription) {
+		p.change(func() { p.trip = time.Second })
+		p.send(3, "92 00000001 0007 0008") // 2 is missing
+		p.send(7, "")                      // 4 to 6
+		p.send(9, "92 00000001 0007 0009") // 8
+		synctest.Wait()
+		_ = p.c.raw.Close()
+		_, err := u.Next(t.Context())
+		if got := (*LostError)(nil); !errors.As(err, &got) || got.Changes != 2 || got.Missed != 5 ||
+			!strings.HasSuffix(err.Error(), "; changes that had come and were not given: 2; notifications that the CPU had left out: 5") {
+			t.Error(err)
+		}
+	})
+	p = &sender{plant: ints(1)}
+	p.subscribed(t, 1, SubscribeConfig{}, func(t *testing.T, s *Session, u *Subscription) {
+		p.send(4, "")
+		synctest.Wait()
+		_ = u.Close()
+		_, err := u.Next(t.Context())
+		if got := (*LostError)(nil); !errors.As(err, &got) || got.Changes != 0 || got.Missed != 2 || !errors.Is(err, ErrSubscriptionClosed) {
+			t.Error(err)
+		}
+	})
+}
+
+// A gap without a change has nothing to check, but it must not take a value with it that
+// came before it and waits behind a check that is under way.
+func TestSubscriptionGapBehindValue(t *testing.T) {
+	p := &sender{plant: ints(1)}
+	p.subscribed(t, 1, SubscribeConfig{CheckInterval: time.Second}, func(t *testing.T, s *Session, u *Subscription) {
+		p.change(func() { p.trip = 300 * time.Millisecond })
+		time.Sleep(time.Second + 50*time.Millisecond) // the check of all has begun, with nothing in the queue
+		p.says(2, "92 00000001 0007 0008")
+		p.says(5, "")
+		synctest.Wait()
+		expect(t, queued(u), "0 0 2")
+		expect(t, now(t, u), "none")
+		time.Sleep(900 * time.Millisecond) // that check is over, and was not for it
+		expect(t, now(t, u), "none")
+		time.Sleep(900 * time.Millisecond)
+		expect(t, now(t, u), "0 D1.m0: int16 8")
+		expect(t, now(t, u), " missed 2")
+	})
+}
+
+// What a full queue takes in memory has a limit, whatever the variables are: a Date has 2
+// octets in a notification, and 24 in Go.
+func TestSubscriptionQueueMemory(t *testing.T) {
+	const n = 16000
+	p := ints(1)
+	p.types[typeOfBlock] = append(p.types[typeOfBlock], decl{name: "dates", id: 1, typ: 9, dims: []Dimension{{0, n}}})
+	_, program := p.browsed(t)
+	v := variables(t, program, "D1.dates")
+	for _, queue := range []int{44, maxQueue} {
+		if _, err := newSubscription(&Session{}, SubscribeConfig{Queue: queue}, v); !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "with up to 384256 octets each, which is more than 16777216 together; the most for these variables is 43") {
+			t.Errorf("%d: %v", queue, err)
+		}
+	}
+	u, err := newSubscription(&Session{}, SubscribeConfig{Queue: 43}, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.counter = 1
+	memory := func() uint64 {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before := memory()
+	for i := range uint32(100) {
+		b := unhex("0400 0000 0000 00" + vlq(uint64(i+1), false) + "01 92 00000001 1003" + vlq(n, false))
+		b = append(b, make([]byte, 2*n)...)
+		u.receive(wire.Response{Payload: append(b, unhex("00 00000000")...)})
+	}
+	if last := u.queue[42].Changes[0]; last.Err != nil {
+		t.Fatal(last.Err)
+	}
+	if used := memory() - before; len(u.queue) != 43 || u.err != nil || used > maxQueued+1<<20 || used < maxQueued/2 {
+		t.Errorf("%d updates, %v, %d octets", len(u.queue), u.err, used)
+	}
+	runtime.KeepAlive(u)
 }
 
 // The queue has all updates together: those that Next can give, those in a check, and those

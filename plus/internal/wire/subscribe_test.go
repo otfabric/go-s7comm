@@ -149,6 +149,8 @@ func TestDecodeCreated(t *testing.T) {
 		"refused":                    {"d180b3a08086b9ff89 00 05 00000000", 0xA2019A00019CFF89, 0, ""},
 		"refused and created":        {"d180b3a08086b9ff89 01 8733", 0xA2019A00019CFF89, 0x3B3, ""},
 		"refused, nothing behind it": {"d180b3a08086b9ff89", 0xA2019A00019CFF89, 0, ""},
+		"refused, and a number":      {"d180b3a08086b9ff89 8734 00000000", 0xA2019A00019CFF89, 0, ""},
+		"refused, and two ids":       {"d180b3a08086b9ff89 02 8733 8734", 0xA2019A00019CFF89, 0, ""},
 		"refused, half an id":        {"d180b3a08086b9ff89 01 87", 0xA2019A00019CFF89, 0, ""},
 		"no id":                      {"00 00", 0, 0, "no id of the new subscription"},
 		"the id 0":                   {"00 01 00", 0, 0, "no id of the new subscription"},

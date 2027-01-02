@@ -589,6 +589,7 @@ type refusedArray struct {
 func (r *reader) elements(ctx context.Context) (all []refusedArray, err error) {
 	asked := len(r.variables)
 	good := slices.ContainsFunc(r.results, func(r Result) bool { return r.Err == nil })
+	var why error // the first refusal
 	for i := range asked {
 		v, refusal := r.variables[i], r.results[i].Err
 		if v == nil || !v.last().isWhole() || !isRefusal(refusal) {
@@ -604,13 +605,16 @@ func (r *reader) elements(ctx context.Context) (all []refusedArray, err error) {
 			r.results[i].Err = fmt.Errorf("%w; its elements are not asked for: %v", refusal, err)
 			continue
 		}
+		if why == nil {
+			why = refusal
+		}
 		all = append(all, refusedArray{i, len(r.variables), array})
 		r.variables = append(r.variables, array.parts...)
 	}
 	if all == nil {
 		return nil, nil
 	}
-	r.s.log.Debug("s7commplus: whole arrays refused, asking for their elements", "arrays", len(all), "elements", len(r.variables)-asked)
+	r.s.log.Debug("s7commplus: whole arrays refused, asking for their elements", "arrays", len(all), "elements", len(r.variables)-asked, "refusal", why)
 	r.results = append(r.results, make([]Result, len(r.variables)-asked)...)
 	batches, err := r.batch(asked)
 	if err != nil {

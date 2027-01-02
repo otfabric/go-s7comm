@@ -146,16 +146,18 @@ func DeleteSubscription(seq uint16, session, subscription, integrity uint32) []b
 // return value, and the id of the new object. What follows that is not read.
 //
 // A CPU may create the object and refuse the request all the same, says
-// S7CommPlusDriver. So there can be an id beside a value that refuses, or 0.
+// S7CommPlusDriver. So there can be an id beside a value that refuses. It is 0 when that
+// has not exactly one: what is behind a refusal may be something else.
 func DecodeCreated(payload []byte) (value ReturnValue, id uint32, err error) {
 	c := cursor{b: payload}
 	value = ReturnValue(c.vu64())
 	if c.err == nil {
-		if c.u8() > 0 {
+		n := c.u8()
+		if n > 0 {
 			id = c.vu32()
 		}
-		if value.Failed() && c.err != nil {
-			return value, 0, nil // nothing behind it
+		if value.Failed() && (c.err != nil || n != 1) {
+			return value, 0, nil
 		}
 	}
 	if c.err == nil && id == 0 && !value.Failed() {

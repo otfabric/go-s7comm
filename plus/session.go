@@ -104,8 +104,11 @@ type Session struct {
 	pending  *exchange
 	ways     [kindsOf]way
 	whyAlone [kindsOf]error // set when all of a kind are too large
-	// subscriptions are those that are in the CPU as far as this side knows, by id.
+	// subscriptions are those that are in the CPU as far as this side knows, by id: also
+	// those that were closed, until the CPU says that it deleted them. strays counts those
+	// that the CPU may have created without a usable id, which nobody can delete.
 	subscriptions map[uint32]*Subscription
+	strays        int
 }
 
 // exchange is a request that waits for its reply.
@@ -115,7 +118,10 @@ type exchange struct {
 	reply    chan wire.Response // has room for the one reply
 	// arrived, when set, gets the reply as soon as it is there, also when nobody waits
 	// for it any more, and before anything that comes behind it is looked at.
-	arrived   func(wire.Response)
+	arrived func(wire.Response)
+	// early, when set, gets each notification for an unknown subscription that comes before
+	// the reply, in the same way.
+	early     func(wire.Response)
 	abandoned bool // nobody waits any more; whoever receives the reply gives the turn back
 }
 
