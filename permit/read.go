@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/otfabric/go-s7comm/internal/marker"
@@ -48,6 +49,11 @@ func Read(fingerprint string, names []string, export ...project.Input) (*Permit,
 	asked := map[*project.DataBlock]bool{}
 	for _, name := range names {
 		b, steps, why := marker.Find(r.p, name)
+		if why == marker.NoBlock {
+			if parts, _ := marker.Split(name); r.instance(*parts[0].Name) {
+				why = anInstance
+			}
+		}
 		var way marker.Way
 		if why == "" {
 			if !asked[b] {
@@ -108,6 +114,9 @@ func Marker(block string, export ...project.Input) ([5]uint32, error) {
 	}
 	b := r.p.Block(block)
 	if b == nil {
+		if r.instance(block) {
+			return [5]uint32{}, fmt.Errorf("%w: the data block %s: %s", ErrNotWritable, marker.Quoted(block), anInstance)
+		}
 		return [5]uint32{}, fmt.Errorf("%w: the project has no data block %s", ErrNotWritable, marker.Quoted(block))
 	}
 	words, _, why := r.marker(b)
@@ -146,6 +155,18 @@ func (r *reader) sources() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+const anInstance = "it is an instance data block. Only values of global data blocks can be written"
+
+// instance reports whether a data block that the project does not have is an instance data
+// block. Package project leaves those out, and has their names among the issues. One that
+// was too long for that is not recognised.
+func (r *reader) instance(name string) bool {
+	text := marker.Fold("SW.Blocks.InstanceDB " + strconv.Quote(name))
+	return slices.ContainsFunc(r.p.Issues, func(i project.Issue) bool {
+		return i.Reason == project.ReasonLeftOut && marker.Fold(i.Text) == text
+	})
 }
 
 func refused(b *project.DataBlock, why string) error {

@@ -527,6 +527,22 @@ func TestPublicExports(t *testing.T) {
 	if want := map[string]int{"DB_AI": 12, "DB_DI": 51, "DB38151_Dy_SubTimeEventRTC": 0}; !maps.Equal(can, want) {
 		t.Errorf("values that can be written: %v, want %v", can, want)
 	}
-	// An instance data block is left out, and so it is no data block here.
-	refuses(t, []string{"DB_FB_Coveyor_0.x"}, in, "the project has no such data block")
+	refuses(t, []string{"DB_FB_Coveyor_0.x"}, in, "DB_FB_Coveyor_0.x: it is an instance data block")
+}
+
+// An instance data block is left out by the reader, which says so: the reason is that one,
+// and for every other name it is that there is none.
+func TestInstanceDataBlock(t *testing.T) {
+	long := strings.Repeat("x", 100) // the reader cuts it, so nobody can tell
+	in := append(line(t), project.Input{Name: "i.xml", Data: []byte(`<Document>
+<SW.Blocks.InstanceDB ID="1"><AttributeList><Name>` + long + `</Name></AttributeList></SW.Blocks.InstanceDB>
+<SW.Blocks.InstanceDB ID="2"><AttributeList><Name>Pump_DB</Name></AttributeList></SW.Blocks.InstanceDB>
+<SW.Blocks.FB ID="3"><AttributeList><Name>Pump</Name></AttributeList></SW.Blocks.FB></Document>`)})
+	const instance, none = "it is an instance data block. Only values of global data blocks can be written", "the project has no such data block"
+	for name, want := range map[string]string{"Pump_DB": instance, "pump_db": instance, "Pump": none, "Pump_D": none, long: none} {
+		refuses(t, []string{"Mixer.Speed", name + ".Speed"}, in, name+".Speed: "+want)
+		if words, err := permit.Marker(name, in...); words != [5]uint32{} || !errors.Is(err, permit.ErrNotWritable) || strings.HasSuffix(err.Error(), "the data block "+name+": "+instance) != (want == instance) {
+			t.Errorf("%s: %x, %v", name, words, err)
+		}
+	}
 }
