@@ -785,6 +785,11 @@ func (x *xmlReader) mainAttribute(m *Member, a xml.Attr) error {
 			return nil
 		}
 	}
+	if unclear(a.Name.Local, a.Value) {
+		if err := x.note(ReasonAttribute, cut(a.Name.Local)+" := "+quote(cut(a.Value))); err != nil {
+			return err
+		}
+	}
 	return x.addAttribute(&m.Attributes, a.Name.Local, a.Value)
 }
 
@@ -815,6 +820,9 @@ var restricting = map[string]bool{
 	"externalaccessible": true, "externalvisible": true, "externalwritable": true,
 	"userreadonly": true, "hmireadonly": true, "codereadonly": true,
 }
+
+// unclear reports whether a member says neither that it is restricted nor that it is not.
+func unclear(name, value string) bool { return restricting[fold(name)] && !textBoolean.valid(value) }
 
 // leftOut reports the restrictions among attributes that the model has no place for:
 // those of one element of an array, and those of a member of a type where the type is
@@ -851,7 +859,7 @@ func (x *xmlReader) memberAttribute(m *Member, e xml.StartElement) error {
 	if err != nil {
 		return err
 	}
-	if is := grammar[e.Name.Local].text; is.valid(text) {
+	if is := grammar[e.Name.Local].text; is.valid(text) && !unclear(name, text) {
 		text = is.canonical(text)
 	} else if err := x.note(ReasonAttribute, cut(e.Name.Local)+" "+cut(name)+" := "+quote(cut(text))); err != nil {
 		return err

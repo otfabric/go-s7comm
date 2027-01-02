@@ -189,7 +189,11 @@ func TestGrammarIsRead(t *testing.T) {
 		t.Errorf("%d documents", seen)
 	}
 	for _, name := range schemaMemberAttributes {
-		got, err := readSections(t, around("", `<StringAttribute Name="`+name+`">q</StringAttribute>`))
+		value := "q"
+		if restricting[fold(name)] { // another word is an issue: TestUnclearSetting in package permit
+			value = "true"
+		}
+		got, err := readSections(t, around("", `<StringAttribute Name="`+name+`">`+value+`</StringAttribute>`))
 		switch {
 		case name == "At" && !errors.Is(err, ErrSyntax), name != "At" && err != nil:
 			t.Errorf("%s: %v", name, err)

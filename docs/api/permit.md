@@ -20,6 +20,7 @@ The rules are those of ADR 0004, and package gen has the same ones from the same
   - nothing in the project restricts it, or anything it lies in;
   - the export has ProgrammingLanguage "DB" for the data block. Every other word, and none, can be one of a safety program;
   - nothing in the data block or in a type of it was not understood, no other file says something else of it, and each list of the members of a type is that of the type;
+  - each restriction in it, also of another value, is true or false and no other word;
   - neither the data block nor a type of it has a Namespace: what its names are in the controller is not known then;
   - the data block has a number, and says whether its access is optimized;
   - the data block has the member BindingMarker with the right start values.
@@ -196,6 +197,34 @@ func (m Member) Dimensions() []project.Dimension
 ```
 
 Dimensions returns the limits of each index of an array, and nil for what is none. Text is always empty.
+
+#### func (Member) ExternalAccessible
+
+```go
+func (m Member) ExternalAccessible() bool
+```
+
+ExternalAccessible, ExternalVisible and ExternalWritable are what the export says of the member itself: accessible from HMI, OPC UA and Web API, visible in HMI engineering, and writable from there. An export that says nothing counts as true, as everywhere in this module: TIA Portal is taken to leave out what is the default.
+
+Nothing is worked out from what the member lies in. A member can say true in a structure, in an array or in a use of a type that says false, and then Read permits no value in it. The members of a type say the same in each use of it. Nor is one of the three worked out from the others. All are false for the zero Member.
+
+There is none for UserReadOnly, HmiReadOnly and CodeReadOnly. Read permits nothing that has one, and what a controller reports of them is not known.
+
+#### func (Member) ExternalVisible
+
+```go
+func (m Member) ExternalVisible() bool
+```
+
+ExternalVisible is described at ExternalAccessible.
+
+#### func (Member) ExternalWritable
+
+```go
+func (m Member) ExternalWritable() bool
+```
+
+ExternalWritable is described at ExternalAccessible.
 
 #### func (Member) Kind
 

@@ -57,6 +57,14 @@ func restricted(as []project.Attribute, keywords []string) string {
 	return ""
 }
 
+// Free reports whether a list of attributes has no restriction of this name. TIA Portal
+// does not write one that is as it is by default, and that is free.
+func Free(as []project.Attribute, name string) bool {
+	return !slices.ContainsFunc(as, func(a project.Attribute) bool {
+		return Fold(a.Name) == Fold(name) && Fold(a.Value) != restrictions[Fold(name)]
+	})
+}
+
 // unclassified says why a data block may belong to a safety program. An export in XML
 // has its language, which begins with F_ for a block of such a program (TIA Portal
 // Openness, "Exporting failsafe blocks"). A source file has none. That is no permission:

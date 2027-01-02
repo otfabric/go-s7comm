@@ -195,6 +195,28 @@ func (m Member) Length() int { return m.decl().Type.Length }
 // is always empty.
 func (m Member) Dimensions() []project.Dimension { return slices.Clone(m.decl().Type.Dimensions) }
 
+// ExternalAccessible, ExternalVisible and ExternalWritable are what the export says of the
+// member itself: accessible from HMI, OPC UA and Web API, visible in HMI engineering, and
+// writable from there. An export that says nothing counts as true, as everywhere in this
+// module: TIA Portal is taken to leave out what is the default.
+//
+// Nothing is worked out from what the member lies in. A member can say true in a structure,
+// in an array or in a use of a type that says false, and then Read permits no value in it.
+// The members of a type say the same in each use of it. Nor is one of the three worked out
+// from the others. All are false for the zero Member.
+//
+// There is none for UserReadOnly, HmiReadOnly and CodeReadOnly. Read permits nothing that
+// has one, and what a controller reports of them is not known.
+func (m Member) ExternalAccessible() bool { return m.free("ExternalAccessible") }
+
+// ExternalVisible is described at ExternalAccessible.
+func (m Member) ExternalVisible() bool { return m.free("ExternalVisible") }
+
+// ExternalWritable is described at ExternalAccessible.
+func (m Member) ExternalWritable() bool { return m.free("ExternalWritable") }
+
+func (m Member) free(name string) bool { return m.m != nil && marker.Free(m.m.Attributes, name) }
+
 // Members yields the members of a structure or a PLC data type in the order of the
 // declaration, and nothing for the other kinds.
 func (m Member) Members() iter.Seq[Member] {

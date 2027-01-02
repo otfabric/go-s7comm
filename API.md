@@ -1374,7 +1374,7 @@ p, err := permit.Read(fingerprint, []string{"Mixer.Speed", "Mixer.Valve[1].Open"
 | `(*Permit).Values()`, `.Blocks()` | The values, and the data blocks that have them, sorted by name |
 | `Value` | `Name`, `Block`, `Place`, `Type`, and `Way`: the members and indexes that lead to it |
 | `Block` | `Name`, `Number`, `Optimized`, `Marker`, and `Members` |
-| `Member` | `Name`, `Kind`, `Type`, `Length`, `Dimensions`, and `Members` of a structure. A type is there once: compare each `Member` once, because types can use each other more often than anybody can count |
+| `Member` | `Name`, `Kind`, `Type`, `Length`, `Dimensions`, and `Members` of a structure. `ExternalAccessible`, `ExternalVisible` and `ExternalWritable` are what the export says of the member itself, true when it says nothing; what a structure or a type around it says is not worked in. A type is there once: compare each `Member` once, because types can use each other more often than anybody can count |
 
 A `Permit` has no exported field, and nothing fills one in but `Read`. Its zero value and nil permit nothing. Its methods do not change it, and several goroutines can use it. A package that keeps one that its caller has too has to keep a copy (`own := *p`): Go lets the caller put another `Permit` over it (`*p = *q`).
 

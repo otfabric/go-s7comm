@@ -95,6 +95,7 @@ Package `permit`:
 - **The fingerprint and the list protect only when they are in the source of the program.** Read from a configuration, or taken from the error, they protect nothing, and the package cannot tell.
 - **The marker is made against accidents.** It is no signature, it identifies no controller, and a download can keep the old one, as for [generated code](#generated-code). So can a person who does not renew it.
 - **A data block with something in it that is not understood is refused as a whole,** also for its other values: one with an `IEC_TIMER`, `TON_TIME`, `IEC_COUNTER` or `Variant`, for example. So is one with a named value type, because the reader knows those from source files only.
+- **An `ExternalAccessible`, `ExternalVisible` or `ExternalWritable` that is not in the export counts as true.** TIA Portal is taken to leave out what is the default. No text of Siemens that says so is recorded in this repository, and the exports in it write all three for each member, so they do not show it.
 - **Names and types say nothing about meaning.** A speed that is in percent now has the same name and type.
 
 ## Simulated controller

@@ -14,6 +14,7 @@ A new package, `permit`, decides from an export of TIA Portal which values a pro
   - `permit.Marker` gives the start values for the member `BindingMarker` that such a data block needs. It is not the `LayoutMarker` of generated writes, and a data block can have both.
   - **Every file has to be an export in XML,** also those with the types. Source files are refused.
   - The fingerprint and the list of names belong in the source of the program: see [API.md](API.md#permit).
+  - `permit.Member` has `ExternalAccessible`, `ExternalVisible` and `ExternalWritable`, as the export says them of the member itself.
 - `project.ReasonOtherType`, for an issue: the use of a type lists other members than the type has.
 
 Everything here is offline. Nothing in this release was validated with a physical Siemens controller. The marker is made against accidents, and is no signature. [LIMITATIONS.md](LIMITATIONS.md#permissions-to-write-by-name) has what the package cannot see.
@@ -29,6 +30,7 @@ Everything here is offline. Nothing in this release was validated with a physica
 
 - **`project` compares the members that a use of a type lists in an XML export with the type.** When the names, types, dimensions, order or number of them differ, one of the two files is older, and a restriction can be missing. That is an issue now (`ReasonOtherType`), in `Project.Issues`. So are members listed for what is no PLC data type. Reading goes on; `gen` refuses to write to such a data block. All 24 lists in the exports of real projects in this repository agree with their types.
   - Who notices: a program that takes an empty `Project.Issues` as a condition, and one that generates writes from files that do not belong together.
+- **A restriction in an XML export that is neither true nor false is an issue,** wherever it stands, such as `ExternalWritable="maybe"`. Before it was one only as a `BooleanAttribute`. The value itself was refused for writes, and now the whole data block is, because one that nobody understands can mean more.
 - **`gen` refuses `BindingMarker` as a value to write,** in any spelling, as it refuses `LayoutMarker`. This is a direct member of the data block with that name, which is the marker for writes by name from now on.
 - The rules of `gen` for values to write moved to an internal package, which `permit` uses as well. But for that name and what is above, the code that `gen` writes, its errors and its markers are the same: kept code, tests and some 117,000 answers from before and after were compared, for files that agree with each other.
 
