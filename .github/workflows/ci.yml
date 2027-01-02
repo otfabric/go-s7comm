@@ -53,7 +53,7 @@ jobs:
       go-versions: '["1.26", "1.27"]'
     secrets: inherit
 
-  # TEST-011: the kept generated code is what package gen writes.
+  # TEST-011: the kept generated code is what package gen and plus/gen write.
   generate-check:
     name: Generated code
     runs-on: ubuntu-latest

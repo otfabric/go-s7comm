@@ -454,8 +454,9 @@ func noOtherConnection(t *testing.T, l net.Listener) {
 	_, _ = own.Close(), next.Close()
 }
 
-// Nothing but go-cotp and the standard library is under this module: no classic S7comm
-// to fall back to, and go get needs neither a replace nor the root module.
+// Nothing but go-cotp and the standard library is under this package: no classic S7comm to
+// fall back to. Package gen needs the root module too, for package project (ADR 0006), and a
+// test there has its imports.
 func TestDependencies(t *testing.T) {
 	// No package that connects by itself is in this list, other than net and crypto/tls.
 	want := []string{
@@ -503,7 +504,9 @@ func TestDependencies(t *testing.T) {
 	}
 	mod, err := os.ReadFile("go.mod")
 	must(err)
-	if text := string(mod); strings.Contains(text, "replace") || strings.Count(text, "github.com/otfabric/go-s7comm") != 1 {
+	// The module itself, and a released version of the root module.
+	root := regexp.MustCompile(`(?m)^\s*(?:require )?github\.com/otfabric/go-s7comm v\d+\.\d+\.\d+$`)
+	if text := string(mod); strings.Contains(text, "replace") || strings.Count(text, "github.com/otfabric/go-s7comm") != 1+len(root.FindAllString(text, -1)) {
 		t.Errorf("go.mod:\n%s", text)
 	}
 }

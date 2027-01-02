@@ -39,7 +39,7 @@ The arrows follow the import graph (`go list -f '{{.Imports}}' ./...`).
 - **`internal/capture`** reads the recorded captures in `testdata/captures` for the tests of `wire`, `client` and `server`; no library package imports it.
 - **`interop`** carries the build tag `interop` and is excluded from normal builds. It uses `client`, `model` and `wire` through their public API.
 
-Module [plus](plus/README.md) (`github.com/otfabric/go-s7comm/plus`, S7commPlus) has its own `go.mod`. It imports go-cotp and nothing of this module, and nothing here imports it. TLS records are the data of its COTP units: `crypto/tls` runs over the go-cotp connection, not under it.
+Module [plus](plus/README.md) (`github.com/otfabric/go-s7comm/plus`, S7commPlus) has its own `go.mod`. Package `plus` imports go-cotp and nothing of this module. Package `plus/gen`, which writes code from a project, imports `project`, so the module needs a released version of this one ([ADR 0006](docs/adr/0006-s7commplus-writes.md)). Nothing here imports `plus`. The code that `plus/gen` writes uses `plus/typed`, which imports `plus` only. TLS records are the data of its COTP units: `crypto/tls` runs over the go-cotp connection, not under it.
 
 The root package holds documentation only. Applications import the subpackages.
 
