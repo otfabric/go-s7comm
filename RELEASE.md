@@ -2,7 +2,7 @@
 
 ## v0.34.0
 
-**Date:** not released
+**Date:** 2027-01-02
 **Previous release:** v0.33.0
 
 An authorization of a generated write is for now, and does not wait for ever. Programs that write one value from several goroutines, or that have many writes waiting, can notice.
