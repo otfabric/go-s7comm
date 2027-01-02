@@ -219,13 +219,13 @@ type StartValue struct {
 type Reason string
 
 const (
-	ReasonLeftOut     Reason = "left-out"     // a part of the source that is no data block and no structure
+	ReasonLeftOut     Reason = "left-out"     // a part of the source that is no data block and no structure; in a block or type also one that has its name
 	ReasonMissingType Reason = "missing-type" // no source defines the type
 	ReasonSystemType  Reason = "system-type"  // the type belongs to the controller
 	ReasonConstant    Reason = "constant"     // a limit or length is a constant, whose value the sources do not have as a number
 	ReasonAttribute   Reason = "attribute"    // an attribute or a value of one that is not known here
 	ReasonStart       Reason = "start"        // a start value without a single variable that it is for
-	ReasonNumber      Reason = "number"       // several blocks have the number
+	ReasonNumber      Reason = "number"       // several blocks have the number, also one that was left out
 	ReasonAddress     Reason = "address"      // a tag without an address, or with one that is not understood or does not fit its type
 	ReasonProtected   Reason = "protected"    // the block has know-how protection: the source can lack members
 

@@ -65,6 +65,9 @@ func (r *reader) resolve() error {
 			}
 		}
 	}
+	if err := r.contradictions(); err != nil {
+		return err
+	}
 	order := make(map[string]int, len(p.Sources))
 	for i, s := range p.Sources {
 		order[s.Name] = i

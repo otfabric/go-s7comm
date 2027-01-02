@@ -309,7 +309,6 @@ func (x *xmlReader) object(e xml.StartElement) error {
 	if err := x.part(); err != nil {
 		return err
 	}
-	name := ""
 	switch e.Name.Local {
 	case "SW.Blocks.GlobalDB":
 		b, err := x.block(e, pos)
@@ -337,19 +336,50 @@ func (x *xmlReader) object(e xml.StartElement) error {
 		}
 		return err
 	}
+	return x.leaveObject(e, pos)
+}
+
+// leaveObject leaves out an object, and keeps its name and number: it can be the same thing
+// as one that is read.
+func (x *xmlReader) leaveObject(e xml.StartElement, pos Position) error {
+	l := leftOut{pos: pos, kind: cut(e.Name.Local)}
+	names, numbers := 0, 0
 	err := x.within("AttributeList", func(a xml.StartElement) error {
-		if a.Name.Local != "Name" {
-			return x.leave()
+		switch a.Name.Local {
+		case "Name":
+			names++
+			return x.name(e.Name.Local, &l.name)
+		case "Number":
+			numbers++
+			text, err := x.text()
+			if n, ok := number(text); ok && n != 0 {
+				l.number = n
+			} else {
+				l.number = anyNumber
+			}
+			return err
 		}
-		return x.name(e.Name.Local, &name)
+		return x.leave()
 	})
 	if err != nil {
 		return err
 	}
-	if strings.HasPrefix(e.Name.Local, "SW.Types.") {
-		x.lose(name)
+	text := l.kind + " " + strconv.Quote(cut(l.name))
+	if names > 1 { // which of them counts is not known
+		l.name = ""
 	}
-	return x.issueAt(pos, "", ReasonLeftOut, cut(e.Name.Local)+" "+strconv.Quote(cut(name)))
+	if numbers > 1 {
+		l.number = anyNumber
+	}
+	if codeBlocks[e.Name.Local] {
+		l.number = 0
+	}
+	if strings.HasPrefix(e.Name.Local, "SW.Types.") {
+		x.lose(pos, l.kind, l.name)
+	} else {
+		x.left = append(x.left, l)
+	}
+	return x.issueAt(pos, "", ReasonLeftOut, text)
 }
 
 // issuesIn says what the issues are in: the name comes after the members.
