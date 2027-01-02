@@ -99,8 +99,99 @@ func TestReadDescribesOnce(t *testing.T) {
 	if got, want := outcomes(results), strings.Repeat("int16 1; ", 4)+"(the CPU refused GetMultiVariables with return value 0xC1D1D08002D0FFC3 (code -61))"; err != nil || !strings.HasPrefix(got, want[:60]) || !strings.Contains(got, "(code -61)") {
 		t.Error(got, err)
 	}
-	if log, want := p.requests(), []string{"1.9.1 1.9.2 1.10.1 2.9.1 2.11.1", "8a0e0001", "1.1", "92000001", "92020001", "8a0e0002", "2.1"}; !slices.Equal(log, want) {
+	if log, want := p.requests(), []string{"1.9.1 1.9.2 1.10.1 2.9.1 2.11.1", "8a0e0001", "8a0e0002", "1.1 2.1", "92000001", "92020001"}; !slices.Equal(log, want) {
 		t.Errorf("requests %q, want %q", log, want)
+	}
+}
+
+// manyBlocks is a plant with n data blocks, each with a type of its own and the variable x.
+func manyBlocks(n int) (*plant, []string) {
+	p := &plant{names: map[byte]string{}, kinds: map[byte]uint32{}, types: map[uint32][]decl{}, values: map[string]string{}}
+	var names []string
+	for i := range byte(n) {
+		kind := uint32(typeOfBlock) + uint32(i)
+		p.names[i+1], p.kinds[i+1], p.types[kind] = fmt.Sprintf("D%d", i+1), kind, []decl{{name: "x", id: 9, typ: 5}}
+		p.values[fmt.Sprintf("%d.9", i+1)] = fmt.Sprintf("0007%04x", i+1)
+		names = append(names, fmt.Sprintf("D%d.x", i+1))
+	}
+	return p, names
+}
+
+// The types of the blocks are asked for together, 20 in a request. That takes nothing
+// from the check: each answer comes after the values, and each block has its own.
+func TestReadTypesOfBlocksTogether(t *testing.T) {
+	kinds := func(log []string) (sizes []int) {
+		for _, r := range log {
+			if strings.HasSuffix(r, ".1") {
+				sizes = append(sizes, len(strings.Fields(r)))
+			}
+		}
+		return sizes
+	}
+	tests := []struct {
+		name   string
+		blocks int
+		change func(p *plant)
+		sizes  []int
+		stale  map[int]string
+	}{
+		{"45 blocks", 45, func(*plant) {}, []int{20, 20, 5}, nil},
+		{"21 blocks", 21, func(*plant) {}, []int{20, 1}, nil},
+		{"one with another type", 3, func(p *plant) { p.kinds[2] = p.kinds[1] }, []int{3}, map[int]string{1: "type 0x92000001, and not 0x92000002"}},
+		{"one refused", 3, func(p *plant) { p.values["2.1"] = "!c181d1d0808ba3ffc3" }, []int{3}, map[int]string{1: "refused GetMultiVariables"}},
+		{"one not answered", 3, func(p *plant) { p.values["3.1"] = "" }, []int{3}, map[int]string{2: "neither a value nor an error"}},
+		{"one that is gone", 3, func(p *plant) { delete(p.names, 1) }, []int{2}, map[int]string{0: "refused Explore"}},
+		{"all refused together", 3, func(p *plant) {
+			p.reply = func(items []string) (string, bool) { return refused, len(items) == 3 && items[0] == "1.1" }
+		}, []int{3, 1, 1, 1}, nil},
+		{"one that spoils the reply", 3, func(p *plant) { p.values["2.1"] = "0017 00000001 00" }, []int{3, 1, 1, 1}, map[int]string{1: "unexpected S7commPlus data"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, names := manyBlocks(tt.blocks)
+			s, program := p.browsed(t)
+			v := variables(t, program, names...)
+			p.change(func() { tt.change(p) })
+			results, err := s.Read(t.Context(), v...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, r := range results {
+				if want := tt.stale[i]; want == "" && r.Value != int16(i+1) || want != "" && (r.Value != nil || !errors.Is(r.Err, ErrStale) || !strings.Contains(r.Err.Error(), want)) {
+					t.Errorf("%s: %s; want %q", names[i], outcomes(results[i:i+1]), want)
+				}
+			}
+			if got := kinds(p.requests()); !slices.Equal(got, tt.sizes) {
+				t.Errorf("requests with %v types, want %v", got, tt.sizes)
+			}
+		})
+	}
+
+	// The end of ctx in that request, and in one for a single block after it.
+	for _, at := range []string{"1.1 2.1 3.1", "2.1"} {
+		p, names := manyBlocks(3)
+		s, program := p.browsed(t)
+		v := variables(t, program, names...)
+		ctx, cancel := context.WithCancel(t.Context())
+		returned := make(chan struct{})
+		p.change(func() {
+			p.reply = func(items []string) (string, bool) {
+				return refused, at == "2.1" && len(items) == 3 && items[0] == "1.1"
+			}
+			p.answered = func(request, payload string) string {
+				if request == at {
+					cancel()
+					<-returned // the reply comes too late
+				}
+				return payload
+			}
+		})
+		results, err := s.Read(ctx, v...)
+		close(returned)
+		if results != nil || !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: %v, %v", at, results, err)
+		}
+		cancel()
 	}
 }
 
@@ -161,7 +252,7 @@ func TestReadRequestsOfARefusingCPU(t *testing.T) {
 	// The numbers in the README. The address of the second one is so long that
 	// two of them fit into a request, which is the worst.
 	short := variables(t, program, "D1.m0")[0]
-	long := &Variable{steps: slices.Repeat([]step{{member: Member{ID: 1 << 30}, index: 1 << 30, hasIndex: true}}, 32), form: short.form}
+	long := &Variable{steps: slices.Repeat([]step{{member: &Member{ID: 1 << 30}, index: 1 << 30, hasIndex: true}}, 32), form: short.form}
 	for _, tt := range []struct {
 		v    *Variable
 		want int
@@ -222,7 +313,7 @@ func TestReadLimits(t *testing.T) {
 	}
 	// A date takes 2 octets in a reply, and many more here.
 	dates, _ := arrayFormOf(9, 1<<18)
-	date := &Variable{steps: []step{{}}, form: dates}
+	date := &Variable{steps: []step{{member: &Member{}}}, form: dates}
 	if _, err := newReader(s, []*Variable{date, date}).batches(); err != nil || dates.kept != moment<<18 {
 		t.Error(dates.kept, err)
 	}
@@ -466,7 +557,10 @@ func TestReadWithoutAComparison(t *testing.T) {
 				v := variables(t, program, "D1.s.x", "D2.z")
 				p.change(func() {
 					p.answered = func(r, payload string) string {
-						if r == request {
+						switch {
+						case request == "1.1" && r == "1.1 2.1" && name == "a value": // for the first of the two
+							return "00 01 0007 0001 02 0012 92000002 00 00 05 00000000"
+						case r == request || request == "1.1" && r == "1.1 2.1": // the types of both are asked for at once
 							return reply(payload)
 						}
 						if r == "00000003" { // the other way to ask for a block
@@ -839,11 +933,21 @@ func TestReadCost(t *testing.T) {
 	nested.types[0x92020001] = []decl{{name: "b", id: 1, typ: 17, inner: 0x92020002}}
 	nested.types[0x92020002] = []decl{{name: "x", id: 1, typ: 5}}
 	nested.values["1.9.1.1"] = "00070001"
+	rows := oneBlock(decl{name: "whole", id: 9, typ: 5, dims: []Dimension{{0, 100}}}, decl{name: "refused", id: 10, typ: 5, dims: []Dimension{{0, 100}}},
+		decl{name: "at", id: 11, typ: dataTypeDTL, inner: typeDTL})
+	rows.types[typeDTL] = dtl()
+	rows.setMoment("1.11", dtlValues(2026, 10, 2, 6, 12, 34, 56, 0))
+	rows.values["1.9"], rows.values["1.10"] = "1007 64"+strings.Repeat("0001", 100), "!"+vlq(0x8020AB001992FF01, false)
+	for i := range 100 {
+		rows.values[fmt.Sprintf("1.10.%d", i)] = "00070001"
+	}
 	own, ownNames := many(false)
 	all, allNames := many(false)
 	all.together, all.level = true, levelReply(1)
 	same, sameNames := many(true)
 
+	// The array that is refused takes one for the whole, one for the access level, as
+	// nothing else is good, and five for its elements.
 	tests := map[string]struct {
 		p             *plant
 		names         []string
@@ -853,10 +957,13 @@ func TestReadCost(t *testing.T) {
 		"20 variables of one block":                    {ints(20), numbered(20), 1, 3},
 		"100 variables of one block":                   {ints(100), numbered(100), 5, 3},
 		"1 variable, two structures deep":              {nested, []string{"D1.a.b.x"}, 1, 5},
-		"1 variable of each of 20 blocks, one type":    {same, sameNames, 1, 41},
-		"1 variable of each of 20 blocks, own types":   {own, ownNames, 1, 60},
-		"1 variable of each of 20 blocks, together":    {all, allNames, 1, 22},
-		"100 variables of 20 blocks, five of each one": {own, slices.Repeat(ownNames, 5), 5, 60},
+		"1 DTL":                                        {rows, []string{"D1.at"}, 1, 4},
+		"1 whole array of 100 Int":                     {rows, []string{"D1.whole"}, 1, 3},
+		"1 array of 100 Int, when refused":             {rows, []string{"D1.refused"}, 7, 3},
+		"1 variable of each of 20 blocks, one type":    {same, sameNames, 1, 22},
+		"1 variable of each of 20 blocks, own types":   {own, ownNames, 1, 41},
+		"1 variable of each of 20 blocks, together":    {all, allNames, 1, 3},
+		"100 variables of 20 blocks, five of each one": {own, slices.Repeat(ownNames, 5), 5, 41},
 	}
 	// A round in which nothing comes, because every variable is refused, asks for the
 	// level too. That is one more request in each round, and there is nothing to check.
@@ -901,8 +1008,9 @@ func TestReadCost(t *testing.T) {
 	}
 }
 
-// A CPU may refuse a whole array and give its elements. Read says so and asks for
-// nothing in its place.
+// A CPU may refuse a whole array and give its elements. Read asks for these in its
+// place, once, and the result says so. When it refuses one of them, the array has no
+// value, and the error has both refusals.
 func TestReadWholeArrayRefused(t *testing.T) {
 	p := oneBlock(decl{name: "a", id: 9, typ: 5, dims: []Dimension{{0, 3}}})
 	p.values["1.9"] = "!" + vlq(0x8020AB001992FF01, false)
@@ -913,7 +1021,40 @@ func TestReadWholeArrayRefused(t *testing.T) {
 	if err != nil || !errors.As(results[0].Err, &refused) || refused.Return != 0x8020AB001992FF01 || results[0].Value != nil || results[1].Value != int16(5) {
 		t.Errorf("%s, %v", outcomes(results), err)
 	}
+	if log := p.requests(); !slices.Equal(log, append([]string{"1.9 1.9.1", "1.9.0 1.9.1 1.9.2"}, described...)) {
+		t.Errorf("%q", log)
+	}
+	if got := outcomes(results); results[0].Parts != 3 || results[1].Parts != 0 || !strings.Contains(got, `and by its elements: 2 of 3 parts have no value, the first: "D1.a[0]": `) {
+		t.Errorf("%d and %d parts, %s", results[0].Parts, results[1].Parts, got)
+	}
+
+	// They are asked for, and no result of their own.
+	if all, err := newReader(s, variables(t, program, "D1.a", "D1.a[1]")).read(t.Context()); err != nil || len(all) != 2 {
+		t.Errorf("%d results, %v", len(all), err)
+	}
+	p.requests()
+
+	// Only a refusal leads to them. A value that is not understood stays an error.
+	whole := p.values["1.9"]
+	p.change(func() { p.values["1.9"] = "00070005" })
+	results, err = s.Read(t.Context(), variables(t, program, "D1.a", "D1.a[1]")...)
+	if err != nil || !errors.Is(results[0].Err, ErrValue) || results[0].Parts != 0 || results[1].Value != int16(5) {
+		t.Errorf("%+v, %v", results, err)
+	}
 	if log := p.requests(); !slices.Equal(log, append([]string{"1.9 1.9.1"}, described...)) {
 		t.Errorf("%q", log)
+	}
+	p.change(func() { p.values["1.9"] = whole })
+
+	// With all of them there is a value of the same type, in every Read by the same way.
+	p.change(func() { p.values["1.9.0"], p.values["1.9.2"] = "00070004", "0007fffa" })
+	for range 2 {
+		results, err = s.Read(t.Context(), variables(t, program, "D1.a", "D1.a[1]")...)
+		if err != nil || outcomes(results) != "[]int16 [4 5 -6]; int16 5" || results[0].Parts != 3 || results[1].Parts != 0 {
+			t.Errorf("%+v, %v", results, err)
+		}
+		if log := p.requests(); !slices.Equal(log, append([]string{"1.9 1.9.1", "1.9.0 1.9.1 1.9.2"}, described...)) {
+			t.Errorf("%q", log)
+		}
 	}
 }

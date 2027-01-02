@@ -136,7 +136,7 @@ func TestReportHasNoNames(t *testing.T) {
 			}
 			roots := x509.NewCertPool()
 			roots.AddCert(tt.ca)
-			if _, err := Dial(t.Context(), address(), Config{RootCAs: roots}); err == nil || !strings.Contains(err.Error(), tt.secret) {
+			if _, err := Dial(t.Context(), address(), patient(Config{RootCAs: roots})); err == nil || !strings.Contains(err.Error(), tt.secret) {
 				t.Fatalf("%v; want an error with %q in it", err, tt.secret)
 			}
 			text := reported(t, 1, secrets, "-address", address(), "-ca", pemFile(t, tt.ca.Raw))

@@ -7,15 +7,32 @@ import (
 	"fmt"
 )
 
-// Address says where a value of a data block is. No offset is in it: a CPU
-// finds the value by the numbers that its types give.
+// Address says where a value is: in a data block, or in one of the areas. No offset
+// is in it: a CPU finds the value by the numbers that its types give.
 type Address struct {
-	// Block is the id of the data block.
+	// Block is the id of the data block or of the area.
 	Block uint32
 	// Path has the number of the member in the type of the block, that of the
 	// member in it, and so on. After an array comes the position of the element,
 	// and after an element that is a structure a 1.
 	Path []uint32
+}
+
+// The areas, from the inputs to the timers, and the sub-area that has their values.
+// That of a data block is refused for them: four public clients have this one, and the
+// README has the reports of CPUs that answered it.
+const (
+	firstArea   = 80
+	lastArea    = 84
+	idAreaValue = 3736
+)
+
+// subArea is the part of a block or of an area that has its values.
+func (a Address) subArea() uint32 {
+	if a.Block >= firstArea && a.Block <= lastArea {
+		return idAreaValue
+	}
+	return idActualValue
 }
 
 // numbers is the count of numbers in an address: the checksum, the block, how
@@ -26,7 +43,7 @@ func (a Address) append(b []byte) []byte {
 	b = append(b, 0) // no checksum of the symbol, so the CPU compares none
 	b = appendVLQ(b, a.Block)
 	b = appendVLQ(b, uint32(1+len(a.Path)))
-	b = appendVLQ(b, idActualValue)
+	b = appendVLQ(b, a.subArea())
 	for _, n := range a.Path {
 		b = appendVLQ(b, n)
 	}
@@ -192,7 +209,13 @@ func (c *cursor) itemValue() Value {
 // ReadTypeID returns the request for the id of the type of a data block. It
 // reads no value of the program.
 func ReadTypeID(seq uint16, session, block, integrity uint32) []byte {
-	return ReadValues(seq, session, integrity, Address{Block: block, Path: []uint32{lidTypeInfo}})
+	return ReadValues(seq, session, integrity, TypeIDAddress(block))
+}
+
+// TypeIDAddress is where the id of the type of a data block is, for a request for more
+// than one. s7commplus-python and S7CommPlusDriver ask for those of many blocks at once.
+func TypeIDAddress(block uint32) Address {
+	return Address{Block: block, Path: []uint32{lidTypeInfo}}
 }
 
 // DecodeTypeID reads the payload of the reply to ReadTypeID: the id, or the
@@ -202,7 +225,12 @@ func DecodeTypeID(payload []byte) (id uint32, refused ReturnValue, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	switch item := items[0]; {
+	return items[0].TypeID()
+}
+
+// TypeID reads the answer for a TypeIDAddress, as DecodeTypeID does.
+func (item Item) TypeID() (id uint32, refused ReturnValue, err error) {
+	switch {
 	case !item.Answered:
 		return 0, 0, fmt.Errorf("reply to GetMultiVariables: %w: neither a value nor an error", ErrMalformed)
 	case item.Refused != 0:

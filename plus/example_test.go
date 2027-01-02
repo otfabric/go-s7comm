@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"time"
 
 	"github.com/otfabric/go-s7comm/plus"
@@ -106,4 +107,31 @@ func printMembers(t *plus.Type, indent string) {
 		}
 		printMembers(m.Struct, indent+"  ")
 	}
+}
+
+// Read some variables again and again, until the program is interrupted, the
+// session ends, or the program of the CPU has changed.
+func ExampleSession_Poll() {
+	var session *plus.Session      // from plus.Dial
+	var variables []*plus.Variable // from Program.Variable
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	err := session.Poll(ctx, variables, plus.PollConfig{Interval: time.Second}, func(round plus.PollRound) error {
+		if round.Missed > 0 {
+			fmt.Println(round.Missed, "rounds left out: the interval is too short")
+		}
+		for i, r := range round.Results {
+			switch {
+			case errors.Is(r.Err, plus.ErrStale):
+				return r.Err // browse again, and take new variables
+			case r.Err != nil:
+				fmt.Printf("%s %s: %v\n", round.Began.Format(time.TimeOnly), variables[i].Name(), r.Err)
+			default:
+				fmt.Printf("%s %s = %v\n", round.Began.Format(time.TimeOnly), variables[i].Name(), r.Value)
+			}
+		}
+		return nil
+	})
+	log.Println("the polling ended:", err)
 }

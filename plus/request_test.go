@@ -30,7 +30,7 @@ func framesOf(f wire.Function, seq uint16, payload []byte, size int) [][]byte {
 	return wire.Frames(2, append(b, payload...), size)
 }
 
-// slow has limits that are not reached, on a slow machine either.
+// slow has a limit for closing too that is not reached, for a CPU that answers Close.
 func slow() Config {
 	cfg := pinned()
 	cfg.CloseTimeout = time.Minute

@@ -10,8 +10,8 @@ This module opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus, in Go.
 go get github.com/otfabric/go-s7comm/plus
 ```
 
-- **It only reads, in this version.** S7commPlus itself can do more: reading came first here. Login with your own password and writes of process values are [planned](../docs/ROADMAP.md#m2-s7commplus), each after a decision of its own. It opens a session over TLS, checks the certificate of the CPU, browses the names, types and settings of data blocks and tags, reads values of data blocks by their names, and reports the access level that the CPU advertises. No request that it can send writes a value, or starts, stops or loads anything ([how that is held](#what-is-held-by-tests)).
-- **It does not** [log in](#access), subscribe, read tags, or fall back to anything else when a session over TLS cannot be opened.
+- **It only reads, in this version.** S7commPlus itself can do more: reading came first here. Login with your own password and writes of process values are [planned](../docs/ROADMAP.md#m2-s7commplus), each after a decision of its own. It opens a session over TLS, checks the certificate of the CPU, browses the names, types and settings of data blocks and tags, reads values of data blocks and tags by their names, once or at an interval, and reports the access level that the CPU advertises. No request that it can send writes a value, or starts, stops or loads anything ([how that is held](#what-is-held-by-tests)).
+- **It does not** [log in](#access), subscribe, or fall back to anything else when a session over TLS cannot be opened.
 - **What it rests on.** Siemens has published no specification of S7commPlus. We know of no public recording of a whole TLS session of a CPU, and the public implementations go back largely to one origin. [Every feature with its evidence, and what is missing](../docs/FEATURE-STATUS.md#module-plus-s7commplus), has recorded replies, the simulator and real controllers in columns of their own; [What this rests on](#what-this-rests-on) goes through the parts.
 - **Do you have a CPU to try it with?** Tell us what happened: [Reports from a controller](#reports-from-a-controller).
 - **Versions.** Before v1.0.0, a new minor version may change the API, and its notes say so.
@@ -175,7 +175,7 @@ if err != nil {
 value, err := plus.Value[float32](results[0]) // each has a value or an error of its own
 ```
 
-`Program.Variable` finds a variable by its name: the data block, and the members with points between them. An element of an array has its indices in brackets, with a comma between them, as the program declares them: `Motor.matrix[1,-2]`. A name with a point or an opening bracket in it has to be in quotation marks. Upper and lower case count. A `Variable` does not change, and may be used again.
+`Program.Variable` finds a variable by its name: the data block, and the members with points between them. A tag of a PLC tag table has the name of its area in place of a data block: `inputs.Start`, `outputs.Lamp`, `bit memory.Alarm`. When a data block has such a name, the name means the data block, and the tags of that area cannot be read: give the block another name. An element of an array has its indices in brackets, with a comma between them, as the program declares them: `Motor.matrix[1,-2]`. A name with a point or an opening bracket in it has to be in quotation marks. Upper and lower case count. A `Variable` does not change, and may be used again.
 
 `Session.Read` reads any number of them and gives a `Result` for each. What the CPU refuses, and what is not understood, has an error there and does not take the others with it. If a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. When no value is good and the CPU refused at least one variable, there is one more request, for the [access level](#access).
 
@@ -194,21 +194,49 @@ value, err := plus.Value[float32](results[0]) // each has a value or an error of
 | WChar; WString | `rune`; `string` in UTF-8. A character above U+D7FF is refused, as Siemens allows none |
 | S5Time, Time, LTime, Time_Of_Day, LTime_Of_Day | `time.Duration` |
 | Date, Date_And_Time, LDT | `time.Time`, in UTC: the CPU sends no time zone |
-| Array of one dimension, as a whole | A slice, when the elements take up to four octets each and have a fixed width: Byte, Word, DWord, Int, UInt, SInt, USInt, Real, Char, WChar, Date, S5Time and the types of the system that are like them. A CPU may refuse it: [the evidence](#whole-arrays) is for DWord, Real and Int. Then read its elements by name |
+| `DTL` | `time.Time`, in UTC. The day of the week is not looked at. [By its parts](#structures-dtl-and-arrays) |
+| Structure, user-defined type | `plus.Structure`: the names and values of the members, in the order of the program. [By its parts](#structures-dtl-and-arrays) |
+| Array | A slice of the type of its elements, and a slice of slices when it has more dimensions: `[]int16`, `[][]bool`, `[]plus.Structure`. Some with one address, most [by their parts](#structures-dtl-and-arrays) |
 
 These give `ErrUnsupported`:
 
-- **Tags of areas**: inputs, outputs, bit memory, counters and timers.
-- **As a whole**: a data block, a structure, a `DTL`, an array of more than one dimension, and arrays of Bool, String, WString, Date_And_Time, LReal, LWord, LDT, and of the types that come as numbers of variable length (DInt, UDInt, LInt, ULInt, Time, LTime, Time_Of_Day, LTime_Of_Day). Read their members and elements by name.
-- **Types**: Pointer, Any, Variant, `Remote`, and parameters such as Timer, Counter or Block_DB.
+- **Counters and timers**: the two areas with their tags. S7CommPlusDriver names both as not done yet, and we found no source that says how their values travel.
+- **As a whole**: a data block, and an area. Read their members by name.
+- **Types**: Pointer, Any, Variant, `Remote`, and parameters such as Timer, Counter or Block_DB. Also a structure with a member of such a type: read its other members by name.
+- **Names with a quotation mark in them**, which `Program.Variable` does not take, and a structure with such a member: read its other members by name.
 
 **No value is converted from another type.** The type of the value in the reply has to be the one that belongs to the data type, an array must have the declared number of elements, a text its declared length, and what is no value of the type, such as a Bool of 2 or a month 13, is an `ErrValue`.
+
+#### Structures, DTL and arrays
+
+```go
+axis, err := program.Variable("Motor.axis[2]")
+// ...
+value, err := plus.Value[plus.Structure](results[0])
+if err != nil {
+	return err
+}
+speed, err := plus.Value[float32](value.Member("speed"))
+```
+
+One address gives a whole array of one dimension whose elements have a fixed width of up to four octets: Byte, Word, DWord, Int, UInt, SInt, USInt, Real, Char, WChar, Date, S5Time and the types of the system that are like them. [The evidence](#whole-arrays) is for DWord, Real and Int.
+
+**A structure, a `DTL` and every other array are read by their parts.** We have no good evidence of how a CPU sends them as a whole. So `Read` asks for each member and each element with an address of its own, and puts the values together. `Variable.Parts` has the parts.
+
+- **The parts are not of one moment.** A `DTL` that changes while it is read may be a time that never was, and a structure may have old and new values in it. The eight numbers of a `DTL` go in one request when they fit, which makes that less likely and does not exclude it. If the values belong together, let the program of the PLC copy them, with a number that it changes before and after.
+- **The cost** is a request for each 20 parts, or more when the addresses are long. A variable has 4,096 parts at most. More is an `ErrLimit`: name an element or a member then.
+- **All or nothing.** When one part has no value, the variable has none, and its error has the reason of each missing part. Read the parts themselves, `session.Read(ctx, v.Parts()...)`, to get an outcome for each.
+- **The check** is that of every variable, for each part. A structure that has more or fewer members than `Browse` found gives `ErrStale`.
+
+**When the CPU refuses an array as a whole,** `Read` asks for its elements, once, in the same call. `Result.Parts` is then the number of elements, and 0 when the CPU gave the array with one address. For a structure it counts every address, those elements included. The next `Read` asks for the whole again: name the elements to save that request.
+
+The refusal stands, and no element is asked for, in two cases. When no value in the call is good, `Read` asks for the access level first, and stops there at `AccessNone`. When a value is good, the CPU gives something at its level, whatever that is: then the level is not asked for, and the elements are. And when there are too many elements, the error says so.
 
 #### When the program of the CPU changes
 
 A variable is asked for by numbers that `Browse` found. After a download, a number may belong to another member. `Read` makes a **best-effort consistency check** against that:
 
-1. After the values, it asks the CPU again for the name and the type of each data block, and for each type on the way to a variable. That is two requests for a block and one for a type, in every `Read`. A CPU that gives the blocks or the types [only together](#one-type-or-all-of-them) is asked for all of them, in one request each, and by its id for what is missing there.
+1. After the values, it asks the CPU again for the name of each data block, then for the ids of their types, and then for each type on the way to a variable. That is one request for each name, one for the ids of up to 20 blocks, and one for each type, in every `Read`. An area has no name and no type that could be another one, so only its type is asked for. A CPU that gives the blocks or the types [only together](#one-type-or-all-of-them) is asked for all of them, in one request each, and by its id for what is missing there.
 2. It compares the name of the block and the id of its type; and of each member on the way its name, number, data type, declared length, dimensions, and the id of the type of a structure.
 3. A value whose description differs, is refused or missing, or is not understood, is dropped, with `ErrStale`. Then browse again. When `ctx` or the session ends before the check is over, `Read` fails and gives no values.
 
@@ -225,16 +253,25 @@ The protocol has a checksum of the symbol for this, in every address. This modul
 
 ### Polling
 
-There is no function for it: a loop around `Read` in the application is short, and what else a function would have to decide, only the application knows. [example_poll_test.go](example_poll_test.go) has such a loop, `poll`, to copy and to change. It is tested here, on virtual time ([poll_test.go](poll_test.go)). What it does:
+```go
+err := session.Poll(ctx, variables, plus.PollConfig{Interval: time.Second}, func(round plus.PollRound) error {
+	for i, r := range round.Results {
+		fmt.Println(round.Began, variables[i].Name(), r.Value, r.Err)
+	}
+	return nil // or an error, which ends it
+})
+```
 
-- **A round is one `Read`,** with its time and an outcome for each variable. There is one round at a time.
-- **No burst.** When a round and what is done with it take longer than the interval, the rounds that were due meanwhile are left out and counted, and not made up for. So a slow application makes the polling slower. Results do not pile up, since nothing is kept but the round that is worked on.
-- **It ends** with the context, with the session, or when the application says so. When `Read` gives an error and outcomes, the application gets the outcomes first, so that an `ErrStale` in them is not lost. It does not open a session or browse again. After `ErrStale`, the application decides.
-- **A round has a time limit.** A CPU that does not answer would hold it for as long as the connection lasts. After the limit the session is still open, and the next request waits for the late reply.
+`Session.Poll` reads the variables at an interval, the first time at once, and calls the function with each round. It is tested on virtual time ([poll_test.go](poll_test.go)).
+
+- **A round is one `Read`,** with its time and an outcome for each variable, whether a value changed or not. There is one round at a time. `Poll` starts no goroutine: the function runs between two rounds.
+- **No burst.** When a round and what is done with it take longer than the interval, the rounds that were due meanwhile are left out and counted, up to 2,147,483,647, and not made up for. So a slow application makes the polling slower. Results do not pile up, since nothing is kept but the round that is worked on.
+- **It ends** with the context, with the session, or when the function returns an error. When `Read` gives an error and outcomes, the function gets the outcomes first, so that an `ErrStale` in them is not lost. `Poll` does not open a session or browse again. After `ErrStale`, the application decides.
+- **A round has a time limit,** `PollConfig.RoundTimeout`, 10 s when it is 0. A CPU that does not answer would hold it for as long as the connection lasts. After the limit the session is still open, and the next request waits for the late reply. The exception is a CPU that does not even take the request: if that is still being written 0.1 s after the limit, the session ends, [as in `Browse`](#how-long-it-takes), and the error matches `ErrDisconnected` too. Look at `Session.Err`.
 
 **It is no subscription.** A value that changes and changes back between two rounds is not seen (`TestPollLimitationChangeBetweenRounds`). And each round has the [limits of `Read`](#when-the-program-of-the-cpu-changes), the best-effort check included: repeating it makes them no smaller (`TestPollLimitationChangedBackInARound`).
 
-**What a round costs.** The check is most of it: two requests for each data block and one for each type on the way, in every round, one after the other. `TestReadCost` counts them against the CPU that the tests imitate:
+**What a round costs.** The check is most of it: one request for each data block, one for the types of up to 20 of them, and one for each type on the way, in every round, one after the other. `TestReadCost` counts them against the CPU that the tests imitate:
 
 | Variables | Requests for values | Requests of the check | Together |
 |---|---|---|---|
@@ -242,19 +279,30 @@ There is no function for it: a loop around `Read` in the application is short, a
 | 20 of one block | 1 | 3 | 4 |
 | 100 of one block | 5 | 3 | 8 |
 | 1, two structures deep | 1 | 5 | 6 |
-| 1 of each of 20 blocks, all of one type | 1 | 41 | 42 |
-| 1 of each of 20 blocks, each with a type of its own | 1 | 60 | 61 |
-| 5 of each of these 20 blocks | 5 | 60 | 65 |
-| 1 of each of 20 blocks, each with a type of its own, from a CPU that gives [blocks and types only together](#one-type-or-all-of-them) | 1 | 22 | 23 |
+| 1 `DTL` | 1 | 4 | 5 |
+| 1 array of 100 Int, with one address | 1 | 3 | 4 |
+| 1 array of 100 Int that the CPU refuses as a whole, and no other | 6, and 1 for the access level | 3 | 10 |
+| 1 of each of 20 blocks, all of one type | 1 | 22 | 23 |
+| 1 of each of 20 blocks, each with a type of its own | 1 | 41 | 42 |
+| 5 of each of these 20 blocks | 5 | 41 | 46 |
+| 1 of each of 20 blocks, each with a type of its own, from a CPU that gives [blocks and types only together](#one-type-or-all-of-them) | 1 | 3 | 4 |
 | 1 that the CPU refuses, and no other | 1 | 0, and 1 for the access level | 2 |
 
 **From a CPU that gives its types only together, every round takes all types of the program,** whatever is polled: fewer requests, and much longer replies. For such a CPU take a long interval, or do not poll.
 
-The last row is for each round in which no value is good and something is refused: `Read` then asks for the access level again. When several variables are refused as a whole, it also asks for each of them by itself. So stop polling variables that are always refused.
+The last row, and the one with an array that is refused, are for each round in which no value is good and something is refused: `Read` then asks for the access level again. When several variables are refused as a whole, it also asks for each of them by itself. So stop polling variables that are always refused.
 
 The reply for a type has all its members, also when one of them is polled. In the recorded replies that is 30 to 82 octets for a member, so about 30 to 80 KiB in each round for a block with 1,000 members.
 
-So take variables from few blocks, and small ones where the project can still be changed. **How often a CPU can be asked is not known here:** no source says it, and nothing was measured with a CPU. The example begins with one second. Look at how long a round takes, and choose an interval that is much longer. Whoever runs the plant decides whether a CPU in production may be polled at all.
+**What was looked at to make a round cheaper.** Up to v0.1.2 the type of each block took a request of its own. Now 20 go in one, as [two CPUs over TLS are reported to answer](https://github.com/gijzelaerr/s7commplus-python/pull/345), and as S7CommPlusDriver asks for them. That takes nothing from the check: the answers still come after the values. These would save more, and are not done:
+
+- *Asking for the types in the request for the values,* or checking in some rounds only. Then a change in between would not be seen.
+- *The times of the last change and the last load* of a block in place of its types ([not settled](#not-settled)). Nothing shows that they change when only a user-defined type does, and some blocks are reported to have none.
+- *The checksum of the symbol* in the address ([not settled](#not-settled)).
+- *The list of all blocks* in place of one request for each name. It grows with the program.
+- *Several types in one request.* We know of no such request but the one for all types.
+
+So take variables from few blocks, and small ones where the project can still be changed. **How often a CPU can be asked is not known here:** no source says it, and nothing was measured with a CPU. Begin with one second. Look at how long a round takes, and choose an interval that is much longer. Whoever runs the plant decides whether a CPU in production may be polled at all.
 
 ### By the names of a TIA Portal project
 
@@ -314,7 +362,7 @@ No entry is hardware verified yet. **If you have a CPU to try it with, [your rep
 | Reference implementation as the server | Version | Level |
 |---|---|---|
 | Test server of s7commplus-python | 0.11.0 | Simulator verified: session, browsing, reads by name. It gives a Char in another type, and refuses nothing |
-| [s7comm-java-server](#the-java-server) of monindo | 0.2.2 | Simulator verified: session, browsing, reads by name, access level. It refuses whole arrays, and gives the lengths of arrays of texts in another form |
+| [s7comm-java-server](#the-java-server) of monindo | 0.2.2 | Simulator verified: session, browsing, reads by name, access level. It refuses whole arrays, and gives their elements. It has the lengths of arrays of texts in another form |
 
 The two share sources. That both agree with this module is interoperability, and no independent proof of the protocol: [What this rests on](#what-this-rests-on).
 
@@ -330,13 +378,18 @@ The two share sources. That both agree with this module is interoperability, and
 | Reading Bool, whole numbers, bit strings, Real, LReal; elements of arrays and members of structures | Simulator verified |
 | Reading String, WString, and a whole array of DWord | Recorded traffic verified |
 | Reading Char | Simulator verified, with one of the two |
-| Reading whole arrays of other small elements | Not yet verified |
+| Reading whole arrays of other small elements with one address | Not yet verified |
+| Reading structures, arrays of structures and arrays of any other kind, by their parts | [Simulator verified](#structures-and-arrays-by-their-parts) |
+| Reading `DTL`, by its eight members | Not yet verified: no reference server has one |
+| Reading the elements of an array that the CPU refuses as a whole | Simulator verified |
+| Reading tags of the inputs, the outputs and the bit memory | Simulator verified, [with one of the two](#tags-of-the-areas) |
+| Reading counters and timers | Unsupported |
+| Polling | Simulator verified, by hand |
 | Reading dates, times and the types of the system | Not yet verified: the values are, [the way they travel is not](#evidence-for-reading) |
 | Items that the CPU refuses, beside good ones | Recorded traffic verified |
 | The access level that the CPU advertises | Recorded traffic verified, in sessions with a session key |
 | The error when the CPU refuses at the level "no access" | Simulator verified |
 | Login with a password | Unsupported in this version, and [planned](../docs/ROADMAP.md#m2-s7commplus). [What is known](ACCESS.md) |
-| Reading tags of areas; structures and `DTL` as a whole | Unsupported |
 | Writing process values | Unsupported in this version, and [planned](../docs/ROADMAP.md#m2-s7commplus) |
 | Subscriptions | Unsupported in this version |
 | Download and upload of programs, firmware, forcing, protection settings, start and stop | Unsupported, and not planned |
@@ -354,7 +407,7 @@ These are different things, and none stands for another:
 | Recording of a whole session over TLS | **none** that we know of |
 | Recorded single replies of CPUs, by the word of the projects that published them | seven for browsing, of one CPU, cut, TLS not known ([provenance](internal/wire/testdata/s7commplus-python/README.md)); nine for reading, of four CPUs, four of them said to be over TLS ([provenance](internal/wire/testdata/s7commplus-lean/README.md#recorded-replies-to-reads)); two with an access level, of two CPUs, both in sessions with a session key ([provenance](ACCESS.md#the-access-level)). They end with four zero octets; that a level without them is accepted too rests on the simulator alone |
 | Interoperability with a simulator: the test server of s7commplus-python | tested; no independent evidence, because of the common origin |
-| Interoperability with a second simulator: [s7comm-java-server](https://github.com/monindo/s7comm-java-server) of monindo, v0.2.2 | tried by hand on 2027-01-01, in no suite of this repository yet; [what came of it](#the-java-server). It shares sources with the first one, and its own documents say that no CPU was tried with it. So it shows nothing about a CPU |
+| Interoperability with a second simulator: [s7comm-java-server](https://github.com/monindo/s7comm-java-server) of monindo, v0.2.2 | `make plus-harness`, in every pull request; [what came of it](#the-java-server). It shares sources with the first one, and its own documents say that no CPU was tried with it. So it shows nothing about a CPU |
 | What other projects say that they saw on CPUs, without the traffic | used, and named as such |
 | Source code of other implementations, and made-up cases of s7commplus-lean | used, and named as such |
 | Own tests, against a CPU that the tests imitate | tested |
@@ -414,7 +467,7 @@ No row was validated with a real controller. The columns are different kinds of 
 
 - *Recorded*: a reply of a CPU has it, by the word of the project that published the reply.
 - *Simulator*: a known value was read by name from the test server of s7commplus-python.
-- *Reported*: another project says that it saw this, and has no traffic of it. *PLCSIM*: s7commplus-python has the value as octets from PLCSIM Advanced, a simulator of Siemens, as a CPU 1511 with V2.9. *Ground truth*: 213 values of [s7-ground-truth](testdata/s7-ground-truth/README.md) with their octets, which its author says were read by name from S7-1200 and S7-1500 CPUs with s7commplus-python. For these two, the tests here put the octets into a value of the type that the sources name, so they check how a value is read, and not how it travels.
+- *Reported*: another project says that it saw this, and has no traffic of it. *PLCSIM*: s7commplus-python has the value as octets from PLCSIM Advanced, a simulator of Siemens, as a CPU 1511 with V2.9. *Ground truth*: 216 values of [s7-ground-truth](testdata/s7-ground-truth/README.md) with their octets, which its author says were read by name from S7-1200 and S7-1500 CPUs with s7commplus-python. For these two, the tests here put the octets into a value of the type that the sources name, so they check how a value is read, and not how it travels.
 - *Sources*: source code of other implementations, or cases that were made up.
 
 | Element | Recorded | Simulator | Reported | Sources |
@@ -434,7 +487,10 @@ No row was validated with a real controller. The columns are different kinds of 
 | Element of an array of more dimensions | no | two dimensions | the numbers in TIA Portal, for one array of Bool with standard access on that CPU | 278 made-up positions of s7commplus-lean |
 | Rows of Bool in it are filled up to eight | the number of an element: no. The room that a matrix takes fits it (d) | one element; the number is from this suite | the same numbers in TIA Portal; elements read and written, for standard access only | yes |
 | Member of a structure and of an element | no | one level | no | 64 made-up addresses of s7commplus-lean |
-| Tags of areas: **left out** | no | the server has none | oddities on an S7-1200 V4.5 | yes |
+| Structure, `DTL`, array of more dimensions, by their parts: [the evidence](#structures-and-arrays-by-their-parts) | no | the Java server declares them, and this one replays one structure; more of its recorded types by hand; no `DTL` | PLCSIM: each of them, by its leaves; ground truth: three values of `DTL` by its members | yes |
+| Tags of the inputs, the outputs and the bit memory: [the evidence](#tags-of-the-areas) | no | the server has none. Java server: yes | four CPUs, two of them over TLS | they agree |
+| Tags of counters and timers: **left out** | no | neither server has one | no | no: S7CommPlusDriver has it as not done |
+| The types of several data blocks in one request | no | both servers, by hand | two CPUs over TLS | yes |
 
 - (a) The file names a CPU 1512SP-1 PN and gives the order number 6ES7 512-1CK01-0AB0, which s7commplus-python has as a CPU 1512C-1 PN. So the name or the number is wrong there, and it may be the CPU of the recordings for browsing.
 - (b) `s7commplus/catalog.py` of s7commplus-python v0.11.0, above `_WRITE_FORMS`: a CPU 1512SP-1 PN V2.9 over TLS, and PLCSIM Advanced V8 as a CPU 1511 with V2.9 over TLS and with V2.8 without, accept these forms **when they are written**, and refuse the forms that this project sent before. That is the word of that project. How these CPUs send the values it does not say there.
@@ -450,7 +506,26 @@ No row was validated with a real controller. The columns are different kinds of 
 - **Not in the clients.** S7CommPlusDriver, s7commplus-python and the Java client ask for each element in their functions for names: the catalog of s7commplus-python "has no tag for a whole array" (`s7commplus/catalog.py`).
 - **Refused by the Java server,** with 0x8020AB001992FF01. It is no CPU, and does not say why.
 
-So the form stays, and for the other types with one, two or four octets it is concluded from these. A refusal is the `RefusedError` of that variable. Nothing is read element by element in its place: that would be values of several requests, where one was asked for.
+So the form stays, and for the other types with one, two or four octets it is concluded from these. After a refusal `Read` asks for the elements, and `Result.Parts` says that it did. The Java server gives them, and this is how its arrays are read here.
+
+#### Structures and arrays by their parts
+
+- **Each part** is a variable with an address of its own, as in the rows above. That an address of this form is right for a member or an element is their evidence, and nothing new is asked of the CPU.
+- **That it is done this way** rests on other implementations. s7commplus-python [reads a structure, a user-defined type, a `DTL` and an array by all its leaves](https://github.com/gijzelaerr/s7commplus-python/pull/102), and says that this was tried with PLCSIM Advanced V8, which is a simulator of Siemens. s7-ground-truth says that "a DTL is read through its eight members".
+- **The simulators.** The Java server declares an `Array[1..2, 0..1] of DInt`, an `Array[0..9] of Bool`, a structure in a structure, and an `Array[1..2] of Struct`. The server of s7commplus-python replays recorded types, and has the values of one structure. `make plus-harness` reads each of these as a whole, and compares it with its single values. By hand, on 2027-01-02, an `Array[1..2, 1..3] of DInt` and an `Array[0..2] of Struct` of the recorded types were read too, with a fixture that was extended by a value for each element. All had the values of the fixtures. Neither has a `DTL`.
+- **A packed structure** is a form in which the sources read a whole structure at once. It is not used. No recording that we have shows one, and where its members are would have to be computed.
+
+#### Tags of the areas
+
+An address of a tag has the number of the area in place of that of a data block, and 3736 in place of 2550 for the part that has the values.
+
+- **Sources.** S7CommPlusDriver, s7commplus-python, s7commplus-go and s7commplus-lean have the same numbers. s7commplus-python had 2551 before, and [changed it](https://github.com/gijzelaerr/python-snap7/pull/750) because CPUs refused that.
+- **Reported, over TLS.** A software controller CPU 1507S F with firmware V2: Bool, Byte, Word and Int of all three areas ([python-snap7 #750](https://github.com/gijzelaerr/python-snap7/pull/750)). An S7-1200 with V4.1: Byte, Word and DWord of the bit memory ([#768](https://github.com/gijzelaerr/python-snap7/pull/768)).
+- **Reported, without TLS.** A CPU 1512C-1 PN with V2.5: a Bool of the bit memory and a 32-bit value of the inputs, by name ([s7commplus-python #185](https://github.com/gijzelaerr/s7commplus-python/issues/185)). A CPU 1214C with V4.5, [with oddities](https://github.com/gijzelaerr/python-snap7/issues/735): it reset the connection after the first answer with tags, and not after one for a data block, refused an output octet that was 0, and gave an old value for an output that was forced.
+- **The Java server** gives tags of these three areas. A Bool and an Int of the bit memory, a Bool of the inputs and a Byte of the outputs are read, with the values of its fixture. `make plus-harness` repeats it.
+- **No recording** of a CPU has a tag.
+
+If a CPU closes the connection after a request, `Read` returns `ErrDisconnected` and gives no values, also not the ones that came: the check is missing then. It does not connect again. That was reported of two S7-1200: of the CPU 1214C with V4.5 above for tags, and of the S7-1200 with V4.1 [after the first read of any symbol](https://github.com/gijzelaerr/python-snap7/pull/801), over TLS, the id of the type of a data block included. `Browse` reads these ids too, and would end with `ErrDisconnected` there as well. Neither was tried with this module.
 
 #### Arrays of texts
 
@@ -458,7 +533,7 @@ An array of String or WString gives two numbers for each text. In the recordings
 
 #### The Java server
 
-With v0.2.2 of it, over TLS. `make plus-harness` repeats this, and [its table](interop/harness/known_test.go) has exactly what comes for the last three:
+With v0.2.2 of it, over TLS. `make plus-harness` repeats this, and [its table](interop/harness/known_test.go) has exactly what comes for the arrays of texts:
 
 | What | Result |
 |---|---|
@@ -466,9 +541,10 @@ With v0.2.2 of it, over TLS. `make plus-harness` repeats this, and [its table](i
 | Access at the two levels that it has: 0, which is none of the numbers in [the table](#access) and for that server full access, and 4. At level 4 it refuses the list of the blocks | `AccessUnknown` and `AccessNone`; at level 4 `ErrAuthenticationRequired`, and nothing else is asked for |
 | One type or one data block by its id | refused, 0x8020AB001992FFF4; all types, and the list of the blocks, answered |
 | Scalars, elements of arrays of one and two dimensions, members of structures | pass |
-| A whole array | refused |
+| A whole array with one address | refused; read by its elements since v0.2.0 |
+| Structures, arrays of structures and of two dimensions, as a whole | pass |
 | Arrays of texts | refused with an `Err`: [the lengths](#arrays-of-texts) |
-| Tags of areas | listed. They are not read by this module |
+| Tags of the inputs, the outputs and the bit memory | pass |
 
 It differs from the server of s7commplus-python in more than that: it has Char as a USInt, and the other one as a Byte; S7CommPlusDriver has a USInt. Where the two differ, neither says what a CPU does.
 
@@ -501,7 +577,7 @@ None of those is evidence of its own for reading either.
 - **The request that deletes the session.** S7CommPlusDriver sends the id of the session, a qualifier and a counter; the Python family sends four zero octets. This module sends the first form, since it names what to delete, as both lines do for a subscription. `Close` waits for the reply, within `Config.CloseTimeout`, logs it, and closes the connection whatever it says. If a CPU does not take the request, the session may keep its place in the CPU until the CPU notices that the connection is gone.
 - **Keep-alive.** No source has a message with which a client keeps a session alive. This module uses the keep-alive of TCP (`Config.KeepAlive`), and reads the system events that a CPU sends by itself. Whether a CPU ends a session in which nothing is asked for a long time is not known. If it does, there are two ways: a harmless read at an interval, which a program can do with `Read`, or what a recording shows TIA Portal or a panel to do.
 - **Empty COTP data units.** Several S7 clients skip units without data as a keep-alive. go-cotp refuses them, so one would end the session. No recording with one is known.
-- **Values that are refused.** Arrays of numbers of variable length, arrays of eight octets for each element, and packed structures are not read. If the reply that opens a session has one, `Dial` fails with `ErrProtocol`.
+- **Values that are refused.** Arrays of numbers of variable length, arrays of eight octets for each element, and packed structures are not read when they come as one value: such an array is asked for by its elements. If the reply that opens a session has one, `Dial` fails with `ErrProtocol`.
 
 ## What is held by tests
 
@@ -538,7 +614,7 @@ They find changes of these kinds, and are no proof that no other way exists. The
    **With v0.1.0, read the output before you post it.** The line `CPU:` has the text with which the CPU names itself as it came: leave only the order number and the firmware in it. What the command writes about a wrong option repeats that option, which can be the name of a host: do not post that. And v0.1.0 can end with 0 after `-timeout` or Ctrl-C: when a line has `context deadline exceeded` or `context canceled`, say that the report is not complete. Later versions do these three things themselves.
 
    It prints no names and no values of the project, and of an error only what kind it is and at which stage. **The errors of this module and of Go say more:** they can have the name of a certificate authority, names and addresses that are in a certificate, the name of a host, and addresses of the network. So take these four out when you send an error of your own program.
-2. Read some variables by name, as in `ExampleSession_Read`, and compare them with a watch table in TIA Portal. Members of structures, elements of arrays, and dates and times are the least tested.
+2. Read some variables by name, as in `ExampleSession_Read`, and compare them with a watch table in TIA Portal. Tags, whole structures and arrays, and dates and times are the least tested.
 3. Fill in [the form](https://github.com/otfabric/go-s7comm/issues/new?template=plus-controller-report.yml).
 
 **What to send:** the CPU with its order number, the firmware, the version of TIA Portal, the access level that is set in the project, the version of this module, what worked, and what failed, with the output of the command. An error of another program only without the names and addresses in it.
@@ -588,12 +664,13 @@ This module has no function that records. We can say in the issue what fits your
 | Types in one `Browse` | 16,384 |
 | Members in one `Browse`, of all types together | 524,288, which take up to 80 MiB, and their names more |
 | Types inside each other | 32. A type that has itself as a member is over it |
-| Variables in one `Read` | 16,384 |
+| Variables in one `Read` | 16,384. Each part of a variable counts as one, and so does each element of an array that the CPU refused as a whole |
+| Parts of one variable | 4,096, with 4 MiB for their names |
 | One value | 1 MiB in a reply. That is also what is asked for with one request |
 | All values of one `Read` | 16 MiB in the results. A date takes 24 octets there on a machine of 64 bits |
-| One request of `Read` | 20 variables, 900 octets |
-| Requests for values that one `Read` sends | 24,576. When a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. So a CPU that refuses 16,384 variables causes 17,204 requests: 820 with 20 variables, and one for each. 24,576 is with addresses so long that only two fit into a request. One more request, for the access level, follows when no value came |
-| Requests of the check in one `Read` | two for each block and one for each type on the way to a variable that gave a value |
+| One request of `Read` | 20 variables or parts, 900 octets |
+| Requests for values that one `Read` sends | 24,577. When a request is refused as a whole, or its reply cannot be read, each variable in it is asked for alone. So a CPU that refuses 16,384 variables causes 17,204 requests: 820 with 20 variables, and one for each. 24,577 is with addresses so long that only two fit into a request, when elements are asked for after a refusal. One more request, for the access level, follows when no value came |
+| Requests of the check in one `Read` | one for each block, one for the types of each 20 blocks, and one for each type on the way to a variable that gave a value. When the CPU refuses the types of several blocks together, one more for each of them |
 | Requests for all types or all blocks | one of each in a call, and one for the access level before the first of them |
 | Replies, types and members in one `Read` | as for one `Browse` |
 | Opening | `Config.OpenTimeout`, 10 s by default |
@@ -610,7 +687,7 @@ What happens above a limit of `Browse`:
 
 `Browse` does not expand arrays or shared types, so the result grows with the replies and not with what is declared. A program that walks it and expands them should have a limit of its own.
 
-What is asked for is known before a request is sent: `Read` fails with `ErrLimit` and sends nothing when there are too many variables, or when their values could be too much. A single array that is too large is refused by `Program.Variable`. A CPU that sends more than was asked for gets no memory for it beyond the message.
+What is asked for is known before a request is sent: `Read` fails with `ErrLimit` and sends nothing when there are too many variables, or when their values could be too much. A single array that is too large, and a variable with too many parts, are refused by `Program.Variable`. A CPU that sends more than was asked for gets no memory for it beyond the message.
 
 `Info.Device`, all names from `Browse` and the text of a system event come from the CPU as they are. Quote them before you show them.
 

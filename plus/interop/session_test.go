@@ -26,13 +26,19 @@ func startServer(t *testing.T, withTLS bool, env ...string) *testserver.Server {
 	return testserver.Start(t, "testdata/python", withTLS, env...)
 }
 
+// pinned accepts the certificate of s, and has a limit for opening that is not reached, on
+// a slow machine either.
+func pinned(s *testserver.Server) plus.Config {
+	return plus.Config{PinnedSHA256: [][sha256.Size]byte{s.Pin}, OpenTimeout: time.Minute}
+}
+
 func TestSession(t *testing.T) {
 	s := startServer(t, true)
-	pinned := plus.Config{PinnedSHA256: [][sha256.Size]byte{s.Pin}}
+	pinned := pinned(s)
 	for name, cfg := range map[string]plus.Config{
-		"CA":  {RootCAs: s.Roots},
+		"CA":  {RootCAs: s.Roots, OpenTimeout: time.Minute},
 		"pin": pinned,
-		"any": {InsecureAcceptAnyCertificate: true},
+		"any": {InsecureAcceptAnyCertificate: true, OpenTimeout: time.Minute},
 	} {
 		t.Run(name, func(t *testing.T) {
 			session, err := plus.Dial(t.Context(), s.Address, cfg)
@@ -80,6 +86,7 @@ func TestCertificateRefused(t *testing.T) {
 		"another pin":  {PinnedSHA256: [][sha256.Size]byte{sha256.Sum256(nil)}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			cfg.OpenTimeout = time.Minute
 			_, err := plus.Dial(t.Context(), s.Address, cfg)
 			var refused *plus.CertificateError
 			if !errors.As(err, &refused) || !errors.Is(err, plus.ErrCertificate) || refused.SHA256 != s.Pin {
@@ -93,7 +100,7 @@ func TestCertificateRefused(t *testing.T) {
 // not start it.
 func TestServerWithoutTLS(t *testing.T) {
 	s := startServer(t, false)
-	_, err := plus.Dial(t.Context(), s.Address, plus.Config{InsecureAcceptAnyCertificate: true, OpenTimeout: 3 * time.Second})
+	_, err := plus.Dial(t.Context(), s.Address, plus.Config{InsecureAcceptAnyCertificate: true, OpenTimeout: time.Minute})
 	var opened *plus.OpenError
 	if !errors.As(err, &opened) || opened.Stage != plus.StageTLS {
 		t.Fatal(err)
@@ -103,7 +110,7 @@ func TestServerWithoutTLS(t *testing.T) {
 
 func TestServerStops(t *testing.T) {
 	s := startServer(t, true)
-	session, err := plus.Dial(t.Context(), s.Address, plus.Config{PinnedSHA256: [][sha256.Size]byte{s.Pin}})
+	session, err := plus.Dial(t.Context(), s.Address, pinned(s))
 	if err != nil {
 		t.Fatal(err)
 	}

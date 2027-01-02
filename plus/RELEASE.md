@@ -7,6 +7,29 @@ The tags of this module are `plus/vX.Y.Z`. It has its own version, independent o
 **Date:** not released
 **Previous release:** v0.1.2
 
+Tags, structures, `DTL` and arrays of any kind are read by name, and there is a function for polling. What compiles with v0.1.2 compiles with this version, but for a `plus.Result{v, err}` without the names of its fields ([below](#what-may-look-different)).
+
+It still only reads. Nothing is hardware verified yet: [Compatibility](README.md#compatibility) has the level of each function.
+
+### Added
+
+- **Tags of the inputs, the outputs and the bit memory:** `program.Variable("bit memory.Alarm")`. They have the same rules as variables of a data block: exact types, an outcome for each, and `ErrStale` by the check after the values. When a data block has the name of an area, the name means the block, and the tags of that area cannot be read. Counters and timers stay `ErrUnsupported`: we found no source that says how their values travel. [The evidence](README.md#tags-of-the-areas): a simulator, and reports of four CPUs.
+- **Structures, user-defined types, `DTL`, and arrays of every elementary type and of structures, also with more dimensions.** `Read` asks for their members and elements and puts the values together: a `plus.Structure`, a `time.Time`, a slice, or slices of slices. `Variable.Parts` has the parts, and `Variable.Dimensions` the dimensions. **The parts are not of one moment,** and a variable has 4,096 at most. When one has no value, the variable has none, and the error names it. Tried with simulators, but for `DTL`: no reference server has one. [What to know](README.md#structures-dtl-and-arrays).
+- **The elements of an array that the CPU refuses as a whole.** `Read` asks for them once, in the same call, and `Result.Parts` says so. When no value of the call is good, it asks for the access level first, and not for the elements at `AccessNone`.
+- **`Session.Poll`:** chosen variables, an interval, and a function that gets each round. One round at a time, no catching up, a time limit for each round, no goroutine, and no reconnecting. The session is open after that limit, unless the CPU did not even take the request: look at `Session.Err`. It takes the place of the example `poll`. A program that copied that one can keep it.
+
+### Changed
+
+- **`Read` needs fewer requests for more than one data block.** It asks for the types of up to 20 blocks together. One variable of each of 20 blocks takes 42 requests and not 61, or 23 and not 42 when they have one type. The check is the same: every answer comes after the values. When the CPU refuses the types together, each is asked for alone, as before.
+
+### What may look different
+
+- **`Program.Variable` gives a variable where it gave `ErrUnsupported`:** for a tag, a structure, a `DTL` and the other arrays. A program that relied on that error to find single values has to look at `Variable.Parts` and `Variable.Array`.
+- **A refused array takes more requests.** v0.1.2 gave the refusal. Now `Read` asks for the access level, when nothing else is good, and then for the elements. When these are refused too, the error has both refusals.
+- **`Result` has a third field, `Parts`.** `plus.Result{v, err}` without the names of the fields does not compile any more. We know of no program that makes a `Result` in this way; with the names it compiles.
+
+### Internal
+
 - Internal only: the encoder for a write of one value, the decoder for its reply, and the checksum of a name. Only tests use them, and the module still reads only. A test holds that.
 
 ## v0.1.2

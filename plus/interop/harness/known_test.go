@@ -35,13 +35,6 @@ const noLength = "unexpected S7commPlus data: unsupported S7commPlus data: a tex
 // changed. None of them says what a CPU does: both servers are simulators.
 var known = []difference{
 	{
-		server: "java", fixture: "structures",
-		at: map[place]want{
-			{2, "Plant.Ints"}: {refusal: true, code: 0x8020AB001992FF01, text: "the CPU refused GetMultiVariables with return value 0x8020AB001992FF01 (code -255)"},
-		},
-		reason: "the server refuses a whole array, and gives each of its elements",
-	},
-	{
 		server: "java", fixture: "text-arrays",
 		at: map[place]want{
 			// The type without the length: 10 is not taken from beside a 0. The error does not
@@ -53,16 +46,6 @@ var known = []difference{
 		},
 		reason: "the server gives an array of texts with the length 10 and a size of 0, where the recorded CPUs give the octets of an element: " +
 			"module plus does not take that for a length, and reads no element",
-	},
-	{
-		server: "java", fixture: "areas",
-		at: map[place]want{
-			{1, "Alarm"}: {is: plus.ErrName, text: `s7commplus: "Alarm": no such variable: the CPU listed no data block "Alarm"`},
-			{1, "Level"}: {is: plus.ErrName, text: `s7commplus: "Level": no such variable: the CPU listed no data block "Level"`},
-			{1, "Start"}: {is: plus.ErrName, text: `s7commplus: "Start": no such variable: the CPU listed no data block "Start"`},
-			{1, "Lamp"}:  {is: plus.ErrName, text: `s7commplus: "Lamp": no such variable: the CPU listed no data block "Lamp"`},
-		},
-		reason: "module plus lists the tags of an area, and does not read them",
 	},
 	{
 		server: "plus-python", fixture: "scalars",

@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	// ErrConfig is matched by the error for a Config that cannot be used.
+	// ErrConfig is matched by the error for a Config or a PollConfig that cannot be used.
 	// Nothing was sent.
 	ErrConfig = errors.New("invalid configuration")
 

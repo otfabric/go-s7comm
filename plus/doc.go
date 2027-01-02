@@ -9,10 +9,12 @@
 // It opens a session: it connects, starts TLS, checks the certificate of the
 // CPU, creates the session, keeps it and closes it. In a session it browses:
 // Session.Browse gives the names, types and settings of the data blocks and of
-// the tags. It reads values of data blocks by these names: Program.Variable finds
-// one, and Session.Read reads several, with an outcome for each. It does not
-// write values, and does not read tags. No request that it can send changes the
-// program or its values.
+// the tags. It reads values of data blocks and of tags by these names: Program.Variable
+// finds one, and Session.Read reads several, with an outcome for each. It does not
+// write values. No request that it can send changes the program or its values.
+//
+// A structure, a DTL and most arrays are read by their members and elements, and put
+// together: Variable.Parts has them. They are not of one moment.
 //
 // A value that is not of the type that Browse found is an error, and is not
 // converted. After the values, Read asks for the names and types again, and drops
@@ -30,9 +32,9 @@
 // A Program is what the CPU listed. Program.ListedBlocks and Program.ListedTags say
 // whether all of that is known. Nothing says what the CPU did not list.
 //
-// There is no function for polling and no subscription. The example of
-// Session.Read with the name Poll has a loop to copy, and the README says how
-// many requests a round takes.
+// Session.Poll reads variables at an interval. There is no subscription: a value that
+// changes and changes back between two rounds is not seen. The README says how many
+// requests a round takes.
 //
 // What the CPU refuses, and what Browse does not understand, is in its result
 // with the reason, in a field Err.

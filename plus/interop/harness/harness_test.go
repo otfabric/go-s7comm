@@ -188,11 +188,11 @@ type fixture struct {
 		Blocks      []struct {
 			Number  uint32
 			Name    string
-			Members []struct {
-				Name   string
-				Type   string
-				Length uint16
-			}
+			Members []member
+		}
+		Tags []struct {
+			Area    struct{ Type string }
+			Members []member
 		}
 		OtherBlocks []struct {
 			Object string
@@ -204,6 +204,21 @@ type fixture struct {
 	Expectations []json.RawMessage
 	steps        []step
 }
+
+// member is what a fixture declares. An array has pairs of Bounds, and its elements in Value,
+// those of the last dimension first. A member of an array of structures has Values.
+type member struct {
+	Name    string
+	Type    string
+	Length  uint16
+	Bounds  []int32
+	Value   json.RawMessage
+	Values  []json.RawMessage
+	Members []member
+}
+
+// areas has the names that module plus gives to the areas of the fixtures.
+var areas = map[string]string{"markers": "bit memory", "inputs": "inputs", "outputs": "outputs"}
 
 // step is what a fixture asks for and expects. A field that is not here is an error, so
 // that nothing that a fixture expects is left out in silence.
@@ -245,6 +260,20 @@ func load(t *testing.T, path string) *fixture {
 	if f.ID+".json" != filepath.Base(path) || len(f.Expectations) == 0 {
 		t.Fatalf("%s is the fixture %q with %d steps", path, f.ID, len(f.Expectations))
 	}
+	// A fixture has the bare name of a tag. Module plus has the name of its area before it.
+	tags := map[string]string{}
+	for _, g := range f.Server.Tags {
+		area := areas[g.Area.Type]
+		if area == "" {
+			t.Fatalf("the area %q is not known to this suite", g.Area.Type)
+		}
+		for _, m := range g.Members {
+			if tags[m.Name] != "" {
+				t.Fatalf("two tags %q: a bare name does not say which", m.Name)
+			}
+			tags[m.Name] = area + "." + m.Name
+		}
+	}
 	for i, e := range f.Expectations {
 		var s step
 		strict := json.NewDecoder(bytes.NewReader(e))
@@ -252,7 +281,15 @@ func load(t *testing.T, path string) *fixture {
 		if err := strict.Decode(&s); err != nil {
 			t.Fatalf("step %d: %v", i, err)
 		}
+		for j, m := range s.Members {
+			if tag := tags[m.Name]; tag != "" {
+				s.Members[j].Name = tag
+			}
+		}
 		for j := range s.Values {
+			if tag := tags[s.Values[j].Name]; tag != "" {
+				s.Values[j].Name = tag
+			}
 			if err := s.Values[j].decode(); err != nil {
 				t.Fatalf("step %d: %s: %v", i, s.Values[j].Name, err)
 			}

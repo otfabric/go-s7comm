@@ -14,6 +14,7 @@ const ClassTechnologyObject Class = 4600
 const DefaultCloseTimeout = 2 * time.Second
 const DefaultKeepAlive = 30 * time.Second
 const DefaultOpenTimeout = 10 * time.Second
+const DefaultRoundTimeout = 10 * time.Second
 const FlagAccessible Flags = 0x0200
 const FlagReadOnly Flags = 0x0400
 const FlagVisible Flags = 0x0800
@@ -43,6 +44,10 @@ func (e *OpenError) Unwrap() error
 func (e *RefusedError) Error() string
 func (e *endedError) Error() string
 func (e *endedError) Unwrap() []error
+func (e *missingPart) Error() string
+func (e *missingPart) Unwrap() error
+func (e *missingParts) Error() string
+func (e *missingParts) Unwrap() []error
 func (e partsError) Error() string
 func (e partsError) Unwrap() []error
 func (n *partName) String() string
@@ -55,11 +60,15 @@ func (s *Session) Close() error
 func (s *Session) Done() <-chan struct{}
 func (s *Session) Err() error
 func (s *Session) Info() Info
+func (s *Session) Poll(ctx context.Context, variables []*Variable, config PollConfig, report func(PollRound) error) error
 func (s *Session) Read(ctx context.Context, variables ...*Variable) ([]Result, error)
+func (s Structure) Member(name string) Result
 func (t DataType) String() string
 func (v *Variable) Array() (d Dimension, ok bool)
 func (v *Variable) DataType() DataType
+func (v *Variable) Dimensions() []Dimension
 func (v *Variable) Name() string
+func (v *Variable) Parts() []*Variable
 func Dial(ctx context.Context, address string, cfg Config) (*Session, error)
 func Open(ctx context.Context, conn net.Conn, cfg Config) (*Session, error)
 func Value[T any](r Result) (T, error)
@@ -98,6 +107,9 @@ type DataType uint8
 type Dimension struct
 type Dimension.Count uint32
 type Dimension.Lower int32
+type Field struct
+type Field.Name string
+type Field.Value any
 type Flags uint16
 type Info struct
 type Info.Certificate *x509.Certificate
@@ -119,6 +131,13 @@ type Member.Struct *Type
 type OpenError struct
 type OpenError.Err error
 type OpenError.Stage Stage
+type PollConfig struct
+type PollConfig.Interval time.Duration
+type PollConfig.RoundTimeout time.Duration
+type PollRound struct
+type PollRound.Began time.Time
+type PollRound.Missed int
+type PollRound.Results []Result
 type Program struct
 type Program.Areas []Area
 type Program.Blocks []Block
@@ -127,9 +146,11 @@ type RefusedError.Request string
 type RefusedError.Return uint64
 type Result struct
 type Result.Err error
+type Result.Parts int
 type Result.Value any
 type Session struct
 type Stage string
+type Structure []Field
 type Type struct
 type Type.ID uint32
 type Type.Members []Member

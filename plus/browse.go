@@ -171,9 +171,14 @@ var areas = []area{
 	{"inputs", 80, 0x90010000},
 	{"outputs", 81, 0x90020000},
 	{"bit memory", 82, 0x90030000},
-	{"counters", 83, 0x90060000},
-	{"timers", 84, 0x90050000},
+	{"counters", areaCounters, 0x90060000},
+	{"timers", areaTimers, 0x90050000},
 }
+
+const (
+	areaCounters = 83
+	areaTimers   = 84
+)
 
 // isArea reports whether the type id is that of an area.
 func isArea(id uint32) bool {
@@ -682,7 +687,11 @@ func (b *browser) typeOf(ctx context.Context, block uint32) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	id, refused, err := wire.DecodeTypeID(payload)
+	return typeIDOf(wire.DecodeTypeID(payload))
+}
+
+// typeIDOf has the errors of this package for the answer with the id of a type.
+func typeIDOf(id uint32, refused wire.ReturnValue, err error) (uint32, error) {
 	if err != nil {
 		return 0, readError(err)
 	}

@@ -66,9 +66,9 @@ func TestTogether(t *testing.T) {
 	v := variables(t, want, "D1.s.x", "D1.y", "D2.s.x")
 	values := "1.9.1 1.10 2.9.1"
 	for i, requests := range [][]string{
-		{values, "8a0e0001", "level", "00000003", "1.1", all, "2.1"},
-		{values, "00000003", "1.1", all, "2.1"},
-		{values, "00000003", "1.1", all, "2.1"},
+		{values, "8a0e0001", "level", "00000003", "1.1 2.1", all},
+		{values, "00000003", "1.1 2.1", all},
+		{values, "00000003", "1.1 2.1", all},
 	} {
 		results, err := s.Read(t.Context(), v...)
 		if got := outcomes(results); err != nil || got != "int16 1; int16 2; int16 3" {

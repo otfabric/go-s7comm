@@ -34,7 +34,8 @@ var (
 // an array and the length of a text. When one name does not fit there are no
 // variables, and the error has every name that does not, with both sides. It matches
 // plus.ErrName when the CPU does not list the name, errDiffers when it describes it
-// otherwise, and errNotCompared when not enough is known to say either.
+// otherwise, and errNotCompared when not enough is known to say either. For a structure
+// as a whole it matches plus.ErrUnsupported: its members are not compared here.
 //
 // No error means that these names fit, and not that the CPU runs this project. The
 // CPU sends no names of user types, so another type with the same members fits. The
@@ -88,7 +89,8 @@ func fit(p *project.Project, program *plus.Program, name string) (*plus.Variable
 	case block.Number != 0 && int64(block.Number) != int64(found.Number):
 		return nil, fmt.Errorf("%w: the data block is DB%d in the project and DB%d in the CPU", errDiffers, block.Number, found.Number)
 	}
-	for in := found.Type; path != ""; {
+	in := found.Type
+	for path != "" {
 		path = strings.TrimPrefix(path, ".")
 		m, rest, other := find(path, declared, func(m project.Member) string { return m.Name })
 		if m == nil {
@@ -122,7 +124,11 @@ func fit(p *project.Project, program *plus.Program, name string) (*plus.Variable
 		}
 		path, declared, in = rest, membersOf(p, m.Type), c.Struct
 	}
-	return program.Variable(name)
+	v, err := program.Variable(name)
+	if err == nil && in != nil {
+		return nil, fmt.Errorf("%w: what is in a structure is not compared when it is read as a whole; name its members", plus.ErrUnsupported)
+	}
+	return v, err
 }
 
 // find returns the one of all whose name path begins with, and what of path is behind

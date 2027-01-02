@@ -336,7 +336,7 @@ It is experimental, and a simulator and no PLC runtime: it runs no PLC program a
 
 S7commPlus is a read-only Go client for modern Siemens PLCs, tested against reference implementations and recorded protocol traffic. We welcome community contributions to extend our hardware and firmware compatibility coverage.
 
-[Module plus](plus/README.md) opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus with TLS. It browses data blocks and tags, and reads values of data blocks by name:
+[Module plus](plus/README.md) opens sessions with S7-1200 and S7-1500 CPUs over S7commPlus with TLS. It browses data blocks and tags, and reads their values by name:
 
 ```sh
 go get github.com/otfabric/go-s7comm/plus

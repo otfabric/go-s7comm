@@ -19,6 +19,7 @@ type form struct {
 	count int // of the elements of an array
 	size  int // the most octets that the value takes in a reply, without its head
 	kept  int // the most octets that it takes in a Result
+	value reflect.Type
 	read  func(wire.Value) (value any, ok bool)
 }
 
@@ -56,13 +57,14 @@ type kind struct {
 	typ   byte // of the values on the wire
 	size  int  // the most octets of one in a reply
 	kept  int  // the octets of one in Go
+	value reflect.Type
 	one   func(wire.Value) (any, bool)
 	array func(wire.Value) (any, bool) // nil when an array is not read as a whole
 }
 
 // fixed is a kind of values with a fixed width.
 func fixed[T any](typ byte, size int, get func([]byte) (T, bool)) kind {
-	k := kind{typ: typ, size: size, kept: sizeOf[T](), one: func(v wire.Value) (any, bool) { return get(v.Raw) }}
+	k := kind{typ: typ, size: size, kept: sizeOf[T](), value: reflect.TypeFor[T](), one: func(v wire.Value) (any, bool) { return get(v.Raw) }}
 	if size <= 4 && typ != wire.TypeBool {
 		k.array = func(v wire.Value) (any, bool) {
 			all := make([]T, v.Count)
@@ -80,7 +82,7 @@ func fixed[T any](typ byte, size int, get func([]byte) (T, bool)) kind {
 
 // variable is a kind of values of variable length.
 func variable[T any](typ byte, size int, get func(uint64) (T, bool)) kind {
-	return kind{typ: typ, size: size, kept: sizeOf[T](), one: func(v wire.Value) (any, bool) { return get(v.Num) }}
+	return kind{typ: typ, size: size, kept: sizeOf[T](), value: reflect.TypeFor[T](), one: func(v wire.Value) (any, bool) { return get(v.Num) }}
 }
 
 func sizeOf[T any]() int { return int(reflect.TypeFor[T]().Size()) }
@@ -162,22 +164,25 @@ const (
 func formOf(t DataType, length uint16) (form, bool) {
 	switch t {
 	case dataTypeDateAndTime:
-		return form{typ: wire.TypeUSInt, array: true, count: 8, size: 8, kept: sizeOf[time.Time](), read: raw(dateAndTime)}, true
+		return form{typ: wire.TypeUSInt, array: true, count: 8, size: 8, kept: sizeOf[time.Time](), value: typeTime, read: raw(dateAndTime)}, true
 	case dataTypeString:
 		n := int(length) + 2
-		return form{typ: wire.TypeUSInt, array: true, count: n, size: n, kept: n, read: raw(text(length))}, true
+		return form{typ: wire.TypeUSInt, array: true, count: n, size: n, kept: n, value: typeString, read: raw(text(length))}, true
 	case dataTypeWString:
 		n := int(length) + 2
-		return form{typ: wire.TypeUInt, array: true, count: n, size: 2 * n, kept: 3 * n, read: raw(wideText(length))}, true
+		return form{typ: wire.TypeUInt, array: true, count: n, size: 2 * n, kept: 3 * n, value: typeString, read: raw(wideText(length))}, true
 	}
 	k, ok := kinds[t]
-	return form{typ: k.typ, size: k.size, kept: k.kept, read: k.one}, ok
+	return form{typ: k.typ, size: k.size, kept: k.kept, value: k.value, read: k.one}, ok
 }
 
 // arrayFormOf returns the form of an array of count values.
 func arrayFormOf(t DataType, count int) (form, bool) {
 	k := kinds[t]
-	return form{typ: k.typ, array: true, count: count, size: count * k.size, kept: count * k.kept, read: k.array}, k.array != nil
+	if k.array == nil {
+		return form{}, false
+	}
+	return form{typ: k.typ, array: true, count: count, size: count * k.size, kept: count * k.kept, value: reflect.SliceOf(k.value), read: k.array}, true
 }
 
 func raw[T any](get func([]byte) (T, bool)) func(wire.Value) (any, bool) {

@@ -43,13 +43,17 @@ Module [plus](plus/README.md) has its own tests, with the same gates. To repeat 
 
 `make plus-harness` fetches s7comm-interop v0.12.0 into `.s7comm-interop`, checks that the tag is the commit that the [Makefile](Makefile) has, and builds the images of its adapters `java` and `plus-python` there. They are not published, and nothing of them or of the fixtures is in this repository. Then each fixture of `fixtures/s7commplus` is asked of each server, in one container after the other. `PLUS_HARNESS_DIR` names another directory for the checkout. Without Docker, the checkout or an image the suite fails, and with a plain `go test -tags=interop` it is skipped.
 
-What a fixture expects has to come. [known_test.go](plus/interop/harness/known_test.go) has the five differences that are accepted, each with the server, the fixture, the step, the name, and exactly what comes: the value, the kind of the error, its return value and its text. Everything else in the same fixture has to pass. The suite fails as well when
+What a fixture expects has to come. [known_test.go](plus/interop/harness/known_test.go) has the three differences that are accepted, each with the server, the fixture, the step, the name, and exactly what comes: the value, the kind of the error, its return value and its text. Everything else in the same fixture has to pass. The suite fails as well when
 
 - a known difference is gone, is another one, or is of nothing that came,
 - a fixture is new or gone, or has a field, a step or an outcome that the suite does not know,
 - a server declares other capabilities than the list in [harness_test.go](plus/interop/harness/harness_test.go) has. That list says which fixtures a server is not asked, and why, so a capability that is lost cannot hide there.
 
 A fixture about the type of one block passes in two ways: module plus asks for a type by its id, and for all types when that is refused. The suite also checks which of the two it was, from the debug log of the session. So a fault in the first way shows, although the second would hide it.
+
+After the steps of a fixture, every array and every structure is read as a whole, and its single values beside it. [whole_test.go](plus/interop/harness/whole_test.go) puts the whole together from the single ones with code of its own: a member that is lost, or an element in another place, is a failure. Its table has every array and structure that is read so, with the number of parts, and whether the server refused the whole first. So an array that a server begins to give with one address shows too.
+
+A fixture has the bare name of a tag and the area beside it. The suite looks for the tag in that area only, in `Browse` and in `Read`.
 
 Both servers are simulators, and [share sources](plus/README.md#what-this-rests-on). That they agree with each other and with module plus is no independent validation of the protocol.
 

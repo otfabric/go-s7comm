@@ -7,4 +7,4 @@ import (
 	"github.com/otfabric/go-s7comm/plus/internal/report"
 )
 
-func init() { plus.PollExample, plus.Report = poll, report.Run }
+func init() { plus.Report = report.Run }
