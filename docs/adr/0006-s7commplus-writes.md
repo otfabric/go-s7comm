@@ -134,7 +134,7 @@ They find mistakes in this code. They share their sources, so that both agree sa
 
 11. **One `Writer` does one write after the other,** from step 3 to the end. A value without an outcome is refused before the program is asked, and again when it is this write's turn: two calls for one value cannot both be sent when the first one is lost. `authorize` runs before the turn and without a lock, so it may use the `Writer`. When it panics, the panic goes on to the caller, and nothing was sent.
 
-    **An authorization is for now, and does not wait for ever.** It is void when, since it was given, another write of this value was sent, or `Resolve` was called for it, or a fixed time has passed, a few seconds. Then the write is `not-sent` with `ErrNotAuthorized`, and the program can ask anew. So an older value cannot overtake a newer one in the queue, and a write that was authorized before a loss is not sent after it.
+    **An authorization is for now, and does not wait for ever.** It is void when, since it was given, another write of this value was sent, or `Resolve` was called for it, or it then waited more than 10 seconds for its turn, as in `typed`. Then the write is `not-sent` with `ErrNotAuthorized`, and the program can ask anew. So an older value cannot overtake a newer one in the queue, and a write that was authorized before a loss is not sent after it.
 
     A write uses the session that the `Writer` had when `Write` was called, and no other one. `Attach` and `Resolve` during a write change nothing for it: if it ends without an outcome, its value is unresolved.
 
