@@ -45,7 +45,7 @@ The program has to say in its source which permission it was made for: Read take
 
 #### The exact text of the digests {#hdr-The_exact_text_of_the_digests}
 
-So that another program can compute them. Every digest is a SHA-256, written as 64 hexadecimal digits in lower case. The text is UTF-8. LF is one line feed, and every line ends with one. Words and numbers in a line have one blank between them. Numbers are decimal without leading zeros, with a minus sign when they are negative. NAME is a name or a type in the spelling of the export, without quotation marks: the number of its octets, a colon, and the octets, such as 5:Speed.
+So that another program can compute them. Every digest is a SHA-256, written as 64 hexadecimal digits in lower case. The text is UTF-8, and LF is one line feed. Words and numbers in a line have one blank between them. Numbers are decimal without leading zeros, with a minus sign when they are negative. NAME is a name or a type in the spelling of the export, without quotation marks: the number of its octets, a colon, and the octets, such as 5:Speed.
 
 The digest of the names, s7plus-names/1, is over
 

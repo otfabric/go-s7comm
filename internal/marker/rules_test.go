@@ -192,6 +192,21 @@ func TestNamesAreCounted(t *testing.T) {
 	}
 }
 
+// The member for the marker has one name and one type. A type with a name of its own for the
+// same values is another one.
+func TestFindBinding(t *testing.T) {
+	for members, want := range map[string]bool{
+		"a : Int; BindingMarker : Array[0..4] of DWord; b : Int;": true, "BindingMarker : Array[0..4] of DWord;": true,
+		`BindingMarker : Array[0..4] of "nvt";`: false, "BindingMarker : Array[0..4] of UDInt;": false, "BindingMarker : Array[0..3] of DWord;": false, "BindingMarker : DWord;": false,
+		"Bindingmarker : Array[0..4] of DWord;": false, "LayoutMarker : Array[0..4] of DWord;": false, "s : Struct BindingMarker : Array[0..4] of DWord; END_STRUCT;": false,
+	} {
+		p := read(t, "TYPE nvt : DWord ( A := 1 ); END_TYPE DATA_BLOCK B { S7_Optimized_Access := 'TRUE' } STRUCT "+members+" END_STRUCT; END_DATA_BLOCK")
+		if m := marker.FindBinding(p.Block("B")); (m != nil) != want || m != nil && m.Name != marker.BindingName {
+			t.Errorf("%s: %v", members, m)
+		}
+	}
+}
+
 func TestBinding(t *testing.T) {
 	// printf 's7plus-marker/1\n%s\n%s' bb33…9917 0712…1abc | shasum -a 256 | cut -c1-32
 	want := [marker.Words]uint32{0x53375001, 0xc1f8e05d, 0x6f0d177c, 0x2a37fbac, 0x144710d2}

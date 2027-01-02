@@ -198,6 +198,7 @@ func TestRefusedBlocks(t *testing.T) {
 		"no number":                  {"<Number>41</Number>", "", "it has no number", false},
 		"no access":                  {"<MemoryLayout>Optimized</MemoryLayout>", "", "does not say which access", false},
 		"another access":             {"<MemoryLayout>Optimized</MemoryLayout>", "<MemoryLayout>Other</MemoryLayout>", "does not say which access", false},
+		"protected":                  {"<Number>41</Number>", "<Number>41</Number><IsKnowHowProtected>true</IsKnowHowProtected>", "it has IsKnowHowProtected := true", false},
 		"a timer":                    {hold, `<Member Name="Pause" Datatype="IEC_TIMER" />` + hold, "system-type", false},
 		"another timer":              {hold, `<Member Name="Pause" Datatype="TON_TIME" />` + hold, "system-type", false},
 		"a counter":                  {hold, `<Member Name="Pause" Datatype="IEC_COUNTER" />` + hold, "system-type", false},
