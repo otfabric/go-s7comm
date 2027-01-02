@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/otfabric/go-s7comm/client"
 	"github.com/otfabric/go-s7comm/internal/marker"
@@ -20,8 +21,13 @@ var (
 	// ErrMarker: the data block of the controller does not carry the marker of the
 	// layout, and of the restrictions, that the code was made from.
 	ErrMarker = errors.New("typed: not the layout marker of the project")
-	// ErrNotAuthorized: the function of the Writer refused the write, or there is none.
+	// ErrNotAuthorized: the function of the Writer refused the write, or there is none, or
+	// its answer got old: the error then matches ErrAuthorizationExpired too.
 	ErrNotAuthorized = errors.New("typed: the write is not authorized")
+	// ErrAuthorizationExpired: the function of the Writer permitted the write, and the
+	// answer got old before the write was sent: see NewWriter. Nothing was sent. It comes
+	// with ErrNotAuthorized, and is no refusal by the function: ask again with Write.
+	ErrAuthorizationExpired = errors.New("typed: the authorization is from before")
 	// ErrUnresolved: nobody knows whether an earlier write of the value with this
 	// Writer was carried out. See Writer.Resolve.
 	ErrUnresolved = errors.New("typed: the outcome of an earlier write is unknown")
@@ -61,10 +67,16 @@ type Writer struct {
 	c         *client.Client
 	authorize func(context.Context, Operation) error
 	turn      chan struct{}
+	age       time.Duration
 
 	mu         sync.Mutex
 	unresolved map[string]bool
+	changes    map[string]uint64
 }
+
+// authorizationAge is how long a write may wait for its turn after the function of the
+// Writer has answered. An authorization says that the value may be written now.
+const authorizationAge = 10 * time.Second
 
 // NewWriter returns a Writer for a client. It calls authorize for every write, before
 // anything is sent, and an error from it refuses the write. This is where a program
@@ -79,8 +91,17 @@ type Writer struct {
 // authorize runs on the goroutine of the write and holds up no other one. The checks
 // of the data block come after it, so it can take its time, for example to ask
 // somebody.
+//
+// What it says is for the moment in which it was asked. The write is not sent, and the
+// error matches ErrAuthorizationExpired, when another write of the same value was sent or
+// tried since authorize was called, when Resolve was called for it since then, or when
+// the write had to wait more than 10 seconds for its turn after the answer. Call Write
+// again, which asks again. So a value that something else writes all the time with this
+// Writer cannot be written by a person who takes longer to answer than the time between
+// two of these writes: stop the other one first. And a long queue of slow writes runs
+// into the 10 seconds, also when every value in it is another one.
 func NewWriter(c *client.Client, authorize func(context.Context, Operation) error) *Writer {
-	return &Writer{c: c, authorize: authorize, turn: make(chan struct{}, 1), unresolved: map[string]bool{}}
+	return &Writer{c: c, authorize: authorize, turn: make(chan struct{}, 1), age: authorizationAge, unresolved: map[string]bool{}, changes: map[string]uint64{}}
 }
 
 // Unresolved returns the names of the values that had a write with an unknown outcome,
@@ -104,7 +125,33 @@ func (w *Writer) Resolve(name string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	delete(w.unresolved, name)
+	if w.changes != nil { // the zero Writer has no writes
+		w.changes[name]++
+	}
 }
+
+// changed returns how often something happened to a value that an authorization from
+// before does not know of: a write that was sent or tried, or a call of Resolve. The
+// names stay for as long as the Writer does.
+func (w *Writer) changed(name string) uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.changes[name]
+}
+
+// begin counts a write that is about to be sent, when nothing else was counted since
+// asked. This is the last look: nothing comes between it and the count.
+func (w *Writer) begin(name string, asked uint64) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.changes[name] != asked {
+		return errOvertaken
+	}
+	w.changes[name]++
+	return nil
+}
+
+var errOvertaken = fmt.Errorf("%w: %w: another write of this value was sent or tried, or Resolve was called, since the function was asked", ErrNotAuthorized, ErrAuthorizationExpired)
 
 func (w *Writer) resolved(name string) error {
 	w.mu.Lock()
@@ -213,7 +260,8 @@ func (w Writable[T]) ReadOnly() ReadOnly[T] { return w.value }
 // OutcomeNotSent:
 //
 //  1. It encodes v. NaN, infinity, and what is no value of the type match ErrValue.
-//  2. It asks the function of the Writer: ErrNotAuthorized.
+//  2. It asks the function of the Writer: ErrNotAuthorized. When the answer got old
+//     before the write was sent: ErrAuthorizationExpired beside it, see NewWriter.
 //  3. It compares the length of the data block, as Block.Check does: ErrBlock, or
 //     ErrUnverified when the controller does not tell it, for whatever reason. The
 //     right length alone permits nothing.
@@ -257,9 +305,11 @@ func (w Writable[T]) write(ctx context.Context, wr *Writer, v T) (Outcome, error
 	if _, err := wr.c.WriteItems(ctx, nil); err != nil {
 		return OutcomeNotSent, err
 	}
+	asked := wr.changed(r.name)
 	if err := wr.authorize(ctx, Operation{Name: r.name, Block: r.block, At: project.Offset(r.at).String(), Type: w.text, Value: v}); err != nil {
 		return OutcomeNotSent, fmt.Errorf("%w: %w", ErrNotAuthorized, err)
 	}
+	given := time.Now()
 
 	select {
 	case wr.turn <- struct{}{}:
@@ -269,6 +319,12 @@ func (w Writable[T]) write(ctx context.Context, wr *Writer, v T) (Outcome, error
 	}
 	if err := wr.resolved(r.name); err != nil { // of a write that had the turn before
 		return OutcomeNotSent, err
+	}
+	switch {
+	case wr.changed(r.name) != asked:
+		return OutcomeNotSent, errOvertaken
+	case time.Since(given) > wr.age:
+		return OutcomeNotSent, fmt.Errorf("%w: %w: the write waited longer than %s for its turn", ErrNotAuthorized, ErrAuthorizationExpired, wr.age)
 	}
 	// In a smaller PDU the client would cut the value into two requests, and the
 	// second can be refused after the first was carried out. Without a connection it is
@@ -283,6 +339,9 @@ func (w Writable[T]) write(ctx context.Context, wr *Writer, v T) (Outcome, error
 	item := model.Item{Area: r.area, DBNumber: r.block.Number, Start: r.at / 8, Type: model.TypeByte, Count: len(data)}
 	if r.plan.value.Bool() {
 		item.Bit, item.Type = r.at%8, model.TypeBit
+	}
+	if err := wr.begin(r.name, asked); err != nil {
+		return OutcomeNotSent, err
 	}
 	res, err := wr.c.WriteItems(ctx, []client.ItemWrite{{Item: item, Data: data}})
 	return wr.outcome(r.name, res, err)

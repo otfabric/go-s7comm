@@ -47,8 +47,13 @@ var (
 	// ErrMarker: the data block of the controller does not carry the marker of the
 	// layout, and of the restrictions, that the code was made from.
 	ErrMarker = errors.New("typed: not the layout marker of the project")
-	// ErrNotAuthorized: the function of the Writer refused the write, or there is none.
+	// ErrNotAuthorized: the function of the Writer refused the write, or there is none, or
+	// its answer got old: the error then matches ErrAuthorizationExpired too.
 	ErrNotAuthorized = errors.New("typed: the write is not authorized")
+	// ErrAuthorizationExpired: the function of the Writer permitted the write, and the
+	// answer got old before the write was sent: see NewWriter. Nothing was sent. It comes
+	// with ErrNotAuthorized, and is no refusal by the function: ask again with Write.
+	ErrAuthorizationExpired = errors.New("typed: the authorization is from before")
 	// ErrUnresolved: nobody knows whether an earlier write of the value with this
 	// Writer was carried out. See Writer.Resolve.
 	ErrUnresolved = errors.New("typed: the outcome of an earlier write is unknown")
@@ -309,7 +314,7 @@ Write writes one value to the controller of the Writer. The error is nil only wh
 Each call does this, in this order, and stops at the first thing that fails, with OutcomeNotSent:
 
  1. It encodes v. NaN, infinity, and what is no value of the type match ErrValue.
- 2. It asks the function of the Writer: ErrNotAuthorized.
+ 2. It asks the function of the Writer: ErrNotAuthorized. When the answer got old before the write was sent: ErrAuthorizationExpired beside it, see NewWriter.
  3. It compares the length of the data block, as Block.Check does: ErrBlock, or ErrUnverified when the controller does not tell it, for whatever reason. The right length alone permits nothing.
  4. It compares the layout marker in the data block: ErrMarker, or ErrUnverified when it cannot be read.
  5. It sends one request with this value alone.
@@ -339,6 +344,8 @@ NewWriter returns a Writer for a client. It calls authorize for every write, bef
 A Writer remembers the values with an unknown outcome, and it alone does. Another Writer, also one for the same client, knows nothing of them and writes. So does the same program after a restart. Make one Writer for each controller and keep it as long as the program runs. A program that must remember for longer has to do that itself.
 
 authorize runs on the goroutine of the write and holds up no other one. The checks of the data block come after it, so it can take its time, for example to ask somebody.
+
+What it says is for the moment in which it was asked. The write is not sent, and the error matches ErrAuthorizationExpired, when another write of the same value was sent or tried since authorize was called, when Resolve was called for it since then, or when the write had to wait more than 10 seconds for its turn after the answer. Call Write again, which asks again. So a value that something else writes all the time with this Writer cannot be written by a person who takes longer to answer than the time between two of these writes: stop the other one first. And a long queue of slow writes runs into the 10 seconds, also when every value in it is another one.
 
 #### func (Writer) Resolve
 

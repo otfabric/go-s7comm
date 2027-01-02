@@ -1,6 +1,6 @@
 # Feature status
 
-What go-s7comm implements and how far each part has been verified. Status: v0.31.0 ([RELEASE.md](../RELEASE.md)).
+What go-s7comm implements and how far each part has been verified. Status: v0.33.0 ([RELEASE.md](../RELEASE.md)).
 
 None of this is a conformance claim: nothing is certified, no Siemens test has been run, and this repository holds no test against a physical PLC ([LIMITATIONS.md](../LIMITATIONS.md)). A [plan for such tests](CONTROLLER-VALIDATION.md) is proposed; it is not approved, and nothing of it was executed.
 
@@ -8,7 +8,8 @@ None of this is a conformance claim: nothing is certified, no Siemens test has b
 
 | go-s7comm | Go | s7comm-interop (snap7-interop before v0.10.0) | Supported |
 |---|---|---|---|
-| v0.31.x | 1.26 or later (CI: 1.26 and 1.27) | v0.11.0 (contract 1.2) | latest release ([SECURITY.md](../SECURITY.md)) |
+| v0.33.x | 1.26 or later (CI: 1.26 and 1.27) | v0.11.0 (contract 1.2); `main` with v0.12.0 (contract 1.3) | latest release ([SECURITY.md](../SECURITY.md)) |
+| v0.31.x and v0.32.x | 1.26 or later (CI: 1.26 and 1.27) | v0.11.0 (contract 1.2) | no |
 | v0.30.x | 1.26 or later (CI: 1.26 and 1.27) | v0.10.0 (contract 1.2) | no |
 | v0.29.x | 1.26 or later (CI: 1.26 and 1.27) | v0.10.0 (contract 1.2) | no |
 | v0.28.x | 1.26 or later (CI: 1.26 and 1.27) | v0.10.0 (contract 1.2) | no |

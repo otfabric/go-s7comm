@@ -1,5 +1,31 @@
 # go-s7comm Releases
 
+## v0.34.0
+
+**Date:** not released
+**Previous release:** v0.33.0
+
+An authorization of a generated write is for now, and does not wait for ever. Programs that write one value from several goroutines, or that have many writes waiting, can notice.
+
+### Added
+
+- `typed.ErrAuthorizationExpired` tells an authorization that got old from a refusal by your function. Both match `ErrNotAuthorized`.
+
+### Fixed
+
+- **`typed.Writer` sent a write with an authorization from before.** It makes one write after the other, and asks your function before a write waits for its turn. While it waited, another write of the same value could be sent, and the older value then replaced the newer one. Or that other write had no outcome, the program called `Resolve`, and the waiting write was sent although nobody had been asked since. Such a write is not sent now: the outcome is `OutcomeNotSent`, and the error matches `ErrNotAuthorized` and `ErrAuthorizationExpired`. The same when it waited more than 10 seconds for its turn. Affected: v0.29.0 to v0.33.0.
+  - Who notices:
+    - A program that starts two writes of the same value at once. One is sent and the other one is not, where both were sent before, in any order.
+    - A program in which something else writes the value all the time with the same `Writer` while a person is asked. The person's write is then never sent, however often it is tried. Stop the other one first.
+    - A program with so many writes waiting, of any values, that one waits more than 10 seconds.
+  - Migration: on `ErrAuthorizationExpired` call `Write` again, which asks your function again.
+
+### Tests
+
+- The references are those of s7comm-interop v0.12.0. Both peers pass all fixtures as before.
+
+---
+
 ## v0.33.0
 
 **Date:** 2027-01-01
